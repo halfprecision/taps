@@ -1,0 +1,25 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Local data and config
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.db
+data/
+
+# Apple
+apple/*.xcodeproj/
+apple/DerivedData/
+**/xcuserdata/
+.build/
+.swiftpm/
+
+# OS
+.DS_Store
