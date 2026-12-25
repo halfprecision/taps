@@ -1,0 +1,46 @@
+name: Taps
+options:
+  bundleIdPrefix: dev.halfprecision
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  Taps:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - App
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Taps
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.halfprecision.taps
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+  TapsTests:
+    type: bundle.unit-test
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - Tests
+    dependencies:
+      - target: Taps
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Taps:
+    build:
+      targets:
+        Taps: all
+        TapsTests: [test]
+    test:
+      targets:
+        - TapsTests
