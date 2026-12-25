@@ -1,0 +1,59 @@
+import { describe, expect, test } from "bun:test";
+import { BlockError, decodeBlock, encodeBlock, parseBlock, type MessageBlock } from "../src/domain/blocks.ts";
+import { openDatabase } from "../src/db/database.ts";
+import { insertBot } from "../src/store/bots.ts";
+import { insertChat } from "../src/store/chats.ts";
+import { getMessage, insertMessage } from "../src/store/messages.ts";
+import { insertTurn } from "../src/store/turns.ts";
+
+const BLOCKS: readonly MessageBlock[] = [
+  { type: "text", text: "hello" },
+  { type: "tool_call", callId: "c1", name: "send_message", arguments: { text: "hi", n: 1, deep: { list: [true, null] } } },
+  { type: "tool_result", callId: "c1", name: "send_message", ok: true, output: "sent" },
+  { type: "status", state: "working", text: "thinking" },
+  { type: "approval", approvalId: "a1", title: "Allow?", state: "pending" },
+];
+
+describe("blocks", () => {
+  test("every block type round trips through storage encoding", () => {
+    for (const block of BLOCKS) {
+      const data = encodeBlock(block);
+      expect(JSON.parse(data)).not.toHaveProperty("type");
+      expect(decodeBlock(block.type, data)).toEqual(block);
+    }
+  });
+
+  test("parseBlock rejects wrong shapes", () => {
+    expect(() => parseBlock(null)).toThrow(BlockError);
+    expect(() => parseBlock({})).toThrow(BlockError);
+    expect(() => parseBlock({ type: "bogus" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "text" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "text", text: 42 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "tool_call", callId: "c", name: "n" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "tool_call", callId: "c", name: "n", arguments: [1] })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "tool_result", callId: "c", name: "n", ok: "yes", output: "o" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "status", state: "bogus", text: "t" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "approval", approvalId: "a", title: "t", state: "maybe" })).toThrow(BlockError);
+  });
+
+  test("a corrupted row is detected on read", () => {
+    const db = openDatabase(":memory:");
+    const bot = insertBot(db, { name: "Bot", instructions: "", provider: "mock", model: "m" });
+    const chat = insertChat(db, { botId: bot.id, title: "" });
+    const turn = insertTurn(db, { chatId: chat.id, provider: "mock", model: "m" });
+    const message = insertMessage(db, {
+      chatId: chat.id,
+      turnId: turn.id,
+      role: "assistant",
+      visibility: "visible",
+      status: "complete",
+      blocks: [{ type: "text", text: "hi" }],
+    });
+    expect(getMessage(db, message.id)?.blocks).toEqual([{ type: "text", text: "hi" }]);
+
+    // Passes the SQL CHECK (valid JSON object) but not block validation.
+    db.run("UPDATE message_blocks SET data = '{\"text\": 42}' WHERE message_id = ?", [message.id]);
+    expect(() => getMessage(db, message.id)).toThrow(BlockError);
+    db.close();
+  });
+});

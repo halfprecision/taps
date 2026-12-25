@@ -1,0 +1,186 @@
+import type { Database } from "bun:sqlite";
+
+export interface Migration {
+  readonly version: number;
+  up(db: Database): void;
+}
+
+export const SCHEMA_VERSION = 2;
+
+const VERSION_1: Migration = {
+  version: 1,
+  up(db) {
+    // Full-text search is required by memory recall later on, so check it is available now.
+    db.run("CREATE VIRTUAL TABLE IF NOT EXISTS search_bootstrap USING fts5(content)");
+    db.run("DROP TABLE search_bootstrap");
+  },
+};
+
+const SCHEMA_V2: readonly string[] = [
+  `CREATE TABLE bots (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    instructions TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE chats (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX chats_bot_updated ON chats (bot_id, updated_at)`,
+  `CREATE TABLE turns (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'aborted')),
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    error_code TEXT,
+    error_message TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+  ) STRICT`,
+  `CREATE UNIQUE INDEX turns_one_running ON turns (chat_id) WHERE status = 'running'`,
+  `CREATE INDEX turns_chat ON turns (chat_id)`,
+  `CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    visibility TEXT NOT NULL CHECK (visibility IN ('visible', 'internal')),
+    status TEXT NOT NULL CHECK (status IN ('streaming', 'complete', 'failed', 'aborted')),
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE (chat_id, seq)
+  ) STRICT`,
+  `CREATE INDEX messages_turn ON messages (turn_id)`,
+  `CREATE TABLE message_blocks (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('text', 'tool_call', 'tool_result', 'status', 'approval')),
+    data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object'),
+    PRIMARY KEY (message_id, position)
+  ) STRICT`,
+  `CREATE TABLE memory_nodes (
+    num INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    bot_id TEXT REFERENCES bots(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX memory_nodes_bot ON memory_nodes (bot_id)`,
+  `CREATE VIRTUAL TABLE memory_nodes_fts USING fts5(
+    title,
+    body,
+    content='memory_nodes',
+    content_rowid='num'
+  )`,
+  `CREATE TRIGGER memory_nodes_after_insert AFTER INSERT ON memory_nodes BEGIN
+    INSERT INTO memory_nodes_fts (rowid, title, body) VALUES (new.num, new.title, new.body);
+  END`,
+  `CREATE TRIGGER memory_nodes_after_delete AFTER DELETE ON memory_nodes BEGIN
+    INSERT INTO memory_nodes_fts (memory_nodes_fts, rowid, title, body) VALUES ('delete', old.num, old.title, old.body);
+  END`,
+  `CREATE TRIGGER memory_nodes_after_update AFTER UPDATE ON memory_nodes BEGIN
+    INSERT INTO memory_nodes_fts (memory_nodes_fts, rowid, title, body) VALUES ('delete', old.num, old.title, old.body);
+    INSERT INTO memory_nodes_fts (rowid, title, body) VALUES (new.num, new.title, new.body);
+  END`,
+  `CREATE TABLE vault_items (
+    -- Values are always encrypted before they reach this table; plaintext secrets are never stored.
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    ciphertext BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    key_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    subject_type TEXT,
+    subject_id TEXT,
+    detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail) AND json_type(detail) = 'object')
+  ) STRICT`,
+  `CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+  END`,
+  `CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+  END`,
+  `CREATE TABLE sandboxes (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('browser', 'desktop')),
+    status TEXT NOT NULL CHECK (status IN ('starting', 'ready', 'stopped', 'failed')),
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    expires_at TEXT
+  ) STRICT`,
+  `CREATE INDEX sandboxes_chat ON sandboxes (chat_id)`,
+  `CREATE TABLE sandbox_events (
+    id INTEGER PRIMARY KEY,
+    sandbox_id TEXT NOT NULL REFERENCES sandboxes(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    type TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail) AND json_type(detail) = 'object')
+  ) STRICT`,
+  `CREATE INDEX sandbox_events_sandbox ON sandbox_events (sandbox_id)`,
+];
+
+const VERSION_2: Migration = {
+  version: 2,
+  up(db) {
+    for (const statement of SCHEMA_V2) {
+      db.run(statement);
+    }
+  },
+};
+
+export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2];
+
+function currentVersion(db: Database): number {
+  const table = db
+    .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
+    .get();
+  if (table === null) return 0;
+  const row = db.query<{ version: number | null }, []>("SELECT MAX(version) AS version FROM schema_migrations").get();
+  return row?.version ?? 0;
+}
+
+/**
+ * Brings the database up to date inside one immediate transaction: reads the current
+ * version, runs every pending migration in order, then records one row for SCHEMA_VERSION.
+ * All or nothing on failure. A newer file version is refused.
+ */
+export function migrate(db: Database, migrations: readonly Migration[] = MIGRATIONS): void {
+  const transaction = db.transaction(() => {
+    const current = currentVersion(db);
+    if (current > SCHEMA_VERSION) {
+      throw new Error(
+        `Database schema version ${current} is newer than the supported version ${SCHEMA_VERSION}; refusing to open it.`,
+      );
+    }
+    const pending = migrations.filter((migration) => migration.version > current);
+    if (pending.length === 0) return;
+    db.run(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )`);
+    for (const migration of pending) {
+      migration.up(db);
+    }
+    db.run("INSERT INTO schema_migrations (version) VALUES (?)", [SCHEMA_VERSION]);
+  });
+  transaction.immediate();
+}

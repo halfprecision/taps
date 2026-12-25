@@ -1,10 +1,16 @@
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
+export interface ChatApiConfig {
+  readonly baseUrl: string;
+  readonly apiKey?: string;
+}
+
 export interface Config {
   readonly host: string;
   readonly port: number;
   readonly databasePath: string;
   readonly logLevel: LogLevel;
+  readonly chatApi?: ChatApiConfig;
 }
 
 export class ConfigError extends Error {
@@ -50,12 +56,43 @@ function readText(raw: string | undefined, fallback: string, name: string): stri
   return value;
 }
 
+/**
+ * Reads the optional chat-completions provider settings. Error messages never
+ * echo the URL or the key. Empty strings count as unset.
+ */
+function readChatApi(env: Env): ChatApiConfig | undefined {
+  const baseUrl = (env["TAPS_CHAT_API_URL"] ?? "").trim();
+  const apiKey = (env["TAPS_CHAT_API_KEY"] ?? "").trim();
+  if (baseUrl === "" && apiKey === "") return undefined;
+  if (baseUrl === "") {
+    throw new ConfigError("TAPS_CHAT_API_KEY requires TAPS_CHAT_API_URL to be set.");
+  }
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new ConfigError("TAPS_CHAT_API_URL must be a valid http or https URL.");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ConfigError("TAPS_CHAT_API_URL must be an http or https URL.");
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new ConfigError("TAPS_CHAT_API_URL must not contain user info.");
+  }
+  if (url.search !== "" || url.hash !== "") {
+    throw new ConfigError("TAPS_CHAT_API_URL must not contain a query or fragment.");
+  }
+  return apiKey === "" ? { baseUrl } : { baseUrl, apiKey };
+}
+
 /** Builds the server config from environment variables, applying defaults for anything unset. */
 export function loadConfig(env: Env = process.env): Config {
-  return {
+  const base = {
     host: readText(env["TAPS_HOST"], DEFAULT_CONFIG.host, "TAPS_HOST"),
     port: readPort(env["TAPS_PORT"]),
     databasePath: readText(env["TAPS_DB_PATH"], DEFAULT_CONFIG.databasePath, "TAPS_DB_PATH"),
     logLevel: readLogLevel(env["TAPS_LOG_LEVEL"]),
   };
+  const chatApi = readChatApi(env);
+  return chatApi === undefined ? base : { ...base, chatApi };
 }

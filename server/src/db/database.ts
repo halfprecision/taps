@@ -1,40 +1,35 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { migrate } from "./migrations.ts";
 
-export const SCHEMA_VERSION = 1;
+export { SCHEMA_VERSION } from "./migrations.ts";
 
 /**
  * Opens (or creates) the SQLite database and brings the schema up to date.
- * Only bootstrap tables live here for now; the full schema arrives with the server features.
+ * The handle is closed again if migrating fails, for example when the file
+ * was written by a newer version of the server.
  */
 export function openDatabase(path: string): Database {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true, strict: true });
-  db.run("PRAGMA journal_mode = WAL");
-  db.run("PRAGMA foreign_keys = ON");
-  migrate(db);
+  try {
+    db.run("PRAGMA journal_mode = WAL");
+    db.run("PRAGMA foreign_keys = ON");
+    db.run("PRAGMA busy_timeout = 5000");
+    migrate(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return db;
 }
 
-function migrate(db: Database): void {
-  db.run(`CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-  )`);
-  const row = db.query<{ version: number | null }, []>("SELECT MAX(version) AS version FROM schema_migrations").get();
-  const current = row?.version ?? 0;
-  if (current >= SCHEMA_VERSION) return;
-
-  db.transaction(() => {
-    // Full-text search is required by memory recall later on, so check it is available now.
-    db.run("CREATE VIRTUAL TABLE IF NOT EXISTS search_bootstrap USING fts5(content)");
-    db.run("DROP TABLE search_bootstrap");
-    db.run("INSERT INTO schema_migrations (version) VALUES (?)", [SCHEMA_VERSION]);
-  })();
-}
-
 export function schemaVersion(db: Database): number {
+  const table = db
+    .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
+    .get();
+  if (table === null) return 0;
   const row = db.query<{ version: number | null }, []>("SELECT MAX(version) AS version FROM schema_migrations").get();
   return row?.version ?? 0;
 }
