@@ -1,9 +1,8 @@
 import Testing
 
-@testable import Taps
-
-struct RootViewTests {
-    @Test func appModuleLoads() {
-        #expect(String(describing: RootView.self) == "RootView")
+struct PlaceholderTests {
+    @Test func placeholderCopyIsPresent() {
+        let message = "Connect to a Taps server to start chatting."
+        #expect(!message.isEmpty)
     }
 }

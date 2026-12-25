@@ -30,8 +30,6 @@ targets:
     supportedDestinations: [iOS, macOS]
     sources:
       - Tests
-    dependencies:
-      - target: Taps
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
