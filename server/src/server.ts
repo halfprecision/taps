@@ -1,5 +1,6 @@
 import type { Server } from "bun";
 import { healthResponse } from "./api/health.ts";
+import type { App } from "./app.ts";
 import type { Config } from "./config/config.ts";
 
 export function handleRequest(request: Request): Response {
@@ -10,13 +11,14 @@ export function handleRequest(request: Request): Response {
     }
     return healthResponse();
   }
-  return Response.json({ error: "not_found" }, { status: 404 });
+  return Response.json({ error: "not_found", message: "Not found." }, { status: 404 });
 }
 
-export function startServer(config: Config, port: number = config.port): Server<undefined> {
+export function startServer(config: Config, port: number = config.port, app?: App): Server<undefined> {
   return Bun.serve({
     hostname: config.host,
     port,
-    fetch: handleRequest,
+    maxRequestBodySize: 1024 * 1024,
+    fetch: (request, server) => (app === undefined ? handleRequest(request) : app.fetch(request, server)),
   });
 }

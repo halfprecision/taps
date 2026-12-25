@@ -1,0 +1,81 @@
+import type { JsonObject } from "../domain/blocks.ts";
+
+export interface ToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: JsonObject;
+}
+
+export interface ProviderToolCall {
+  readonly id: string;
+  readonly name: string;
+  /** Raw JSON text of the arguments, exactly as the provider sent it. */
+  readonly arguments: string;
+}
+
+export type ProviderMessage =
+  | { readonly role: "user"; readonly text: string }
+  | { readonly role: "assistant"; readonly text: string; readonly toolCalls: readonly ProviderToolCall[] }
+  | { readonly role: "tool"; readonly callId: string; readonly output: string };
+
+export interface ProviderRequest {
+  readonly model: string;
+  readonly system: string;
+  readonly messages: readonly ProviderMessage[];
+  readonly tools: readonly ToolDefinition[];
+}
+
+export type FinishReason = "stop" | "tool_calls" | "length" | "content_filter" | "other";
+
+export type ProviderEvent =
+  | { readonly type: "text_delta"; readonly text: string }
+  | { readonly type: "tool_call_start"; readonly index: number; readonly id: string; readonly name: string }
+  | { readonly type: "tool_call_delta"; readonly index: number; readonly argumentsDelta: string }
+  | { readonly type: "tool_call_end"; readonly index: number }
+  | { readonly type: "finish"; readonly reason: FinishReason };
+
+export type ProviderErrorCode =
+  | "provider_unreachable"
+  | "provider_auth"
+  | "provider_rate_limited"
+  | "provider_rejected"
+  | "provider_unavailable"
+  | "provider_timeout"
+  | "provider_protocol";
+
+const RETRYABLE_CODES: ReadonlySet<ProviderErrorCode> = new Set([
+  "provider_rate_limited",
+  "provider_unavailable",
+  "provider_timeout",
+]);
+
+/**
+ * A failure while talking to a provider. Messages are fixed plain sentences and
+ * never contain the upstream body, URL or API key.
+ */
+export class ProviderError extends Error {
+  override readonly name = "ProviderError";
+  readonly code: ProviderErrorCode;
+  readonly retryable: boolean;
+
+  constructor(code: ProviderErrorCode, message: string) {
+    super(message);
+    this.code = code;
+    this.retryable = RETRYABLE_CODES.has(code);
+  }
+}
+
+/**
+ * A provider driver streams one model call.
+ *
+ * Contract:
+ * - Exactly one `finish` event is emitted, and it is the last event.
+ * - Every tool call started with `tool_call_start` is ended with `tool_call_end`
+ *   before `finish`.
+ * - Failures are thrown as `ProviderError`. Aborting `signal` stops the work and
+ *   throws the abort reason instead of a ProviderError.
+ */
+export interface ProviderDriver {
+  readonly id: string;
+  stream(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent>;
+}
