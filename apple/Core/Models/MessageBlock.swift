@@ -19,6 +19,8 @@ public enum MessageBlock: Decodable, Equatable, Sendable {
     case toolResult(callId: String, name: String, ok: Bool, output: String)
     case status(state: StatusState, text: String)
     case approval(approvalId: String, title: String, state: ApprovalState)
+    case image(AttachmentReference)
+    case file(AttachmentReference)
     case unknown(type: String)
 
     private enum CodingKeys: String, CodingKey {
@@ -64,6 +66,10 @@ public enum MessageBlock: Decodable, Equatable, Sendable {
                 title: try container.decode(String.self, forKey: .title),
                 state: try container.decode(ApprovalState.self, forKey: .state)
             )
+        case "image":
+            self = .image(try AttachmentReference(from: decoder))
+        case "file":
+            self = .file(try AttachmentReference(from: decoder))
         default:
             self = .unknown(type: type)
         }

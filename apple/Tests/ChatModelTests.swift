@@ -2,6 +2,26 @@ import Foundation
 import Testing
 @testable import TapsCore
 
+private func attachmentMessageJSON(
+    id: String = "m1",
+    turnId: String = "t1",
+    seq: Int = 1,
+    text: String = "",
+    attachments: [AttachmentReference]
+) -> String {
+    var blocks: [String] = []
+    if !text.isEmpty {
+        blocks.append("{\"type\":\"text\",\"text\":\"\(jsonEscape(text))\"}")
+    }
+    for attachment in attachments {
+        blocks.append(
+            "{\"type\":\"image\",\"attachmentId\":\"\(attachment.attachmentId)\",\"mimeType\":\"\(attachment.mimeType)\",\"filename\":\"\(jsonEscape(attachment.filename))\",\"sizeBytes\":\(attachment.sizeBytes)}"
+        )
+    }
+    let blockList = blocks.joined(separator: ",")
+    return "{\"id\":\"\(id)\",\"chatId\":\"c1\",\"turnId\":\"\(turnId)\",\"seq\":\(seq),\"role\":\"user\",\"status\":\"complete\",\"blocks\":[\(blockList)],\"createdAt\":\"2023-11-14T22:13:20Z\",\"completedAt\":\"2023-11-14T22:13:20Z\",\"turn\":null}"
+}
+
 @MainActor
 struct ChatModelTests {
     private func makeModel(
@@ -481,5 +501,560 @@ struct ChatModelTests {
         #expect(service.sendCalls.count == 1)
         model.stop()
         await waitUntil { model.activity == .idle }
+    }
+
+    private func draft(_ name: String) -> AttachmentDraft {
+        AttachmentDraft(
+            filename: name,
+            mimeType: "image/jpeg",
+            data: Data(name.utf8)
+        )
+    }
+
+    private func reference(
+        _ id: String,
+        _ name: String,
+        size: Int = 7,
+        mimeType: String = "image/jpeg"
+    ) -> AttachmentReference {
+        AttachmentReference(
+            attachmentId: id,
+            mimeType: mimeType,
+            filename: name,
+            sizeBytes: size
+        )
+    }
+
+    @Test func stageAddsIdleItemsAndClearsPickingNotice() {
+        let model = makeModel(service: FakeTapsService())
+        model.stage(.failure(.unreadable))
+        #expect(model.notice == .attachment(.unreadable))
+        #expect(model.stagedAttachments.isEmpty)
+
+        model.stage(.success(draft("cat.jpg")))
+        #expect(model.notice == nil)
+        #expect(model.stagedAttachments.count == 1)
+        #expect(model.stagedAttachments[0].draft == draft("cat.jpg"))
+        #expect(model.stagedAttachments[0].state == .idle)
+        #expect(model.waitingAttachments.map(\.id) == model.stagedAttachments.map(\.id))
+    }
+
+    @Test func stageLimitIsTen() {
+        let model = makeModel(service: FakeTapsService())
+        for index in 0..<10 {
+            model.stage(.success(draft("photo-\(index).jpg")))
+        }
+        #expect(model.stagedAttachments.count == 10)
+        #expect(model.notice == nil)
+
+        model.stage(.success(draft("eleventh.jpg")))
+        #expect(model.stagedAttachments.count == 10)
+        #expect(model.notice == .attachment(.tooMany))
+    }
+
+    @Test func stageRejectsEmptyAndTooLarge() {
+        let model = makeModel(service: FakeTapsService())
+        let empty = AttachmentDraft(filename: "empty.txt", mimeType: "text/plain", data: Data())
+        model.stage(.success(empty))
+        #expect(model.stagedAttachments.isEmpty)
+        #expect(model.notice == .attachment(.empty))
+
+        let large = AttachmentDraft(
+            filename: "big.bin",
+            mimeType: "application/octet-stream",
+            data: Data(repeating: 0, count: AttachmentDraft.maxBytes + 1)
+        )
+        model.stage(.success(large))
+        #expect(model.stagedAttachments.isEmpty)
+        #expect(model.notice == .attachment(.tooLarge))
+    }
+
+    @Test func canSendWithAttachmentsUsesTextAndAttachmentCount() {
+        let model = makeModel(service: FakeTapsService())
+        #expect(!model.canSend)
+        model.stage(.success(draft("cat.jpg")))
+        #expect(model.canSend)
+        model.draftText = String(repeating: "a", count: 32001)
+        #expect(!model.canSend)
+        model.draftText = "Hi"
+        #expect(model.canSend)
+    }
+
+    @Test func removeIdleAttachmentDoesNotCallServer() {
+        let service = FakeTapsService()
+        let model = makeModel(service: service)
+        model.stage(.success(draft("one.jpg")))
+        model.stage(.success(draft("two.jpg")))
+        let secondID = model.stagedAttachments[1].id
+        model.removeAttachment(id: secondID)
+        #expect(model.stagedAttachments.map(\.draft.filename) == ["one.jpg"])
+        #expect(service.deletedAttachments.isEmpty)
+    }
+
+    @Test func removeUploadedAttachmentDeletesOnServer() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([])])
+        )
+        await model.load()
+        model.stage(.success(draft("cat.jpg")))
+        service.enqueueStream(.failure(.invalidResponse("Failed.")))
+        model.draftText = "Look"
+        model.send()
+        await waitUntil { model.activity == .idle && model.notice != nil }
+        #expect(service.uploadCalls.count == 1)
+        if case .some(.uploaded(let attachment)) = model.stagedAttachments.first?.state {
+            #expect(attachment.id == "a1")
+        } else {
+            Issue.record("Expected an uploaded item")
+        }
+        let id = model.stagedAttachments[0].id
+        model.removeAttachment(id: id)
+        #expect(model.stagedAttachments.isEmpty)
+        await waitUntil { service.deletedAttachments == ["a1"] }
+        #expect(service.deletedAttachments == ["a1"])
+    }
+
+    @Test func sendWithTwoAttachmentsUploadsInOrderAndClearsOnTurnStarted() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([])])
+        )
+        await model.load()
+        model.stage(.success(draft("one.jpg")))
+        model.stage(.success(draft("two.jpg")))
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.draftText = "Look"
+        model.send()
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        #expect(model.stagedAttachments.count == 2)
+        #expect(service.uploadCalls.map(\.filename) == ["one.jpg", "two.jpg"])
+        #expect(service.uploadCalls.map(\.chatId) == ["c1", "c1"])
+        #expect(service.uploadCalls.map(\.data) == [draft("one.jpg").data, draft("two.jpg").data])
+        #expect(service.sendCalls == [SendCall(
+            chatId: "c1",
+            text: "Look",
+            attachmentIds: ["a1", "a2"]
+        )])
+
+        let references = [
+            reference("a1", "one.jpg"),
+            reference("a2", "two.jpg"),
+        ]
+        continuation.yield(turnStartedSSE(
+            id: 1,
+            messageJSON: attachmentMessageJSON(text: "Look", attachments: references)
+        ))
+        await waitUntil { model.stagedAttachments.isEmpty }
+        #expect(model.stagedAttachments.isEmpty)
+        #expect(model.pendingText == nil)
+        continuation.yield(turnCompletedSSE(id: 2))
+        continuation.finish()
+        await waitUntil { model.activity == .idle }
+    }
+
+    @Test func attachmentOnlySendSendsNoText() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([])])
+        )
+        await model.load()
+        model.stage(.success(draft("cat.jpg")))
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.send()
+        #expect(model.pendingText == "")
+        #expect(model.draftText.isEmpty)
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        #expect(service.sendCalls == [SendCall(
+            chatId: "c1",
+            text: "",
+            attachmentIds: ["a1"]
+        )])
+        continuation.yield(turnStartedSSE(
+            id: 1,
+            messageJSON: attachmentMessageJSON(attachments: [reference("a1", "cat.jpg", size: 7)])
+        ))
+        await waitUntil { model.stagedAttachments.isEmpty }
+        continuation.yield(turnCompletedSSE(id: 2))
+        continuation.finish()
+        await waitUntil { model.activity == .idle }
+        #expect(model.draftText.isEmpty)
+    }
+
+    @Test func uploadFailureKeepsTextAndItemsAndRetryUploadsOnlyMissing() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([])])
+        )
+        await model.load()
+        model.stage(.success(draft("one.jpg")))
+        model.stage(.success(draft("two.jpg")))
+        service.enqueueUploadError(nil)
+        service.enqueueUploadError(.server(status: 500, code: nil, message: "Upload failed."))
+        model.draftText = "Look"
+        model.send()
+        await waitUntil { model.activity == .idle && model.notice != nil }
+        #expect(service.uploadCalls.count == 2)
+        #expect(service.sendCalls.isEmpty)
+        #expect(model.draftText == "Look")
+        #expect(model.pendingText == nil)
+        #expect(model.stagedAttachments.count == 2)
+        #expect(model.stagedAttachments[0].state == .uploaded(TapsCore.Attachment(
+            id: "a1",
+            chatId: "c1",
+            messageId: nil,
+            filename: "one.jpg",
+            mimeType: "image/jpeg",
+            sizeBytes: draft("one.jpg").data.count,
+            sha256: String(repeating: "0", count: 64),
+            createdAt: testDate(1000)
+        )))
+        #expect(model.stagedAttachments[1].state == .failed(.connection(.server("Upload failed."))))
+        #expect(model.notice == .attachmentNotSent(.connection(.server("Upload failed."))))
+
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.send()
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        #expect(service.uploadCalls.count == 3)
+        #expect(service.uploadCalls.map(\.filename) == ["one.jpg", "two.jpg", "two.jpg"])
+        #expect(service.sendCalls == [SendCall(
+            chatId: "c1",
+            text: "Look",
+            attachmentIds: ["a1", "a2"]
+        )])
+        #expect(model.notice == nil)
+        continuation.yield(turnCompletedSSE(id: 1))
+        continuation.finish()
+        await waitUntil { model.activity == .idle }
+    }
+
+    @Test func sendFailureKeepsUploadedItemsAndBlankTextStaysEmpty() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [
+                fixturePage([]),
+                fixturePage([]),
+            ])
+        )
+        await model.load()
+        model.stage(.success(draft("cat.jpg")))
+        service.enqueueStream(.failure(.server(status: 500, code: nil, message: "Boom.")))
+        model.draftText = "   "
+        model.send()
+        await waitUntil { model.activity == .idle && model.notice != nil }
+        #expect(service.uploadCalls.count == 1)
+        #expect(service.sendCalls.count == 1)
+        #expect(model.stagedAttachments.count == 1)
+        if case .some(.uploaded(let attachment)) = model.stagedAttachments.first?.state {
+            #expect(attachment.id == "a1")
+        } else {
+            Issue.record("Expected an uploaded item")
+        }
+        #expect(model.draftText.isEmpty)
+        #expect(model.notice == .notSent(.server("Boom.")))
+        #expect(service.deletedAttachments.isEmpty)
+    }
+
+    @Test func send404ResetsItemsToIdleAndRetryUploadsAgain() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([])])
+        )
+        await model.load()
+        model.stage(.success(draft("cat.jpg")))
+        service.enqueueStream(.failure(.server(
+            status: 404,
+            code: "not_found",
+            message: "Unknown attachment."
+        )))
+        model.draftText = "Look"
+        model.send()
+        await waitUntil { model.activity == .idle && model.notice != nil }
+        #expect(model.notice == .attachmentNotSent(.rejected("Unknown attachment.")))
+        #expect(model.draftText == "Look")
+        #expect(model.stagedAttachments.count == 1)
+        #expect(model.stagedAttachments[0].state == .idle)
+        #expect(service.uploadCalls.count == 1)
+        #expect(service.sendCalls.count == 1)
+
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.send()
+        await waitUntil { service.sendCalls.count == 2 && model.activity == .answering }
+        #expect(service.uploadCalls.count == 2)
+        #expect(service.sendCalls[1] == SendCall(
+            chatId: "c1",
+            text: "Look",
+            attachmentIds: ["a2"]
+        ))
+        continuation.yield(turnCompletedSSE(id: 1))
+        continuation.finish()
+        await waitUntil { model.activity == .idle }
+    }
+
+    @Test func unreachableStoredByIDsClearsStagedAttachments() async {
+        let service = FakeTapsService()
+        let stored = fixtureMessage(
+            id: "m1",
+            turnId: "t1",
+            seq: 1,
+            role: .user,
+            status: .complete,
+            blocks: [
+                .text("Look"),
+                .image(reference("a1", "cat.jpg")),
+            ],
+            turn: MessageTurn(id: "t1", status: .running)
+        )
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [
+                fixturePage([]),
+                fixturePage([stored]),
+            ])
+        )
+        await model.load()
+        model.stage(.success(draft("cat.jpg")))
+        service.enqueueStream(.failure(.unreachable(.cannotConnectToHost)))
+        model.draftText = "Look"
+        model.send()
+        await waitUntil { model.activity == .idle && model.notice != nil }
+        #expect(model.notice == .lostConnection)
+        #expect(model.draftText.isEmpty)
+        #expect(model.stagedAttachments.isEmpty)
+        #expect(model.transcript.messages.map(\.id) == ["m1"])
+        #expect(service.messageCalls.count == 2)
+        #expect(service.sendCalls == [SendCall(
+            chatId: "c1",
+            text: "Look",
+            attachmentIds: ["a1"]
+        )])
+    }
+
+    @Test func stopDuringUploadKeepsAttachmentsAndRestoresText() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [
+                fixturePage([]),
+                fixturePage([]),
+            ])
+        )
+        await model.load()
+        let gate = AsyncGate()
+        service.setUploadGate(gate)
+        model.stage(.success(draft("cat.jpg")))
+        model.draftText = "Look"
+        model.send()
+        await waitUntil { service.uploadCalls.count == 1 && model.activity == .sending }
+        if case .some(.uploading) = model.stagedAttachments.first?.state {
+            // Expected while the upload is waiting.
+        } else {
+            Issue.record("Expected an uploading item")
+        }
+        model.stop()
+        await waitUntil { model.activity == .idle }
+        gate.open()
+        #expect(model.draftText == "Look")
+        #expect(model.pendingText == nil)
+        #expect(model.notice == nil)
+        #expect(model.stagedAttachments.count == 1)
+        #expect(model.stagedAttachments[0].state == .idle)
+        #expect(service.sendCalls.isEmpty)
+        #expect(service.messageCalls.count == 2)
+    }
+
+    @Test func itemStagedDuringAnswerStaysStaged() async {
+        let service = FakeTapsService()
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([])])
+        )
+        await model.load()
+        model.stage(.success(draft("one.jpg")))
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.draftText = "Look"
+        model.send()
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        model.stage(.success(draft("two.jpg")))
+        #expect(model.stagedAttachments.count == 2)
+        #expect(model.waitingAttachments.map(\.draft.filename) == ["two.jpg"])
+        continuation.yield(turnStartedSSE(
+            id: 1,
+            messageJSON: attachmentMessageJSON(text: "Look", attachments: [
+                reference("a1", "one.jpg"),
+            ])
+        ))
+        await waitUntil { model.stagedAttachments.count == 1 }
+        #expect(model.stagedAttachments.map(\.draft.filename) == ["two.jpg"])
+        #expect(model.waitingAttachments.map(\.draft.filename) == ["two.jpg"])
+        continuation.yield(turnCompletedSSE(id: 2))
+        continuation.finish()
+        await waitUntil { model.activity == .idle }
+        #expect(model.stagedAttachments.map(\.draft.filename) == ["two.jpg"])
+    }
+
+    @Test func sendAgainWithAttachmentsReuploadsAndKeepsStagedItems() async {
+        let service = FakeTapsService()
+        let original = reference("old1", "cat.jpg", size: 3)
+        let failed = fixtureMessage(
+            id: "m1",
+            turnId: "t1",
+            seq: 1,
+            role: .user,
+            status: .failed,
+            blocks: [
+                .text("Look"),
+                .image(original),
+            ],
+            turn: MessageTurn(
+                id: "t1",
+                status: .failed,
+                error: TurnFailure(code: "provider_error", message: "Boom.")
+            )
+        )
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([failed])])
+        )
+        await model.load()
+        model.stage(.success(draft("kept.jpg")))
+        service.setDownloadData(Data([1, 2, 3]), for: "old1")
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+
+        model.sendAgain(failed)
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        #expect(service.downloadCalls == ["old1"])
+        #expect(service.uploadCalls.count == 1)
+        #expect(service.uploadCalls[0].filename == "cat.jpg")
+        #expect(service.uploadCalls[0].mimeType == "image/jpeg")
+        #expect(service.uploadCalls[0].data == Data([1, 2, 3]))
+        #expect(service.uploadCalls[0].chatId == "c1")
+        #expect(service.sendCalls == [SendCall(
+            chatId: "c1",
+            text: "Look",
+            attachmentIds: ["a1"]
+        )])
+        #expect(model.stagedAttachments.map(\.draft.filename) == ["kept.jpg"])
+        #expect(model.waitingAttachments.map(\.draft.filename) == ["kept.jpg"])
+
+        continuation.yield(turnStartedSSE(
+            id: 1,
+            messageJSON: attachmentMessageJSON(
+                id: "m2",
+                turnId: "t2",
+                seq: 2,
+                text: "Look",
+                attachments: [reference("a1", "cat.jpg", size: 3)]
+            )
+        ))
+        continuation.yield(turnCompletedSSE(id: 2, turnId: "t2"))
+        continuation.finish()
+        await waitUntil { model.activity == .idle }
+        #expect(model.stagedAttachments.map(\.draft.filename) == ["kept.jpg"])
+        #expect(model.waitingAttachments.map(\.draft.filename) == ["kept.jpg"])
+        #expect(service.deletedAttachments.isEmpty)
+    }
+
+    @Test func sendAgainWithAttachmentsAllowsBlankText() async {
+        let service = FakeTapsService()
+        let original = reference("old1", "cat.jpg", size: 3)
+        let failed = fixtureMessage(
+            id: "m1",
+            turnId: "t1",
+            seq: 1,
+            role: .user,
+            status: .failed,
+            blocks: [.image(original)],
+            turn: MessageTurn(
+                id: "t1",
+                status: .failed,
+                error: TurnFailure(code: "provider_error", message: "Boom.")
+            )
+        )
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([failed])])
+        )
+        await model.load()
+        service.setDownloadData(Data([1, 2, 3]), for: "old1")
+        service.enqueueStream(.failure(.server(status: 500, code: nil, message: "Boom.")))
+        model.sendAgain(failed)
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .idle }
+        #expect(service.sendCalls == [SendCall(
+            chatId: "c1",
+            text: "",
+            attachmentIds: ["a1"]
+        )])
+        await waitUntil { service.deletedAttachments == ["a1"] }
+        #expect(service.deletedAttachments == ["a1"])
+        #expect(model.draftText.isEmpty)
+        #expect(model.stagedAttachments.isEmpty)
+    }
+
+    @Test func sendAgainCleansUpNewUploadsWhenSendFails() async {
+        let service = FakeTapsService()
+        let first = reference("old1", "one.jpg", size: 2)
+        let second = reference(
+            "old2",
+            "two.pdf",
+            size: 2,
+            mimeType: "application/pdf"
+        )
+        let failed = fixtureMessage(
+            id: "m1",
+            turnId: "t1",
+            seq: 1,
+            role: .user,
+            status: .failed,
+            blocks: [
+                .text("Look"),
+                .image(first),
+                .file(second),
+            ],
+            turn: MessageTurn(
+                id: "t1",
+                status: .failed,
+                error: TurnFailure(code: "provider_error", message: "Boom.")
+            )
+        )
+        let model = makeModel(
+            service: service,
+            script: PageScript(pages: [fixturePage([failed])])
+        )
+        await model.load()
+        service.setDownloadData(Data([1]), for: "old1")
+        service.setDownloadData(Data([2, 3]), for: "old2")
+        service.enqueueStream(.failure(.server(status: 500, code: nil, message: "Boom.")))
+        model.sendAgain(failed)
+        await waitUntil { model.activity == .idle && model.notice != nil }
+        #expect(service.downloadCalls == ["old1", "old2"])
+        #expect(service.uploadCalls.map(\.filename) == ["one.jpg", "two.pdf"])
+        #expect(service.uploadCalls.map(\.mimeType) == ["image/jpeg", "application/pdf"])
+        #expect(service.sendCalls == [SendCall(
+            chatId: "c1",
+            text: "Look",
+            attachmentIds: ["a1", "a2"]
+        )])
+        await waitUntil { service.deletedAttachments.sorted() == ["a1", "a2"] }
+        #expect(service.deletedAttachments.sorted() == ["a1", "a2"])
+        #expect(model.draftText.isEmpty)
     }
 }
