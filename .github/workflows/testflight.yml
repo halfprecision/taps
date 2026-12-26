@@ -62,7 +62,7 @@ jobs:
           fi
           cd apple
           xcodebuild archive -project Taps.xcodeproj -scheme Taps -configuration Release -destination "$destination" -archivePath "$RUNNER_TEMP/Taps.xcarchive" -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
-      - name: Check the archived build number
+      - name: Check the archived version and bundle ID
         run: |
           if [ "$PLATFORM" = "ios" ]; then
             plist="$RUNNER_TEMP/Taps.xcarchive/Products/Applications/Taps.app/Info.plist"
@@ -72,6 +72,11 @@ jobs:
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
           if [ "$version" != "$BUILD_NUMBER" ]; then
             echo "::error::Archived CFBundleVersion $version does not match $BUILD_NUMBER"
+            exit 1
+          fi
+          marketing_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null || true)
+          if ! [[ "$marketing_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Archived CFBundleShortVersionString '$marketing_version' is not one to three period-separated integers"
             exit 1
           fi
           bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
