@@ -1,29 +1,40 @@
 import type { TurnEvent } from "../turns/events.ts";
 
+export interface EventStreamOptions<E extends { type: string }> {
+  readonly pingIntervalMs?: number | undefined;
+  readonly onCancel?: (() => void) | undefined;
+  readonly isLast: (event: E) => boolean;
+  readonly onClose?: (() => void) | undefined;
+  readonly openComment?: string | undefined;
+}
+
+export interface EventStream<E extends { type: string }> {
+  readonly response: Response;
+  emit(event: E): void;
+  dispose(): void;
+}
+
 export interface TurnStreamOptions {
   readonly pingIntervalMs?: number | undefined;
   readonly onCancel?: (() => void) | undefined;
 }
 
-export interface TurnStream {
-  readonly response: Response;
-  emit(event: TurnEvent): void;
-  dispose(): void;
-}
+export type TurnStream = EventStream<TurnEvent>;
 
 const DEFAULT_PING_INTERVAL_MS = 15_000;
 
 /**
- * A Server-Sent Events response for one turn. Each event carries an incrementing
- * id, its type as the event name and a one-line JSON payload that repeats the
- * type. A `: ping` comment keeps proxies awake; the stream closes after
- * turn.completed or turn.failed.
+ * A Server-Sent Events response. Each event carries an incrementing id, its
+ * type as the event name and a one-line JSON payload that repeats the type.
+ * A `: ping` comment keeps proxies awake. `onClose` runs once however the
+ * stream ends.
  */
-export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
+export function createEventStream<E extends { type: string }>(options: EventStreamOptions<E>): EventStream<E> {
   const encoder = new TextEncoder();
   const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
   let closed = false;
+  let closeNotified = false;
   let nextId = 1;
   let pingTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -31,6 +42,16 @@ export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
     if (pingTimer !== undefined) {
       clearInterval(pingTimer);
       pingTimer = undefined;
+    }
+  };
+
+  const notifyClose = (): void => {
+    if (closeNotified) return;
+    closeNotified = true;
+    try {
+      options.onClose?.();
+    } catch {
+      // A broken callback must not break the stream.
     }
   };
 
@@ -43,16 +64,30 @@ export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
     } catch {
       // The stream was already closed or errored.
     }
+    notifyClose();
   };
 
   const stream = new ReadableStream<Uint8Array>({
     start(c) {
       controller = c;
+      if (options.openComment !== undefined) {
+        try {
+          c.enqueue(encoder.encode(`: ${options.openComment}\n\n`));
+        } catch {
+          close();
+        }
+      }
     },
     cancel() {
+      const wasClosed = closed;
       closed = true;
       clearPing();
-      options.onCancel?.();
+      try {
+        options.onCancel?.();
+      } catch {
+        // A broken callback must not break the stream.
+      }
+      if (!wasClosed) notifyClose();
     },
   });
 
@@ -64,8 +99,9 @@ export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
       close();
     }
   }, pingIntervalMs);
+  if (closed) clearPing();
 
-  const emit = (event: TurnEvent): void => {
+  const emit = (event: E): void => {
     if (closed) return;
     const line = `id: ${nextId}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
     nextId += 1;
@@ -75,9 +111,7 @@ export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
       close();
       return;
     }
-    if (event.type === "turn.completed" || event.type === "turn.failed") {
-      close();
-    }
+    if (options.isLast(event)) close();
   };
 
   const response = new Response(stream, {
@@ -90,4 +124,13 @@ export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
   });
 
   return { response, emit, dispose: close };
+}
+
+/** A Server-Sent Events response for one turn, closed after turn.completed or turn.failed. */
+export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
+  return createEventStream<TurnEvent>({
+    pingIntervalMs: options.pingIntervalMs,
+    onCancel: options.onCancel,
+    isLast: (event) => event.type === "turn.completed" || event.type === "turn.failed",
+  });
 }

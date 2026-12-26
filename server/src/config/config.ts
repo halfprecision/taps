@@ -16,6 +16,7 @@ export interface Config {
   readonly port: number;
   readonly databasePath: string;
   readonly logLevel: LogLevel;
+  readonly taskConcurrency?: number;
   readonly chatApi?: ChatApiConfig;
   readonly providers?: readonly ProviderConfig[];
 }
@@ -52,6 +53,19 @@ function readLogLevel(raw: string | undefined): LogLevel {
   return level;
 }
 
+function readTaskConcurrency(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) {
+    throw new ConfigError(`TAPS_TASK_CONCURRENCY must be a whole number from 2 to 4, got "${raw}"`);
+  }
+  const concurrency = Number(value);
+  if (concurrency < 2 || concurrency > 4) {
+    throw new ConfigError(`TAPS_TASK_CONCURRENCY must be between 2 and 4, got ${concurrency}`);
+  }
+  return concurrency;
+}
+
 function readText(raw: string | undefined, fallback: string, name: string): string {
   if (raw === undefined) return fallback;
   const value = raw.trim();
@@ -86,6 +100,7 @@ export function loadConfig(
     databasePath: readText(env["TAPS_DB_PATH"], DEFAULT_CONFIG.databasePath, "TAPS_DB_PATH"),
     logLevel: readLogLevel(env["TAPS_LOG_LEVEL"]),
   };
+  const taskConcurrency = readTaskConcurrency(env["TAPS_TASK_CONCURRENCY"]);
   const chatApi = readChatApi(env);
   const providersPath = (env["TAPS_PROVIDERS_FILE"] ?? "").trim();
   const providers =
@@ -94,6 +109,7 @@ export function loadConfig(
       : parseProvidersConfig(providersPath, env, readFile, (env["TAPS_CHAT_API_URL"] ?? "").trim() !== "");
   return {
     ...base,
+    ...(taskConcurrency === undefined ? {} : { taskConcurrency }),
     ...(chatApi === undefined ? {} : { chatApi }),
     ...(providers === undefined ? {} : { providers }),
   };
