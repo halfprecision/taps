@@ -78,6 +78,67 @@ public struct TapsClient: Sendable {
         _ = try await perform(request)
     }
 
+    // The server answers after its connection attempt and allows 60 seconds.
+    private static let connectorTimeout: TimeInterval = 75
+
+    public func listConnectors() async throws -> ConnectorListing {
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "connectors")
+        )
+        return try await send(request, as: ConnectorListing.self)
+    }
+
+    public func createConnector(
+        _ connector: ConnectorCreate,
+        adminToken: String? = nil
+    ) async throws -> Connector {
+        let body = try encode(connector)
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "connectors"),
+            body: body,
+            timeout: Self.connectorTimeout,
+            adminToken: adminToken
+        )
+        return try await send(request, as: ConnectorEnvelope.self).connector
+    }
+
+    public func updateConnector(
+        id: String,
+        _ patch: ConnectorPatch,
+        adminToken: String? = nil
+    ) async throws -> Connector {
+        let body = try encode(patch)
+        let request = makeRequest(
+            method: "PATCH",
+            url: address.url.appending(components: "v1", "connectors", id),
+            body: body,
+            timeout: Self.connectorTimeout,
+            adminToken: adminToken
+        )
+        return try await send(request, as: ConnectorEnvelope.self).connector
+    }
+
+    public func deleteConnector(id: String, adminToken: String? = nil) async throws {
+        let request = makeRequest(
+            method: "DELETE",
+            url: address.url.appending(components: "v1", "connectors", id),
+            adminToken: adminToken
+        )
+        _ = try await perform(request)
+    }
+
+    public func refreshConnector(id: String, adminToken: String? = nil) async throws -> Connector {
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "connectors", id, "refresh"),
+            timeout: Self.connectorTimeout,
+            adminToken: adminToken
+        )
+        return try await send(request, as: ConnectorEnvelope.self).connector
+    }
+
     public func bots() async throws -> [Bot] {
         let request = makeRequest(method: "GET", url: address.url.appending(components: "v1", "bots"))
         return try await send(request, as: BotListEnvelope.self).bots
@@ -394,6 +455,10 @@ private struct ProviderListEnvelope: Decodable {
 
 private struct ProviderEnvelope: Decodable {
     let provider: Provider
+}
+
+private struct ConnectorEnvelope: Decodable {
+    let connector: Connector
 }
 
 private struct ChatEnvelope: Decodable {
