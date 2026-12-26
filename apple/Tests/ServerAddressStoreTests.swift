@@ -19,7 +19,7 @@ struct ServerAddressStoreTests {
         defaults.set("ftp://example.test", forKey: "serverAddress")
         #expect(store.load() == nil)
 
-        defaults.set(42, forKey: "serverAddress")
+        defaults.set(Data([0xFF, 0x00]), forKey: "serverAddress")
         #expect(store.load() == nil)
     }
 }
