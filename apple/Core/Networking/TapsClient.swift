@@ -1,0 +1,298 @@
+import Foundation
+
+public struct BotPatch: Encodable, Equatable, Sendable {
+    public var name: String?
+    public var instructions: String?
+    public var provider: String?
+    public var model: String?
+
+    public init(
+        name: String? = nil,
+        instructions: String? = nil,
+        provider: String? = nil,
+        model: String? = nil
+    ) {
+        self.name = name
+        self.instructions = instructions
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct TapsClient: Sendable {
+    public let address: ServerAddress
+    private let transport: any HTTPTransport
+
+    public init(address: ServerAddress, transport: any HTTPTransport = URLSessionTransport()) {
+        self.address = address
+        self.transport = transport
+    }
+
+    public func health() async throws -> ServerHealth {
+        let request = makeRequest(method: "GET", url: address.url.appending(components: "health"))
+        return try await send(request, as: ServerHealth.self)
+    }
+
+    public func providers() async throws -> [Provider] {
+        let request = makeRequest(method: "GET", url: address.url.appending(components: "v1", "providers"))
+        return try await send(request, as: ProviderListEnvelope.self).providers
+    }
+
+    public func bots() async throws -> [Bot] {
+        let request = makeRequest(method: "GET", url: address.url.appending(components: "v1", "bots"))
+        return try await send(request, as: BotListEnvelope.self).bots
+    }
+
+    public func bot(id: String) async throws -> Bot {
+        let request = makeRequest(method: "GET", url: address.url.appending(components: "v1", "bots", id))
+        return try await send(request, as: BotEnvelope.self).bot
+    }
+
+    public func createBot(name: String, instructions: String, provider: String, model: String) async throws -> Bot {
+        let body = try encode(CreateBotBody(
+            name: name,
+            instructions: instructions,
+            provider: provider,
+            model: model
+        ))
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "bots"),
+            body: body
+        )
+        return try await send(request, as: BotEnvelope.self).bot
+    }
+
+    public func updateBot(id: String, _ patch: BotPatch) async throws -> Bot {
+        let body = try encode(patch)
+        let request = makeRequest(
+            method: "PATCH",
+            url: address.url.appending(components: "v1", "bots", id),
+            body: body
+        )
+        return try await send(request, as: BotEnvelope.self).bot
+    }
+
+    public func chats(botId: String? = nil) async throws -> [Chat] {
+        var queryItems: [URLQueryItem] = []
+        if let botId {
+            queryItems.append(URLQueryItem(name: "botId", value: botId))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "chats"),
+            queryItems: queryItems
+        )
+        return try await send(request, as: ChatListEnvelope.self).chats
+    }
+
+    public func chat(id: String) async throws -> Chat {
+        let request = makeRequest(method: "GET", url: address.url.appending(components: "v1", "chats", id))
+        return try await send(request, as: ChatEnvelope.self).chat
+    }
+
+    public func createChat(botId: String, title: String) async throws -> Chat {
+        let body = try encode(CreateChatBody(botId: botId, title: title))
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "chats"),
+            body: body
+        )
+        return try await send(request, as: ChatEnvelope.self).chat
+    }
+
+    public func renameChat(id: String, title: String) async throws -> Chat {
+        let body = try encode(RenameChatBody(title: title))
+        let request = makeRequest(
+            method: "PATCH",
+            url: address.url.appending(components: "v1", "chats", id),
+            body: body
+        )
+        return try await send(request, as: ChatEnvelope.self).chat
+    }
+
+    public func messages(chatId: String, limit: Int = 50, before: Int? = nil) async throws -> MessagePage {
+        var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before {
+            queryItems.append(URLQueryItem(name: "before", value: String(before)))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "chats", chatId, "messages"),
+            queryItems: queryItems
+        )
+        return try await send(request, as: MessagePage.self)
+    }
+
+    /// Starts a turn and returns its event stream. Never retries by itself: after
+    /// `unreachable` or `connectionDropped` the server may already have stored the
+    /// message, so read the history before sending again.
+    public func sendMessage(chatId: String, text: String) async throws -> TurnEventStream {
+        let body = try encode(SendMessageBody(text: text))
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "chats", chatId, "messages"),
+            body: body,
+            accept: "text/event-stream",
+            timeout: 60
+        )
+        let streaming: StreamingResponse
+        try Task.checkCancellation()
+        do {
+            streaming = try await transport.stream(for: request)
+        } catch let error as URLError {
+            if error.code == .cancelled {
+                throw CancellationError()
+            }
+            throw TapsClientError.unreachable(error.code)
+        }
+        if Task.isCancelled {
+            streaming.cancel()
+            throw CancellationError()
+        }
+
+        let response = streaming.response
+        guard (200..<300).contains(response.statusCode) else {
+            let body = await Self.collectErrorBody(streaming.chunks)
+            streaming.cancel()
+            try Task.checkCancellation()
+            throw Self.error(for: response.statusCode, body: body)
+        }
+        let contentType = response.value(forHTTPHeaderField: "Content-Type") ?? ""
+        guard contentType.lowercased().hasPrefix("text/event-stream") else {
+            streaming.cancel()
+            throw TapsClientError.invalidResponse("Expected an event stream response.")
+        }
+        return TurnEventStream(streaming)
+    }
+
+    private func makeRequest(
+        method: String,
+        url: URL,
+        queryItems: [URLQueryItem] = [],
+        body: Data? = nil,
+        accept: String = "application/json",
+        timeout: TimeInterval = 30
+    ) -> URLRequest {
+        let finalURL = queryItems.isEmpty ? url : url.appending(queryItems: queryItems)
+        var request = URLRequest(url: finalURL)
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        return request
+    }
+
+    private func encode<T: Encodable>(_ value: T) throws -> Data {
+        do {
+            return try JSONEncoder().encode(value)
+        } catch {
+            throw TapsClientError.invalidResponse("Could not encode the request body.")
+        }
+    }
+
+    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
+        let pair: (Data, HTTPURLResponse)
+        do {
+            pair = try await transport.data(for: request)
+        } catch let error as URLError {
+            if error.code == .cancelled {
+                throw CancellationError()
+            }
+            throw TapsClientError.unreachable(error.code)
+        }
+        let data = pair.0
+        let response = pair.1
+        try Task.checkCancellation()
+        guard (200..<300).contains(response.statusCode) else {
+            throw Self.error(for: response.statusCode, body: data)
+        }
+        return (data, response)
+    }
+
+    private func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+        let (data, _) = try await perform(request)
+        do {
+            return try JSONCoding.makeDecoder().decode(type, from: data)
+        } catch {
+            throw TapsClientError.invalidResponse("The server response could not be decoded.")
+        }
+    }
+
+    private static func error(for status: Int, body: Data) -> TapsClientError {
+        let parsed = try? JSONDecoder().decode(ServerErrorBody.self, from: body)
+        if status == 409, parsed?.error == "turn_in_progress" {
+            return .turnInProgress
+        }
+        return .server(status: status, code: parsed?.error, message: parsed?.message)
+    }
+
+    private static func collectErrorBody(_ chunks: AsyncThrowingStream<Data, any Error>) async -> Data {
+        var body = Data()
+        let limit = 64 * 1024
+        do {
+            for try await chunk in chunks {
+                if body.count >= limit {
+                    break
+                }
+                let remaining = limit - body.count
+                body.append(contentsOf: chunk.prefix(remaining))
+                if body.count >= limit {
+                    break
+                }
+            }
+        } catch {
+            // The status code decides the error; keep whatever was read.
+        }
+        return body
+    }
+}
+
+private struct CreateBotBody: Encodable {
+    let name: String
+    let instructions: String
+    let provider: String
+    let model: String
+}
+
+private struct CreateChatBody: Encodable {
+    let botId: String
+    let title: String
+}
+
+private struct RenameChatBody: Encodable {
+    let title: String
+}
+
+private struct SendMessageBody: Encodable {
+    let text: String
+}
+
+private struct ServerErrorBody: Decodable {
+    let error: String
+    let message: String
+}
+
+private struct BotEnvelope: Decodable {
+    let bot: Bot
+}
+
+private struct BotListEnvelope: Decodable {
+    let bots: [Bot]
+}
+
+private struct ProviderListEnvelope: Decodable {
+    let providers: [Provider]
+}
+
+private struct ChatEnvelope: Decodable {
+    let chat: Chat
+}
+
+private struct ChatListEnvelope: Decodable {
+    let chats: [Chat]
+}

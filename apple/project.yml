@@ -2,8 +2,8 @@ name: Taps
 options:
   bundleIdPrefix: dev.halfprecision
   deploymentTarget:
-    iOS: "18.0"
-    macOS: "15.0"
+    iOS: "26.0"
+    macOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -15,6 +15,8 @@ targets:
     supportedDestinations: [iOS, macOS]
     sources:
       - App
+    dependencies:
+      - target: TapsCore
     info:
       path: App/Info.plist
       properties:
@@ -25,11 +27,21 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.halfprecision.taps
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1,2"
+  TapsCore:
+    type: library.static
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - Core
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.halfprecision.taps.core
   TapsTests:
     type: bundle.unit-test
     supportedDestinations: [iOS, macOS]
     sources:
       - Tests
+    dependencies:
+      - target: TapsCore
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -38,7 +50,8 @@ schemes:
     build:
       targets:
         Taps: all
-        TapsTests: [test]
+        TapsCore: all
+        TapsTests: [run, test]
     test:
       targets:
         - TapsTests
