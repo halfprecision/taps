@@ -3,6 +3,7 @@ import type { ProviderCapabilities, ProviderDriver, ProviderErrorCode, ProviderE
 import { ProviderError } from "../types.ts";
 import { buildChildEnv, createScratch, findCommand, PROMPT_LIMIT_BYTES, startCommand, type CommandHandle, type Scratch } from "./process.ts";
 import { buildPrompt, buildSystem, replyEvents, replySchema } from "./protocol.ts";
+import { ReplyDraft } from "./draft.ts";
 
 export interface ParserFailure {
   readonly code: ProviderErrorCode;
@@ -15,6 +16,12 @@ export interface ParserUpdate {
   readonly forbidden?: boolean;
   readonly errorText?: string;
   readonly failure?: ParserFailure;
+  /** A new attempt at the reply begins in the partial output. */
+  readonly draftStart?: boolean;
+  /** The next raw piece of the reply, before it is validated. */
+  readonly draft?: string;
+  /** The line only carries partial output, so it does not count towards the reply size limit. */
+  readonly partial?: boolean;
 }
 
 export interface CliOutputParser {
@@ -189,67 +196,92 @@ function createCliStream(
       let started = false;
       let done = false;
       let cancelled = false;
-      let events: ProviderEvent[] | null = null;
-      let nextIndex = 0;
+      let successEnded = false;
+      let queue: ProviderEvent[] = [];
+      let failure: { readonly error: unknown } | null = null;
+      let waiters: Array<() => void> = [];
       let handle: CommandHandle | null = null;
-      let task: Promise<ProviderEvent[]> | null = null;
-      let resolveCancel!: () => void;
-      const cancelPromise = new Promise<void>((resolve) => {
-        resolveCancel = resolve;
-      });
+
+      const notify = (): void => {
+        const pending = waiters;
+        waiters = [];
+        for (const wake of pending) wake();
+      };
+
+      const emit = (event: ProviderEvent): void => {
+        if (cancelled || done || failure !== null) return;
+        if (event.type === "finish") successEnded = true;
+        queue.push(event);
+        notify();
+      };
 
       const start = (): void => {
         started = true;
-        task = runDriver(adapter, request, signal, internals, (value) => {
-          handle = value;
-        });
-        task.catch(() => {});
+        runDriver(
+          adapter,
+          request,
+          signal,
+          internals,
+          (value) => {
+            handle = value;
+          },
+          emit,
+        ).then(
+          () => {
+            if (cancelled) return;
+            successEnded = true;
+            notify();
+          },
+          (error: unknown) => {
+            if (cancelled) return;
+            if (signal.aborted) {
+              queue = [];
+              failure = { error: signal.reason };
+            } else {
+              failure = { error };
+            }
+            notify();
+          },
+        );
       };
 
       return {
         async next(): Promise<IteratorResult<ProviderEvent>> {
           if (done) return { value: undefined, done: true };
           if (!started) start();
-          if (events === null) {
-            const pending = task;
-            if (pending === null) {
+          while (true) {
+            if (done || cancelled) {
               done = true;
               return { value: undefined, done: true };
             }
-            const outcome = await Promise.race([
-              pending.then(
-                (value) => ({ ok: true as const, value }),
-                (error: unknown) => ({ ok: false as const, error }),
-              ),
-              cancelPromise.then(() => "cancelled" as const),
-            ]);
-            if (cancelled || outcome === "cancelled") {
+            if (signal.aborted && !successEnded) {
+              queue = [];
+              failure = { error: signal.reason };
+            }
+            if (queue.length > 0) {
+              const value = queue.shift();
+              if (value === undefined) continue;
+              return { value, done: false };
+            }
+            if (failure !== null) {
+              done = true;
+              throw failure.error;
+            }
+            if (successEnded) {
               done = true;
               return { value: undefined, done: true };
             }
-            if (!outcome.ok) {
-              done = true;
-              throw outcome.error;
-            }
-            events = outcome.value;
+            await new Promise<void>((resolve) => {
+              waiters.push(resolve);
+            });
           }
-          if (nextIndex >= events.length) {
-            done = true;
-            return { value: undefined, done: true };
-          }
-          const value = events[nextIndex];
-          nextIndex += 1;
-          if (value === undefined) {
-            done = true;
-            return { value: undefined, done: true };
-          }
-          return { value, done: false };
         },
         async return(): Promise<IteratorResult<ProviderEvent>> {
-          if (!done && !cancelled) {
+          if (!done) {
             done = true;
             cancelled = true;
-            resolveCancel();
+            queue = [];
+            notify();
             const current = handle;
             if (current !== null) {
               current.stop();
@@ -261,7 +293,8 @@ function createCliStream(
         async throw(error?: unknown): Promise<IteratorResult<ProviderEvent>> {
           done = true;
           cancelled = true;
-          resolveCancel();
+          queue = [];
+          notify();
           const current = handle;
           if (current !== null) current.stop();
           throw error;
@@ -277,7 +310,8 @@ async function runDriver(
   signal: AbortSignal,
   internals: StreamInternals,
   setHandle: (handle: CommandHandle) => void,
-): Promise<ProviderEvent[]> {
+  emit: (event: ProviderEvent) => void,
+): Promise<void> {
   if (signal.aborted) throw signal.reason;
   let scratch: Scratch | null = null;
   let owned = false;
@@ -316,6 +350,7 @@ async function runDriver(
     });
     const env = buildChildEnv(adapter, internals.passEnv, process.env);
     const parser = adapter.createParser();
+    const draft = hasTools ? new ReplyDraft() : null;
 
     let reply: string | undefined;
     let successSeen = false;
@@ -364,6 +399,13 @@ async function runDriver(
           pendingError = new ProviderError(update.failure.code, update.failure.message);
           return { stop: true };
         }
+        if (draft !== null) {
+          if (update.draftStart === true) draft.restart();
+          if (update.draft !== undefined) {
+            for (const event of draft.push(update.draft)) emit(event);
+          }
+        }
+        if (update.partial === true) return { partial: true };
         return undefined;
       },
     });
@@ -401,13 +443,12 @@ async function runDriver(
     }
     if (adapter.requiresSuccessEvent && !successSeen) throw malformedReplyError();
     if (reply === undefined || reply.trim() === "") throw malformedReplyError();
-    if (!hasTools) {
-      return [
-        { type: "text_delta", text: reply },
-        { type: "finish", reason: "stop" },
-      ];
+    if (!hasTools || draft === null) {
+      emit({ type: "text_delta", text: reply });
+      emit({ type: "finish", reason: "stop" });
+      return;
     }
-    return replyEvents(reply);
+    for (const event of draft.finish(replyEvents(reply))) emit(event);
   } catch (error) {
     if (!owned && scratch !== null) scratch.remove();
     if (signal.aborted) throw signal.reason;

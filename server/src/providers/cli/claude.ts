@@ -29,9 +29,57 @@ const CATEGORY_HINTS: Readonly<Record<ProviderErrorCode, string>> = {
 
 function createClaudeParser(): CliOutputParser {
   let category: string | null = null;
+  let blockIndex: number | null = null;
+  let blockKind: "tool" | "text" | null = null;
   return {
     parse(value: Record<string, unknown>): ParserUpdate {
       const type = value["type"];
+      if (type === "stream_event") {
+        const partial: ParserUpdate = { partial: true };
+        if (typeof value["parent_tool_use_id"] === "string") return partial;
+        const event = value["event"];
+        if (!isRecord(event)) return partial;
+        const eventType = event["type"];
+        if (eventType === "content_block_start") {
+          const block = event["content_block"];
+          const index = event["index"];
+          if (typeof index === "number" && isRecord(block)) {
+            if (block["type"] === "tool_use" && block["name"] === "StructuredOutput") {
+              blockIndex = index;
+              blockKind = "tool";
+              return { partial: true, draftStart: true };
+            }
+            if (block["type"] === "text") {
+              blockIndex = index;
+              blockKind = "text";
+              return { partial: true, draftStart: true };
+            }
+          }
+          blockIndex = null;
+          blockKind = null;
+          return partial;
+        }
+        if (eventType === "content_block_delta") {
+          if (blockIndex === null || blockKind === null || event["index"] !== blockIndex) return partial;
+          const delta = event["delta"];
+          if (!isRecord(delta)) return partial;
+          if (blockKind === "tool" && delta["type"] === "input_json_delta") {
+            const partialJson = delta["partial_json"];
+            if (typeof partialJson === "string" && partialJson !== "") {
+              return { partial: true, draft: partialJson };
+            }
+          } else if (blockKind === "text" && delta["type"] === "text_delta") {
+            const text = delta["text"];
+            if (typeof text === "string" && text !== "") return { partial: true, draft: text };
+          }
+          return partial;
+        }
+        if (eventType === "content_block_stop" || eventType === "message_start") {
+          blockIndex = null;
+          blockKind = null;
+        }
+        return partial;
+      }
       if (type === "assistant") {
         let update: ParserUpdate = {};
         const error = value["error"];
@@ -98,7 +146,7 @@ export const claudeAdapter: CliAdapter = {
   defaultCommand: "claude",
   configHomeEnv: "CLAUDE_CONFIG_DIR",
   fixedEnv: {},
-  capabilities: { toolCalls: "structured", streaming: false },
+  capabilities: { toolCalls: "structured", streaming: true },
   requiresSuccessEvent: true,
   schemaFile: false,
   buildArgs(context): string[] {
@@ -122,7 +170,7 @@ export const claudeAdapter: CliAdapter = {
     ];
     if (context.hasSystem) args.push("--system-prompt-file", context.systemPath);
     if (context.hasTools && context.schema !== null) {
-      args.push("--json-schema", JSON.stringify(context.schema));
+      args.push("--include-partial-messages", "--json-schema", JSON.stringify(context.schema));
     }
     // One argument, so a model value cannot be read as a separate flag.
     args.push(`--model=${context.model}`);

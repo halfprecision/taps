@@ -80,6 +80,7 @@ interface AdapterCase {
   readonly kind: "codex-cli" | "claude-cli" | "vibe-cli";
   readonly defaultName: string;
   readonly toolCalls: "structured" | "prompt";
+  readonly streaming: boolean;
   readonly output: (reply: string) => string[];
 }
 
@@ -90,6 +91,7 @@ const ADAPTERS: readonly AdapterCase[] = [
     kind: "codex-cli",
     defaultName: "Codex",
     toolCalls: "structured",
+    streaming: false,
     output: (reply) => [
       JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: reply } }),
       JSON.stringify({ type: "turn.completed" }),
@@ -101,6 +103,7 @@ const ADAPTERS: readonly AdapterCase[] = [
     kind: "claude-cli",
     defaultName: "Claude",
     toolCalls: "structured",
+    streaming: true,
     output: (reply) => [JSON.stringify({ type: "result", subtype: "success", is_error: false, result: reply })],
   },
   {
@@ -109,6 +112,7 @@ const ADAPTERS: readonly AdapterCase[] = [
     kind: "vibe-cli",
     defaultName: "Mistral Vibe",
     toolCalls: "prompt",
+    streaming: false,
     output: (reply) => [
       JSON.stringify({ type: "message", role: "assistant", content: [{ type: "text", text: reply }] }),
     ],
@@ -289,6 +293,7 @@ describe("cli adapter arguments and environment", () => {
       "dontAsk",
       "--system-prompt-file",
       join(scratch, "io", "system.txt"),
+      "--include-partial-messages",
       "--json-schema",
       JSON.stringify(replySchema(TOOLS)),
       "--model=test-model",
@@ -771,7 +776,7 @@ describe("cli failure outcomes", () => {
         name: item.defaultName,
         kind: item.kind,
         available: false,
-        capabilities: { toolCalls: item.toolCalls, streaming: false },
+        capabilities: { toolCalls: item.toolCalls, streaming: item.streaming },
       });
     }
   });

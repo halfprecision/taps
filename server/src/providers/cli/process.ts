@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 export const PROMPT_LIMIT_BYTES = 1_000_000;
 export const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
+export const MAX_PARTIAL_BYTES = 64 * 1024 * 1024;
 export const STDERR_TAIL_BYTES = 16 * 1024;
 export const KILL_GRACE_MS = 2_000;
 export const DRAIN_GRACE_MS = 1_000;
@@ -139,7 +140,7 @@ export interface CommandOptions {
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
   readonly scratch: Scratch;
-  readonly onLine: (line: string) => { readonly stop?: boolean } | undefined | void;
+  readonly onLine: (line: string) => { readonly stop?: boolean; readonly partial?: boolean } | undefined | void;
 }
 
 export type CommandResultKind = "exited" | "spawn_error" | "timeout" | "aborted" | "stopped";
@@ -246,6 +247,7 @@ export function startCommand(options: CommandOptions): CommandHandle {
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
 
   let stdoutBytes = 0;
+  let partialBytes = 0;
   let stdoutLimitExceeded = false;
   let lineBuffer = "";
   const decoder = new TextDecoder();
@@ -349,6 +351,17 @@ export function startCommand(options: CommandOptions): CommandHandle {
     if (line.trim() === "") return;
     if (stoppedByDriver || stdoutLimitExceeded) return;
     const action = options.onLine(line);
+    if (action !== undefined && action.partial === true && !stdoutLimitExceeded) {
+      const bytes = Buffer.byteLength(line, "utf8") + 1;
+      stdoutBytes = Math.max(0, stdoutBytes - bytes);
+      partialBytes += bytes;
+      if (partialBytes > MAX_PARTIAL_BYTES) {
+        stdoutLimitExceeded = true;
+        requestStop();
+        startCleanup();
+        return;
+      }
+    }
     if (action !== undefined && action.stop === true && !stoppedByDriver) {
       stoppedByDriver = true;
       requestStop();
