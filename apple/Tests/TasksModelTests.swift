@@ -397,8 +397,8 @@ struct TasksModelTests {
         )
         let running = fixtureTask(
             id: "t2",
-            status: .running,
             title: "Current",
+            status: .running,
             created: 1700000011,
             updated: 1700000020
         )
@@ -422,8 +422,8 @@ struct TasksModelTests {
         )))
         continuation.yield(taskUpdatedSSE(id: 2, taskJSON: fixtureTaskJSON(
             id: "t2",
-            status: "running",
             title: "Stale",
+            status: "running",
             createdAt: "2023-11-14T22:13:31Z",
             updatedAt: "2023-11-14T22:13:39Z"
         )))
