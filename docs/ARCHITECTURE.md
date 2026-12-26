@@ -34,3 +34,19 @@ encrypted before they reach the table), `audit_log` (append-only) and
 `sandboxes`/`sandbox_events` exist in the schema but no code uses them yet;
 their features arrive in later PRs. `memory_nodes` plus its FTS5 index has a
 minimal store (create/get/update/remove/search) with no HTTP route yet.
+
+## Apple app
+
+`apple/Core` builds as `TapsCore`, a static library shared by the app and its
+tests. It holds the design tokens, the API models, the HTTP client with its
+event stream parser, and the first-start code.
+
+The first-start code looks for the one assistant. If the server has none, it
+reports that setup is needed, because making one takes a provider and a model.
+The main chat is the one this device chose before, otherwise the oldest chat,
+otherwise a new one titled `Main chat`. The choice is kept on the device, per
+server address, because the server has no mark for it.
+
+Stopping a turn means closing the HTTP connection to the stream; the server
+aborts the turn when it sees the disconnect. The minimum deployment targets are
+iOS 26, iPadOS 26, and macOS 26.
