@@ -3,7 +3,7 @@ import { ApiError } from "./errors.ts";
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 
-function invalidRequest(message: string): ApiError {
+export function invalidRequest(message: string): ApiError {
   return new ApiError(400, "invalid_request", message);
 }
 
@@ -98,6 +98,12 @@ export function readMessageText(body: Record<string, unknown>): string {
     throw invalidRequest('Field "text" must be 1 to 32000 characters and must not be blank.');
   }
   return raw;
+}
+
+/** Reads a query parameter, with an empty value counting as absent. */
+export function readQueryParam(search: URLSearchParams, name: string): string | undefined {
+  const raw = search.get(name);
+  return raw === null || raw === "" ? undefined : raw;
 }
 
 export function readLimit(search: URLSearchParams): number {

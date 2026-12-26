@@ -97,6 +97,18 @@ export function sendMessageCallFragmented(text: string, fragmentSize: number, ca
   return events;
 }
 
+/** One call to any tool with object arguments (or a raw JSON string), followed by finish. */
+export function toolCall(name: string, args: unknown, callIndex = 0, callId?: string): ProviderEvent[] {
+  const id = callId ?? `call_${callIndex}`;
+  const raw = typeof args === "string" ? args : JSON.stringify(args);
+  return [
+    { type: "tool_call_start", index: callIndex, id, name },
+    { type: "tool_call_delta", index: callIndex, argumentsDelta: raw },
+    { type: "tool_call_end", index: callIndex },
+    { type: "finish", reason: "tool_calls" },
+  ];
+}
+
 /** One call to an unknown tool, followed by finish. */
 export function unknownToolCall(name: string, args: string, callIndex = 0): ProviderEvent[] {
   return [

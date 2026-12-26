@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase, schemaVersion } from "../src/db/database.ts";
-import { migrate } from "../src/db/migrations.ts";
+import { MIGRATIONS, migrate } from "../src/db/migrations.ts";
 
 function migrationRows(db: Database): number[] {
   return db
@@ -23,13 +23,13 @@ function tableExists(db: Database, name: string): boolean {
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(2);
-    expect(migrationRows(db)).toEqual([2]);
+    expect(schemaVersion(db)).toBe(3);
+    expect(migrationRows(db)).toEqual([3]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
 
-  test("a hand-made version 1 file upgrades and keeps rows 1 and 2", () => {
+  test("a hand-made version 1 file upgrades and keeps rows 1 and 3", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -42,8 +42,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(2);
-      expect(migrationRows(db)).toEqual([1, 2]);
+      expect(schemaVersion(db)).toBe(3);
+      expect(migrationRows(db)).toEqual([1, 3]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -58,8 +58,95 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([2]);
+      expect(migrationRows(second)).toEqual([3]);
       second.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a version 2 file upgrades with path notes, searchable rows, working triggers and a valid index", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.slice(0, 2)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (2)");
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_old", "Legacy", "", "mock", "m", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+      );
+      hand.run(
+        "INSERT INTO memory_nodes (id, bot_id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+          "mem_old",
+          "bot_old",
+          "kept title",
+          "kept body words",
+          "2024-01-02T03:04:05.000Z",
+          "2024-01-03T04:05:06.000Z",
+        ],
+      );
+      hand.close();
+
+      const db = openDatabase(path);
+      const row = db
+        .query<
+          {
+            id: string;
+            bot_id: string | null;
+            path: string;
+            title: string;
+            body: string;
+            created_at: string;
+            updated_at: string;
+          },
+          []
+        >("SELECT id, bot_id, path, title, body, created_at, updated_at FROM memory_nodes")
+        .get();
+      expect(row).toEqual({
+        id: "mem_old",
+        bot_id: "bot_old",
+        path: "notes",
+        title: "kept title",
+        body: "kept body words",
+        created_at: "2024-01-02T03:04:05.000Z",
+        updated_at: "2024-01-03T04:05:06.000Z",
+      });
+      const ids = (query: string): string[] =>
+        db
+          .query<{ id: string }, [string]>(
+            "SELECT n.id FROM memory_nodes_fts JOIN memory_nodes n ON n.num = memory_nodes_fts.rowid WHERE memory_nodes_fts MATCH ?",
+          )
+          .all(query)
+          .map((found) => found.id);
+      expect(ids('"title"')).toEqual(["mem_old"]);
+      expect(ids('"body"')).toEqual(["mem_old"]);
+      expect(ids('"notes"')).toEqual(["mem_old"]);
+
+      db.run("UPDATE memory_nodes SET title = ?, body = ?, path = ? WHERE id = ?", [
+        "changed title",
+        "changed body words",
+        "world/city",
+        "mem_old",
+      ]);
+      expect(ids("kept")).toEqual([]);
+      expect(ids("changed")).toEqual(["mem_old"]);
+      expect(ids('"city"')).toEqual(["mem_old"]);
+
+      db.run(
+        "INSERT INTO memory_nodes (id, bot_id, path, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["mem_new", null, "rules", "fresh rule", "fresh words", "2024-02-01T00:00:00.000Z", "2024-02-01T00:00:00.000Z"],
+      );
+      expect(ids('"fresh"')).toEqual(["mem_new"]);
+      db.run("DELETE FROM memory_nodes WHERE id = ?", ["mem_new"]);
+      expect(ids('"fresh"')).toEqual([]);
+      expect(() => db.run("INSERT INTO memory_nodes_fts (memory_nodes_fts) VALUES ('integrity-check')")).not.toThrow();
+      db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

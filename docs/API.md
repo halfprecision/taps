@@ -41,16 +41,24 @@ camelCase. Errors are always:
 | `PATCH /v1/chats/:id` `{title}` | `{chat}`. A new title does not change `updatedAt`, which is the last activity. |
 | `GET /v1/chats/:id/messages?limit=&before=` | `{messages, nextBefore}` — see below. |
 | `POST /v1/chats/:id/messages` `{text}` | 200 `text/event-stream` — runs a turn, see below. |
+| `GET /v1/memories?botId=&path=&q=&limit=` | `{memories}` — see Memory below. |
+| `POST /v1/memories` `{botId, path, title, body}` | 201 `{memory}`; `botId` is a bot id or `null` for a shared memory. Unknown bot → 404. |
+| `GET /v1/memories/:id` | `{memory}`. |
+| `PATCH /v1/memories/:id` | `{memory}` — any of `path`, `title`, `body`; at least one field. |
+| `DELETE /v1/memories/:id` | 204, empty body. Permanent. |
 
 Field limits (checked after trimming): name 1–100, title 0–200, provider/model
 1–200, instructions 0–50000, message text 1–32000 and not blank (stored
-untrimmed). Unknown body fields are rejected.
+untrimmed). Memory path 1–8 segments (each `[a-z0-9][a-z0-9_-]{0,63}`),
+at most 200 characters; memory title 1–200, body 1–4000, search query `q`
+1–500. Unknown body fields are rejected.
 
 ## Shapes
 
 ```ts
 Bot   = { id, name, instructions, provider, model, createdAt, updatedAt }
 Chat  = { id, botId, title, createdAt, updatedAt }
+Memory = { id, botId: string | null, path, title, body, createdAt, updatedAt }
 Message = {
   id, chatId, turnId, seq, role: "user" | "assistant",
   status: "streaming" | "complete" | "failed" | "aborted",
@@ -67,6 +75,33 @@ Block =
 
 `status` and `approval` blocks are validated and storable but nothing produces
 them yet. Internal messages (tool bookkeeping) are never exposed.
+
+## Memory
+
+Long-term memories are nodes in a path tree. Several nodes may share a path.
+Paths are 1–8 `/`-joined segments, each matching `[a-z0-9][a-z0-9_-]{0,63}`,
+at most 200 characters in total, with no leading, trailing or double slash.
+They are never lowercased or repaired: bad input is refused. Title and body are
+trimmed and limited to 200 and 4000 characters; a body is replaced whole by an
+update.
+
+`botId: null` means the memory is shared by all bots; a bot's own nodes have
+its `botId`. `POST /v1/memories` requires `botId` explicitly (a string or
+`null`). `GET /v1/memories` without `botId` returns every bot's memories;
+with `botId` it returns that bot's own plus shared ones. `PATCH` takes any
+subset of `path`, `title`, `body` and sets `updatedAt` to now; `botId` never
+changes. `DELETE` is permanent: it removes the node and its search index
+entries.
+
+On `GET /v1/memories`, `path` is either a path for exactly that path (for
+example `world`), or the same path with one trailing slash for every node
+below it (for example `world/`, which excludes `world` itself). Empty query
+parameters count as absent. `q` searches with all words required and returns
+best matches first; without `q` memories come newest updated first. `limit` is
+1–200 (default 50). At most 200 memories come back per request and there is no
+paging yet. Bad `path`, `q` over 500 characters, a bad `limit`, unknown or
+mistyped fields → 400 `invalid_request`; an unknown id or `POST` bot → 404;
+wrong methods → 405 with `Allow`.
 
 ## Listing messages
 
@@ -151,3 +186,12 @@ stored, never streamed, never logged. A reply whose calls are all valid
 `send_message` calls completes the turn; anything else (unknown tools, invalid
 arguments) is fed back to the model as a tool result and the turn continues,
 up to 8 provider calls per turn.
+
+Two memory tools, `recall_memory` and `update_memory`, search and change the
+model's long-term memory. Their calls and results are recorded in an internal
+message that is never returned by the message API and never shown on the
+event stream. A memory call never ends the turn, even beside a valid
+`send_message` call: the tool result goes back to the model and it keeps
+working within the same step limit. The system prompt for every provider call
+includes a bounded list of rules, profile facts and active workstreams, so a
+memory written in one step is visible in the next step's prompt.
