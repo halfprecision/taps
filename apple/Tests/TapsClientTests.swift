@@ -776,6 +776,88 @@ struct TapsClientTests {
         #expect(requests[3].headers["Content-Type"] == nil)
     }
 
+    @Test func detectedProvidersAndProviderCheckRequests() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let detectedJSON = """
+        {"detected":[{"id":"claude","kind":"claude-cli","preset":null,"name":"Claude","baseUrl":null,"state":"ready","reason":null,"message":null,"models":[{"id":"sonnet","name":"Sonnet"}],"suggestedModel":"sonnet","providerId":"claude-1"}]}
+        """
+        let passedJSON = """
+        {"ok":true,"keyVerified":true,"reply":"not_tested","models":[{"id":"m1","name":"Model One"}],"suggestedModel":"m1","modelsTruncated":false}
+        """
+        let transport = ScriptedTransport(data: { request in
+            if request.url.path == "/v1/providers/detected" {
+                return (Data(detectedJSON.utf8), makeHTTPResponse(url: request.url))
+            }
+            return (Data(passedJSON.utf8), makeHTTPResponse(url: request.url))
+        })
+        let client = TapsClient(address: address, transport: transport)
+
+        let detected = try await client.detectedProviders()
+        #expect(detected == [
+            DetectedProvider(
+                id: "claude",
+                kind: "claude-cli",
+                name: "Claude",
+                state: .ready,
+                models: [ProviderModelInfo(id: "sonnet", name: "Sonnet")],
+                suggestedModel: "sonnet",
+                providerId: "claude-1"
+            ),
+        ])
+
+        let expectedResult = ProviderCheckResult(
+            keyVerified: true,
+            replied: false,
+            models: [ProviderModelInfo(id: "m1", name: "Model One")],
+            suggestedModel: "m1"
+        )
+        let first = try await client.checkProvider(ProviderCheck(
+            kind: "chat-completions",
+            baseUrl: "https://api.example.com/v1",
+            model: "m1",
+            apiKey: .set("value-one")
+        ))
+        #expect(first == .passed(expectedResult))
+        let second = try await client.checkProvider(
+            ProviderCheck(providerId: "api", model: "m1"),
+            adminToken: "admin-secret"
+        )
+        #expect(second == .passed(expectedResult))
+
+        let requests = transport.requests
+        #expect(requests.count == 3)
+        #expect(requests[0].method == "GET")
+        #expect(requests[0].url.path == "/v1/providers/detected")
+        #expect(requests[0].headers["Accept"] == "application/json")
+        #expect(requests[0].headers["X-Taps-Admin-Token"] == nil)
+        #expect(requests[0].body.isEmpty)
+        #expect(requests[0].timeoutInterval == 30)
+
+        #expect(requests[1].method == "POST")
+        #expect(requests[1].url.path == "/v1/providers/test")
+        #expect(requests[1].headers["Content-Type"] == "application/json")
+        #expect(requests[1].headers["Accept"] == "application/json")
+        #expect(requests[1].headers["X-Taps-Admin-Token"] == nil)
+        #expect(requests[1].timeoutInterval == 60)
+        let firstBody = try decodeJSONObject(requests[1].body)
+        #expect(firstBody == [
+            "kind": .string("chat-completions"),
+            "baseUrl": .string("https://api.example.com/v1"),
+            "model": .string("m1"),
+            "apiKey": .string("value-one"),
+        ])
+
+        #expect(requests[2].method == "POST")
+        #expect(requests[2].url.path == "/v1/providers/test")
+        #expect(requests[2].headers["X-Taps-Admin-Token"] == "admin-secret")
+        #expect(requests[2].timeoutInterval == 60)
+        let secondBody = try decodeJSONObject(requests[2].body)
+        #expect(secondBody == [
+            "providerId": .string("api"),
+            "model": .string("m1"),
+        ])
+    }
+
     private func expectedMultipart(
         boundary: String,
         filename: String,

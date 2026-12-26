@@ -9,11 +9,26 @@ public final class SetupModel {
         case assistant
     }
 
+    public nonisolated static var defaultAddress: String {
+        #if os(macOS)
+        return "http://localhost:8787"
+        #else
+        return ""
+        #endif
+    }
+
+    public nonisolated static var addressExample: String {
+        #if os(macOS)
+        return "http://localhost:8787"
+        #else
+        return "http://my-server:8787"
+        #endif
+    }
+
     public private(set) var step: Step
+    public private(set) var showsWelcome: Bool
 
     private var addressStorage: String
-    private var selectedProviderStorage: String?
-    private var modelTextStorage: String
 
     public var addressText: String {
         get {
@@ -27,30 +42,6 @@ public final class SetupModel {
         }
     }
 
-    public var selectedProvider: String? {
-        get {
-            selectedProviderStorage
-        }
-        set {
-            if newValue != selectedProviderStorage {
-                problem = nil
-            }
-            selectedProviderStorage = newValue
-        }
-    }
-
-    public var modelText: String {
-        get {
-            modelTextStorage
-        }
-        set {
-            if newValue != modelTextStorage {
-                problem = nil
-            }
-            modelTextStorage = newValue
-        }
-    }
-
     public private(set) var providers: [Provider]
     public private(set) var isWorking = false
     public private(set) var problem: ConnectionProblem?
@@ -60,16 +51,16 @@ public final class SetupModel {
 
     public init(
         step: Step = .address,
-        addressText: String = "http://localhost:8787",
+        addressText: String = SetupModel.defaultAddress,
         providers: [Provider] = [],
+        showsWelcome: Bool = false,
         onConnect: @escaping @MainActor (String) async -> ConnectionProblem? = { _ in nil },
         onFinish: @escaping @MainActor (String, String) async -> ConnectionProblem? = { _, _ in nil }
     ) {
         self.step = step
+        self.showsWelcome = showsWelcome
         self.addressStorage = addressText
         self.providers = providers
-        self.selectedProviderStorage = providers.first?.id
-        self.modelTextStorage = ""
         self.onConnect = onConnect
         self.onFinish = onFinish
     }
@@ -79,22 +70,21 @@ public final class SetupModel {
         case .address:
             return !addressText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .assistant:
-            guard let selectedProvider,
-                  !selectedProvider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return false
-            }
-            let trimmedModel = modelText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmedModel.count >= 1 && trimmedModel.count <= 200
+            return false
         }
     }
 
+    public func begin() {
+        showsWelcome = false
+    }
+
     public func submit() async {
-        guard canContinue, !isWorking else {
+        guard step == .address, canContinue, !isWorking else {
             return
         }
         isWorking = true
         problem = nil
-        let result = await runSubmit()
+        let result = await onConnect(addressText)
         if let result {
             problem = result
         }
@@ -115,49 +105,26 @@ public final class SetupModel {
     }
 
     public func back() {
-        guard step == .assistant else {
-            return
-        }
-        step = .address
-        problem = nil
-    }
-
-    public func use(_ provider: Provider) async {
-        if let index = providers.firstIndex(where: { $0.id == provider.id }) {
-            providers[index] = provider
-        } else {
-            providers.append(provider)
-        }
-        selectedProvider = provider.id
-        modelText = provider.defaultModel ?? ""
-        if canContinue {
-            await submit()
-        }
-    }
-
-    public func chooseProvider(_ id: String) {
-        guard let provider = providers.first(where: { $0.id == id }) else {
-            return
-        }
-        selectedProvider = id
-        if let model = provider.defaultModel,
-           !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            modelText = model
-        }
-    }
-
-    private func runSubmit() async -> ConnectionProblem? {
         switch step {
-        case .address:
-            return await onConnect(addressText)
         case .assistant:
-            if providers.isEmpty {
-                return await onConnect(addressText)
-            }
-            guard let selectedProvider else {
-                return nil
-            }
-            return await onFinish(selectedProvider, modelText)
+            step = .address
+            problem = nil
+        case .address:
+            showsWelcome = true
         }
+    }
+
+    public func finish(provider: String, model: String) async -> ConnectionProblem? {
+        guard !isWorking else {
+            return .server(nil)
+        }
+        isWorking = true
+        problem = nil
+        let result = await onFinish(provider, model)
+        if let result {
+            problem = result
+        }
+        isWorking = false
+        return result
     }
 }

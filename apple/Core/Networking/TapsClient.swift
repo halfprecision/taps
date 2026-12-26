@@ -43,6 +43,29 @@ public struct TapsClient: Sendable {
         return try await send(request, as: ProviderListing.self)
     }
 
+    public func detectedProviders() async throws -> [DetectedProvider] {
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "providers", "detected")
+        )
+        return try await send(request, as: DetectedProviderEnvelope.self).detected
+    }
+
+    public func checkProvider(
+        _ check: ProviderCheck,
+        adminToken: String? = nil
+    ) async throws -> ProviderCheckReply {
+        let body = try encode(check)
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "providers", "test"),
+            body: body,
+            timeout: 60,
+            adminToken: adminToken
+        )
+        return try await send(request, as: ProviderCheckReply.self)
+    }
+
     public func createProvider(_ provider: ProviderCreate, adminToken: String? = nil) async throws -> Provider {
         let body = try encode(provider)
         let request = makeRequest(
@@ -688,6 +711,10 @@ private struct ProviderListEnvelope: Decodable {
 
 private struct ProviderEnvelope: Decodable {
     let provider: Provider
+}
+
+private struct DetectedProviderEnvelope: Decodable {
+    let detected: [DetectedProvider]
 }
 
 private struct ConnectorEnvelope: Decodable {

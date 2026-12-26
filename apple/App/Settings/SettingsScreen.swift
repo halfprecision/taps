@@ -50,14 +50,9 @@ struct SettingsScreen: View {
         .task(id: app.providerManager.map { ObjectIdentifier($0) }) {
             await app.providerManager?.load()
         }
-        .onChange(of: app.providerManager?.listing) { _, listing in
-            if let listing {
-                model.showProviders(listing.providers)
-            }
-        }
         .sheet(isPresented: $showsProvidersSheet) {
             if let manager = app.providerManager {
-                ProvidersScreen(manager: manager)
+                ProvidersScreen(app: app, manager: manager, settings: model)
                     .preferredColorScheme(.dark)
                     .providerSheetChrome()
             }
@@ -179,83 +174,68 @@ struct SettingsScreen: View {
 
     @ViewBuilder
     private var tapsGroup: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Provider")
-                .font(TypeToken.secondary.font)
-                .foregroundStyle(Palette.textSecondary.color)
-            if model.providers.isEmpty {
-                Text("This server has no provider yet.")
-                    .font(TypeToken.body.font)
-                    .foregroundStyle(Palette.textSecondary.color)
-            } else {
-                Picker("Provider", selection: providerBinding) {
-                    ForEach(model.providers) { provider in
-                        Text(provider.pickerLabel).tag(provider.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if app.providerManager?.supportsManagement == true {
-                Button {
-                    showsProvidersSheet = true
-                } label: {
-                    HStack(spacing: 12) {
-                        Text("Providers")
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                showsProvidersSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    ProviderMark(
+                        preset: activeProvider?.preset,
+                        kind: activeProvider?.kind,
+                        size: 36
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Taps answers with")
+                            .font(TypeToken.secondary.font)
+                            .foregroundStyle(Palette.textSecondary.color)
+                        Text(activeProviderName)
                             .font(TypeToken.body.font)
                             .foregroundStyle(Palette.textPrimary.color)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Palette.textHint.color)
+                            .multilineTextAlignment(.leading)
+                        Text(activeModel)
+                            .font(TypeToken.secondary.font)
+                            .foregroundStyle(Palette.textSecondary.color)
+                            .multilineTextAlignment(.leading)
                     }
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.textHint.color)
                 }
-                .buttonStyle(.plain)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            CardSeparator()
-            Text("Model")
-                .font(TypeToken.secondary.font)
-                .foregroundStyle(Palette.textSecondary.color)
-            TextField(
-                "Model name",
-                text: $model.modelText,
-                prompt: Text("Model name")
-                    .foregroundStyle(Palette.textHint.color)
-            )
-            .font(TypeToken.body.font)
-            .foregroundStyle(Palette.textPrimary.color)
-            .tint(Palette.action.color)
-            .textFieldStyle(.plain)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background(
-                Palette.surface.color,
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .plainInput()
-            if let problem = model.problem {
-                ProblemNote(problem: problem)
-            }
-            ActionButton(
-                title: "Save",
-                isWorking: model.isWorking,
-                isEnabled: canSaveModel,
-                action: {
-                    Task {
-                        await model.saveModel()
-                    }
-                }
-            )
+            .buttonStyle(.plain)
+            .disabled(app.providerManager == nil)
             if model.savedNote {
                 Text("Saved")
                     .font(TypeToken.secondary.font)
                     .foregroundStyle(Palette.textSecondary.color)
             }
         }
+    }
+
+    private var activeBot: Bot? {
+        app.session?.assistant.bot
+    }
+
+    private var activeProvider: Provider? {
+        guard let providerID = activeBot?.provider else {
+            return nil
+        }
+        return app.providerManager?.listing?.providers.first { $0.id == providerID }
+    }
+
+    private var activeProviderName: String {
+        if let provider = activeProvider {
+            return provider.displayName
+        }
+        return activeBot?.provider ?? ""
+    }
+
+    private var activeModel: String {
+        activeBot?.model ?? ""
     }
 
     private var serverPage: some View {
@@ -276,9 +256,9 @@ struct SettingsScreen: View {
                     .accessibilityAddTraits(.isHeader)
             }
             TextField(
-                "http://localhost:8787",
+                "Server address",
                 text: $model.addressText,
-                prompt: Text("http://localhost:8787")
+                prompt: Text(SetupModel.addressExample)
                     .foregroundStyle(Palette.textHint.color)
             )
             .font(TypeToken.code.font)
@@ -291,7 +271,7 @@ struct SettingsScreen: View {
                 Palette.surfaceRaised.color,
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
-            .addressInput()
+            .urlFieldInput()
             .onSubmit {
                 Task {
                     await model.saveAddress()
@@ -321,30 +301,6 @@ struct SettingsScreen: View {
         }
     }
 
-    private var providerBinding: Binding<String> {
-        Binding(
-            get: { model.selectedProvider ?? model.providers.first?.id ?? "" },
-            set: { newValue in
-                if !newValue.isEmpty {
-                    model.chooseProvider(newValue)
-                }
-            }
-        )
-    }
-
-    private var canSaveModel: Bool {
-        guard let session = app.session else {
-            return false
-        }
-        let bot = session.assistant.bot
-        let trimmed = model.modelText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 1, trimmed.count <= 200 else {
-            return false
-        }
-        let provider = model.selectedProvider ?? bot.provider
-        return provider != bot.provider || trimmed != bot.model
-    }
-
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
     }
@@ -354,31 +310,6 @@ struct SettingsScreen: View {
             .font(TypeToken.secondary.font)
             .foregroundStyle(Palette.textSecondary.color)
             .accessibilityAddTraits(.isHeader)
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func addressInput() -> some View {
-        #if os(iOS)
-        self
-            .keyboardType(.URL)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-        #else
-        self
-        #endif
-    }
-
-    @ViewBuilder
-    func plainInput() -> some View {
-        #if os(iOS)
-        self
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-        #else
-        self
-        #endif
     }
 }
 

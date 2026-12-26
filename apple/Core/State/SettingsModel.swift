@@ -5,8 +5,6 @@ import Observation
 @Observable
 public final class SettingsModel {
     private var addressStorage: String
-    private var selectedProviderStorage: String?
-    private var modelTextStorage: String
 
     public var addressText: String {
         get {
@@ -21,78 +19,21 @@ public final class SettingsModel {
         }
     }
 
-    public var selectedProvider: String? {
-        get {
-            selectedProviderStorage
-        }
-        set {
-            if newValue != selectedProviderStorage {
-                problem = nil
-                savedNote = false
-            }
-            selectedProviderStorage = newValue
-        }
-    }
-
-    public var modelText: String {
-        get {
-            modelTextStorage
-        }
-        set {
-            if newValue != modelTextStorage {
-                problem = nil
-                savedNote = false
-            }
-            modelTextStorage = newValue
-        }
-    }
-
     public private(set) var isWorking = false
     public private(set) var problem: ConnectionProblem?
     public private(set) var savedNote = false
     public private(set) var serverVersion: String?
-    public private(set) var providers: [Provider]
 
     @ObservationIgnored private weak var app: AppModel?
 
     public init(app: AppModel) {
         self.app = app
-        let bot = app.session?.assistant.bot
-        let provider = bot?.provider
-        if let provider, !provider.isEmpty {
-            self.providers = [Provider(id: provider)]
-        } else {
-            self.providers = []
-        }
-        self.selectedProviderStorage = provider
-        self.modelTextStorage = bot?.model ?? ""
-        self.addressStorage = app.serverAddress?.url.absoluteString ?? "http://localhost:8787"
+        self.addressStorage = app.serverAddress?.url.absoluteString ?? SetupModel.defaultAddress
     }
 
     public func clearNote() {
         problem = nil
         savedNote = false
-    }
-
-    public func showProviders(_ list: [Provider]) {
-        var updated = list
-        if let botProvider = app?.session?.assistant.bot.provider,
-           !botProvider.isEmpty,
-           !updated.contains(where: { $0.id == botProvider }) {
-            updated.append(Provider(id: botProvider))
-        }
-        providers = updated
-    }
-
-    public func chooseProvider(_ id: String) {
-        guard let provider = providers.first(where: { $0.id == id }) else {
-            return
-        }
-        selectedProvider = id
-        if let model = provider.defaultModel,
-           !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            modelText = model
-        }
     }
 
     public func load() async {
@@ -107,20 +48,6 @@ public final class SettingsModel {
                 addressText = text
             }
         }
-        if let session = app.session {
-            let bot = session.assistant.bot
-            if let fetched = try? await session.service.providers() {
-                var list = fetched
-                if !list.contains(where: { $0.id == bot.provider }) {
-                    list.append(Provider(id: bot.provider))
-                }
-                providers = list
-            } else if !providers.contains(where: { $0.id == bot.provider }) {
-                providers.append(Provider(id: bot.provider))
-            }
-            selectedProvider = bot.provider
-            modelText = bot.model
-        }
         if let health = try? await app.health() {
             serverVersion = health.version
         }
@@ -134,25 +61,28 @@ public final class SettingsModel {
         await connectAddress()
     }
 
-    public func saveModel() async {
-        guard !isWorking, let app, let session = app.session else {
-            return
+    public func use(provider: String, model: String) async -> ConnectionProblem? {
+        guard let app else {
+            return .notTaps
+        }
+        guard !isWorking else {
+            return .server("Try again in a moment.")
+        }
+        guard let session = app.session else {
+            return .notTaps
         }
         let bot = session.assistant.bot
-        let trimmedModel = modelText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedModel.count >= 1, trimmedModel.count <= 200 else {
-            return
-        }
-        let provider = selectedProvider?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         var patch = BotPatch()
-        if !provider.isEmpty, provider != bot.provider {
-            patch.provider = provider
+        if !trimmedProvider.isEmpty, trimmedProvider != bot.provider {
+            patch.provider = trimmedProvider
         }
-        if trimmedModel != bot.model {
+        if !trimmedModel.isEmpty, trimmedModel != bot.model {
             patch.model = trimmedModel
         }
         guard patch.provider != nil || patch.model != nil else {
-            return
+            return nil
         }
         isWorking = true
         problem = nil
@@ -164,17 +94,15 @@ public final class SettingsModel {
             let updated = try await session.service.updateBot(id: bot.id, patch)
             if let current = app.session, current === session {
                 session.updateAssistant(bot: updated)
-                if !providers.contains(where: { $0.id == updated.provider }) {
-                    providers.append(Provider(id: updated.provider))
-                }
-                selectedProvider = updated.provider
-                modelText = updated.model
                 savedNote = true
             }
+            return nil
         } catch is CancellationError {
-            return
+            return .server(nil)
         } catch {
-            problem = ConnectionProblem(error)
+            let connection = ConnectionProblem(error)
+            problem = connection
+            return connection
         }
     }
 

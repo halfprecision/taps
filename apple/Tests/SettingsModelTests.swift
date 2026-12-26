@@ -4,7 +4,20 @@ import Testing
 
 @MainActor
 struct SettingsModelTests {
-    @Test func loadKeepsAnUnknownProviderAndShowsTheServerVersion() async throws {
+    private func makeApp(
+        service: FakeTapsService,
+        store: InMemoryServerAddressStore,
+        bot: Bot? = nil,
+        chat: Chat? = nil
+    ) -> AppModel {
+        AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+    }
+
+    @Test func loadShowsAddressAndVersionWithoutAskingForProviders() async throws {
         let address = try ServerAddress("http://ready.test:8787")
         let store = InMemoryServerAddressStore(initial: address)
         let bot = fixtureBot(id: "b1", provider: "custom", model: "m9")
@@ -14,25 +27,28 @@ struct SettingsModelTests {
             bots: [bot],
             chats: ["b1": [chat]]
         )
-        let app = AppModel(
-            addressStore: store,
-            mainChatStore: InMemoryMainChatStore(),
-            makeService: { _ in service }
-        )
+        let app = makeApp(service: service, store: store)
         await app.launch()
 
         let settings = SettingsModel(app: app)
         #expect(settings.addressText == address.url.absoluteString)
-        #expect(settings.selectedProvider == "custom")
-        #expect(settings.modelText == "m9")
         await settings.load()
-        #expect(settings.providers.map(\.id) == ["local", "custom"])
-        #expect(settings.selectedProvider == "custom")
-        #expect(settings.modelText == "m9")
+        #expect(settings.addressText == address.url.absoluteString)
         #expect(settings.serverVersion == "0.1.0")
+        #expect(service.providerListingCalls == 0)
+        #expect(settings.problem == nil)
+        #expect(!settings.savedNote)
     }
 
-    @Test func saveModelSendsOnlyChangedFields() async throws {
+    @Test func defaultSettingsAddressUsesSetupDefault() {
+        let store = InMemoryServerAddressStore()
+        let service = FakeTapsService()
+        let app = makeApp(service: service, store: store)
+        let settings = SettingsModel(app: app)
+        #expect(settings.addressText == SetupModel.defaultAddress)
+    }
+
+    @Test func useSendsOnlyChangedFieldsAndUpdatesTheSession() async throws {
         let address = try ServerAddress("http://ready.test:8787")
         let store = InMemoryServerAddressStore(initial: address)
         let bot = fixtureBot(id: "b1", provider: "local", model: "m1")
@@ -42,36 +58,33 @@ struct SettingsModelTests {
             bots: [bot],
             chats: ["b1": [chat]]
         )
-        let app = AppModel(
-            addressStore: store,
-            mainChatStore: InMemoryMainChatStore(),
-            makeService: { _ in service }
-        )
+        let app = makeApp(service: service, store: store)
         await app.launch()
         let settings = SettingsModel(app: app)
         await settings.load()
 
-        await settings.saveModel()
+        let unchanged = await settings.use(provider: "local", model: "m1")
+        #expect(unchanged == nil)
         #expect(service.updateCalls.isEmpty)
 
-        settings.modelText = " m2 "
-        await settings.saveModel()
+        let providerOnly = await settings.use(provider: "remote", model: "m1")
+        #expect(providerOnly == nil)
         #expect(service.updateCalls.count == 1)
         #expect(service.updateCalls.first?.id == "b1")
-        #expect(service.updateCalls.first?.patch == BotPatch(model: "m2"))
-        #expect(app.session?.assistant.bot.model == "m2")
-        #expect(settings.modelText == "m2")
+        #expect(service.updateCalls.first?.patch == BotPatch(provider: "remote"))
+        #expect(app.session?.assistant.bot.provider == "remote")
+        #expect(app.session?.assistant.bot.model == "m1")
+        #expect(settings.savedNote)
 
-        settings.selectedProvider = "remote"
-        await settings.saveModel()
+        let modelOnly = await settings.use(provider: "remote", model: " m2 ")
+        #expect(modelOnly == nil)
         #expect(service.updateCalls.count == 2)
-        #expect(service.updateCalls.last?.patch == BotPatch(provider: "remote"))
+        #expect(service.updateCalls.last?.patch == BotPatch(model: "m2"))
         #expect(app.session?.assistant.bot.provider == "remote")
         #expect(app.session?.assistant.bot.model == "m2")
-        #expect(settings.selectedProvider == "remote")
     }
 
-    @Test func saveModelReportsServerFailure() async throws {
+    @Test func useReportsServerFailureAndCancellation() async throws {
         let address = try ServerAddress("http://ready.test:8787")
         let store = InMemoryServerAddressStore(initial: address)
         let bot = fixtureBot(id: "b1", provider: "local", model: "m1")
@@ -81,21 +94,44 @@ struct SettingsModelTests {
             bots: [bot],
             chats: ["b1": [chat]]
         )
-        service.setUpdateError(.server(status: 500, code: "internal_error", message: "Nope."))
-        let app = AppModel(
-            addressStore: store,
-            mainChatStore: InMemoryMainChatStore(),
-            makeService: { _ in service }
-        )
+        let app = makeApp(service: service, store: store)
         await app.launch()
         let settings = SettingsModel(app: app)
         await settings.load()
-        settings.modelText = "m2"
-        await settings.saveModel()
+
+        service.setUpdateError(.server(status: 500, code: "internal_error", message: "Nope."))
+        let failure = await settings.use(provider: "local", model: "m2")
+        #expect(failure == .server("Nope."))
         #expect(settings.problem == .server("Nope."))
         #expect(app.session?.assistant.bot.model == "m1")
-        settings.modelText = "m3"
-        #expect(settings.problem == nil)
+        #expect(!settings.savedNote)
+        service.setUpdateError(nil)
+
+        let gate = AsyncGate()
+        service.setUpdateGate(gate)
+        let task = Task {
+            await settings.use(provider: "local", model: "m2")
+        }
+        await waitUntil { settings.isWorking }
+        let busy = await settings.use(provider: "local", model: "m3")
+        #expect(busy == .server("Try again in a moment."))
+        task.cancel()
+        gate.open()
+        let cancelled = await task.value
+        #expect(cancelled == .server(nil))
+        #expect(!settings.isWorking)
+        #expect(app.session?.assistant.bot.model == "m1")
+    }
+
+    @Test func useWithoutSessionReportsNotTaps() async {
+        let store = InMemoryServerAddressStore()
+        let service = FakeTapsService()
+        let app = makeApp(service: service, store: store)
+        await app.launch()
+        let settings = SettingsModel(app: app)
+        let result = await settings.use(provider: "local", model: "m1")
+        #expect(result == .notTaps)
+        #expect(service.updateCalls.isEmpty)
     }
 
     @Test func saveAddressConnectsAndFailureChangesNothing() async throws {
@@ -108,11 +144,7 @@ struct SettingsModelTests {
             bots: [bot],
             chats: ["b1": [chat]]
         )
-        let app = AppModel(
-            addressStore: addressStore,
-            mainChatStore: InMemoryMainChatStore(),
-            makeService: { _ in service }
-        )
+        let app = makeApp(service: service, store: addressStore)
         await app.launch()
         #expect(app.phase == .setup)
 
@@ -133,8 +165,6 @@ struct SettingsModelTests {
         #expect(app.serverAddress == newAddress)
         #expect(addressStore.saves == [newAddress])
         #expect(settings.serverVersion == "0.1.0")
-        #expect(settings.selectedProvider == "local")
-        #expect(settings.modelText == "m1")
     }
 
     @Test func loadAndClearNoteClearProblemAndSavedNote() async throws {
@@ -147,11 +177,7 @@ struct SettingsModelTests {
             bots: [bot],
             chats: ["b1": [chat]]
         )
-        let app = AppModel(
-            addressStore: store,
-            mainChatStore: InMemoryMainChatStore(),
-            makeService: { _ in service }
-        )
+        let app = makeApp(service: service, store: store)
         await app.launch()
         let settings = SettingsModel(app: app)
         await settings.load()
@@ -162,104 +188,18 @@ struct SettingsModelTests {
         #expect(settings.problem == nil)
 
         service.setUpdateError(.server(status: 500, code: "internal_error", message: "Nope."))
-        settings.modelText = "m2"
-        await settings.saveModel()
+        let failed = await settings.use(provider: "local", model: "m2")
+        #expect(failed == .server("Nope."))
         #expect(settings.problem == .server("Nope."))
         settings.clearNote()
         #expect(settings.problem == nil)
         #expect(!settings.savedNote)
 
         service.setUpdateError(nil)
-        await settings.saveModel()
+        let saved = await settings.use(provider: "local", model: "m2")
+        #expect(saved == nil)
         #expect(settings.savedNote)
         settings.clearNote()
         #expect(!settings.savedNote)
-    }
-
-    @Test func showProvidersKeepsTheBotProviderAndTouchesNoOtherState() async throws {
-        let address = try ServerAddress("http://ready.test:8787")
-        let store = InMemoryServerAddressStore(initial: address)
-        let bot = fixtureBot(id: "b1", provider: "custom", model: "m9")
-        let chat = fixtureChat(id: "main", botId: "b1", title: "Main chat")
-        let service = FakeTapsService(
-            providers: [Provider(id: "local")],
-            bots: [bot],
-            chats: ["b1": [chat]]
-        )
-        let app = AppModel(
-            addressStore: store,
-            mainChatStore: InMemoryMainChatStore(),
-            makeService: { _ in service }
-        )
-        await app.launch()
-        let settings = SettingsModel(app: app)
-        await settings.load()
-        #expect(settings.selectedProvider == "custom")
-        #expect(settings.modelText == "m9")
-
-        settings.selectedProvider = "local"
-        settings.modelText = "edited"
-        settings.showProviders([
-            Provider(id: "local", name: "Local"),
-            Provider(id: "managed", name: "Managed", source: "managed"),
-        ])
-        #expect(settings.providers.map(\.id) == ["local", "managed", "custom"])
-        #expect(settings.selectedProvider == "local")
-        #expect(settings.modelText == "edited")
-        #expect(settings.problem == nil)
-        #expect(!settings.savedNote)
-
-        settings.showProviders([Provider(id: "custom"), Provider(id: "new")])
-        #expect(settings.providers.map(\.id) == ["custom", "new"])
-
-        settings.selectedProvider = "custom"
-        settings.modelText = "m10"
-        await settings.saveModel()
-        #expect(settings.savedNote)
-        settings.showProviders([Provider(id: "new")])
-        #expect(settings.savedNote)
-        #expect(settings.selectedProvider == "custom")
-        #expect(settings.modelText == "m10")
-        #expect(settings.providers.map(\.id) == ["new", "custom"])
-
-        service.setUpdateError(.server(status: 500, code: "internal_error", message: "Nope."))
-        settings.modelText = "m11"
-        await settings.saveModel()
-        #expect(settings.problem == .server("Nope."))
-        let problem = settings.problem
-        settings.showProviders([Provider(id: "new")])
-        #expect(settings.problem == problem)
-    }
-
-    @Test func chooseProviderPrefillsADefaultModelWhenPresent() async throws {
-        let address = try ServerAddress("http://ready.test:8787")
-        let store = InMemoryServerAddressStore(initial: address)
-        let bot = fixtureBot(id: "b1", provider: "custom", model: "m9")
-        let chat = fixtureChat(id: "main", botId: "b1", title: "Main chat")
-        let service = FakeTapsService(
-            providers: [Provider(id: "local")],
-            bots: [bot],
-            chats: ["b1": [chat]]
-        )
-        let app = AppModel(
-            addressStore: store,
-            mainChatStore: InMemoryMainChatStore(),
-            makeService: { _ in service }
-        )
-        await app.launch()
-        let settings = SettingsModel(app: app)
-        await settings.load()
-        settings.showProviders([
-            Provider(id: "a", name: "A", defaultModel: "ma"),
-            Provider(id: "b", name: "B"),
-        ])
-        settings.selectedProvider = "a"
-        settings.modelText = "custom-model"
-        settings.chooseProvider("b")
-        #expect(settings.selectedProvider == "b")
-        #expect(settings.modelText == "custom-model")
-        settings.chooseProvider("a")
-        #expect(settings.selectedProvider == "a")
-        #expect(settings.modelText == "ma")
     }
 }

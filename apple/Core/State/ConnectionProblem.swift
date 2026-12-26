@@ -76,7 +76,7 @@ public enum ConnectionProblem: Equatable, Sendable {
     public var advice: String {
         switch self {
         case .invalidAddress:
-            return "Use something like http://localhost:8787."
+            return "Use something like \(SetupModel.addressExample)."
         case .offline:
             return "Taps will be here when you're back."
         case .needsSecureAddress:

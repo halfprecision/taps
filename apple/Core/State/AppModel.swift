@@ -75,7 +75,7 @@ public final class AppModel {
         didLaunch = true
         guard let address = addressStore.load() else {
             phase = .setup
-            setup = makeSetup(step: .address, addressText: nil, providers: [])
+            setup = makeSetup(step: .address, addressText: nil, providers: [], showsWelcome: true)
             return
         }
         let outcome = await attemptStart(address: address)
@@ -90,7 +90,7 @@ public final class AppModel {
         }
         guard let address = addressStore.load() ?? serverAddress else {
             phase = .setup
-            setup = makeSetup(step: .address, addressText: nil, providers: [])
+            setup = makeSetup(step: .address, addressText: nil, providers: [], showsWelcome: true)
             return
         }
         phase = .starting
@@ -110,7 +110,8 @@ public final class AppModel {
         setup = makeSetup(
             step: .address,
             addressText: address?.url.absoluteString,
-            providers: []
+            providers: [],
+            showsWelcome: false
         )
     }
 
@@ -155,7 +156,8 @@ public final class AppModel {
                 setup = makeSetup(
                     step: .assistant,
                     addressText: address.url.absoluteString,
-                    providers: providers
+                    providers: providers,
+                    showsWelcome: false
                 )
             }
             return nil
@@ -275,7 +277,8 @@ public final class AppModel {
                 setup = makeSetup(
                     step: .assistant,
                     addressText: address.url.absoluteString,
-                    providers: providers
+                    providers: providers,
+                    showsWelcome: true
                 )
             }
             return .finished
@@ -338,12 +341,14 @@ public final class AppModel {
     private func makeSetup(
         step: SetupModel.Step,
         addressText: String?,
-        providers: [Provider]
+        providers: [Provider],
+        showsWelcome: Bool
     ) -> SetupModel {
         SetupModel(
             step: step,
-            addressText: addressText ?? "http://localhost:8787",
+            addressText: addressText ?? SetupModel.defaultAddress,
             providers: providers,
+            showsWelcome: showsWelcome,
             onConnect: { [weak self] text in
                 guard let self else {
                     return nil

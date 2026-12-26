@@ -5,6 +5,8 @@ import Observation
 @Observable
 public final class ProvidersModel {
     public private(set) var listing: ProviderListing?
+    public private(set) var isDetecting = false
+    public private(set) var detected: [DetectedProvider] = []
     public private(set) var isLoading = false
     public private(set) var isWorking = false
     public private(set) var problem: String?
@@ -41,14 +43,16 @@ public final class ProvidersModel {
         listing?.supportsManagement ?? false
     }
 
-    public var addableCommandProviders: [CommandProvider] {
-        guard let listing else {
-            return []
-        }
-        let managedKinds = Set(listing.providers.filter { $0.isManaged }.compactMap { $0.kind })
-        return listing.commandProviders.filter { provider in
-            provider.available && !managedKinds.contains(provider.kind)
-        }
+    public var supportsSetup: Bool {
+        listing?.supportsSetup ?? false
+    }
+
+    public var presets: [ProviderPreset] {
+        listing?.presets ?? []
+    }
+
+    public var canCheck: Bool {
+        canManage && (listing?.supportsSetup ?? false)
     }
 
     public func load() async {
@@ -75,20 +79,67 @@ public final class ProvidersModel {
         }
     }
 
+    public func loadDetected() async {
+        guard canCheck else {
+            detected = []
+            return
+        }
+        isDetecting = true
+        defer {
+            isDetecting = false
+        }
+        do {
+            let fetched = try await service.detectedProviders()
+            if Task.isCancelled {
+                return
+            }
+            detected = fetched
+        } catch is CancellationError {
+            return
+        } catch {
+            if Task.isCancelled {
+                return
+            }
+            detected = []
+        }
+    }
+
+    public func check(_ check: ProviderCheck) async -> ProviderCheckOutcome {
+        guard let token = makeWriteToken() else {
+            return .needsAdminToken
+        }
+        problem = nil
+        do {
+            let reply = try await service.checkProvider(check, adminToken: token.sent)
+            switch reply {
+            case .passed(let result):
+                finishTokenSuccess(token)
+                return .passed(result)
+            case .refused(let code, let message):
+                finishTokenSuccess(token)
+                return .refused(code: code, message: message)
+            }
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            if Task.isCancelled {
+                return .cancelled
+            }
+            handleFailure(error)
+            if Self.isAdminTokenError(error) {
+                return .needsAdminToken
+            }
+            return .failed(problem ?? Self.problemText(for: error))
+        }
+    }
+
     public func save(_ draft: ProviderDraft, editing: Provider?) async -> Provider? {
         guard !isWorking else {
             return nil
         }
-        let typedToken = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let storedToken = tokenStore.token(for: address)
-        let token = !typedToken.isEmpty ? typedToken : storedToken
-        let requiresToken = listing?.requiresAdminToken ?? false
-        if requiresToken && (token == nil || token?.isEmpty == true) {
-            needsAdminToken = true
-            problem = "Enter the admin token."
+        guard let token = makeWriteToken() else {
             return nil
         }
-        let sentToken = requiresToken ? token : nil
         let patch = editing.map { draft.patch(from: $0) }
         if let editing, let patch, patch.isEmpty {
             return editing
@@ -102,15 +153,11 @@ public final class ProvidersModel {
         do {
             let saved: Provider
             if let editing, let patch {
-                saved = try await service.updateProvider(id: editing.id, patch, adminToken: sentToken)
+                saved = try await service.updateProvider(id: editing.id, patch, adminToken: token.sent)
             } else {
-                saved = try await service.createProvider(draft.create(), adminToken: sentToken)
+                saved = try await service.createProvider(draft.create(), adminToken: token.sent)
             }
-            if !typedToken.isEmpty {
-                tokenStore.save(typedToken, for: address)
-            }
-            tokenText = ""
-            needsAdminToken = false
+            finishTokenSuccess(token)
             putProvider(saved)
             await load()
             return saved
@@ -123,20 +170,61 @@ public final class ProvidersModel {
         }
     }
 
+    public func saveChecked(_ draft: ProviderDraft, editing: Provider) async -> Provider? {
+        guard !isWorking else {
+            return nil
+        }
+        let patch = draft.patch(from: editing)
+        let keyChanged: Bool
+        switch patch.apiKey {
+        case .keep:
+            keyChanged = false
+        case .set, .remove:
+            keyChanged = true
+        }
+        let addressChanged = patch.baseUrl != nil
+        if canCheck && draft.enabled && (keyChanged || addressChanged) {
+            var providerCheck = ProviderCheck(providerId: editing.id)
+            providerCheck.baseUrl = patch.baseUrl
+            providerCheck.apiKey = patch.apiKey
+            let keySent: Bool
+            if case .set = patch.apiKey {
+                keySent = true
+            } else {
+                keySent = false
+            }
+            isWorking = true
+            let outcome = await check(providerCheck)
+            isWorking = false
+            switch outcome {
+            case .passed:
+                break
+            case .refused(let code, let message):
+                let described = ProviderProblemText.describe(
+                    code: code,
+                    message: message,
+                    name: draft.name,
+                    keySent: keySent
+                )
+                problem = described.text
+                return nil
+            case .failed(let message):
+                problem = message
+                return nil
+            case .needsAdminToken, .cancelled:
+                return nil
+            }
+        }
+        return await save(draft, editing: editing)
+    }
+
     public func delete(_ provider: Provider) async -> Bool {
         guard !isWorking else {
             return false
         }
-        let typedToken = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let storedToken = tokenStore.token(for: address)
-        let token = !typedToken.isEmpty ? typedToken : storedToken
-        let requiresToken = listing?.requiresAdminToken ?? false
-        if requiresToken && (token == nil || token?.isEmpty == true) {
-            needsAdminToken = true
-            problem = "Enter the admin token."
+        guard let token = makeWriteToken() else {
             return false
         }
-        let sentToken = requiresToken ? token : nil
 
         isWorking = true
         problem = nil
@@ -144,12 +232,8 @@ public final class ProvidersModel {
             isWorking = false
         }
         do {
-            try await service.deleteProvider(id: provider.id, adminToken: sentToken)
-            if !typedToken.isEmpty {
-                tokenStore.save(typedToken, for: address)
-            }
-            tokenText = ""
-            needsAdminToken = false
+            try await service.deleteProvider(id: provider.id, adminToken: token.sent)
+            finishTokenSuccess(token)
             removeProvider(id: provider.id)
             await load()
             return true
@@ -164,6 +248,33 @@ public final class ProvidersModel {
 
     public func clearProblem() {
         problem = nil
+    }
+
+    private struct WriteToken {
+        let typed: String
+        let sent: String?
+    }
+
+    private func makeWriteToken() -> WriteToken? {
+        let typedToken = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedToken = tokenStore.token(for: address)
+        let token = !typedToken.isEmpty ? typedToken : storedToken
+        let requiresToken = listing?.requiresAdminToken ?? false
+        if requiresToken && (token == nil || token?.isEmpty == true) {
+            needsAdminToken = true
+            problem = "Enter the admin token."
+            return nil
+        }
+        let sentToken = requiresToken ? token : nil
+        return WriteToken(typed: typedToken, sent: sentToken)
+    }
+
+    private func finishTokenSuccess(_ token: WriteToken) {
+        if !token.typed.isEmpty {
+            tokenStore.save(token.typed, for: address)
+        }
+        tokenText = ""
+        needsAdminToken = false
     }
 
     private func putProvider(_ provider: Provider) {
@@ -188,7 +299,9 @@ public final class ProvidersModel {
             canManageProviders: current.canManageProviders,
             requiresAdminToken: current.requiresAdminToken,
             commandProviders: current.commandProviders,
-            supportsManagement: current.supportsManagement
+            supportsManagement: current.supportsManagement,
+            presets: current.presets,
+            supportsSetup: current.supportsSetup
         )
     }
 
@@ -201,17 +314,29 @@ public final class ProvidersModel {
             canManageProviders: current.canManageProviders,
             requiresAdminToken: current.requiresAdminToken,
             commandProviders: current.commandProviders,
-            supportsManagement: current.supportsManagement
+            supportsManagement: current.supportsManagement,
+            presets: current.presets,
+            supportsSetup: current.supportsSetup
         )
     }
 
-    private func handleFailure(_ error: any Error) {
+    private static func isAdminTokenError(_ error: any Error) -> Bool {
         if let taps = error as? TapsClientError,
-           case .server(status: 401, code: let code, message: let message) = taps,
+           case .server(status: 401, code: let code, message: _) = taps,
            code == "admin_token_required" || code == "admin_token_invalid" {
+            return true
+        }
+        return false
+    }
+
+    private func handleFailure(_ error: any Error) {
+        if Self.isAdminTokenError(error) {
             tokenStore.save(nil, for: address)
             needsAdminToken = true
-            if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let taps = error as? TapsClientError,
+               case .server(status: 401, code: _, message: let message) = taps,
+               let message,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 problem = message
             } else {
                 problem = "Enter the admin token."

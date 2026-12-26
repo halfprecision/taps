@@ -47,6 +47,9 @@ public enum Palette: Sendable {
     public static let sidebar = ColorToken(hex: 0x111111)
     /// The light tile behind service logos.
     public static let logoTile = ColorToken(hex: 0xF6F6F6)
+    /// The main button in setup and provider screens; blue stays for approvals.
+    public static let primaryFill = ColorToken(hex: 0xFFFFFF)
+    public static let primaryText = ColorToken(hex: 0x000000)
 }
 
 /// The only places that may use glass surfaces.
