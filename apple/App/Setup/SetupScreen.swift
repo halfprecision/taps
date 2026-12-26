@@ -51,7 +51,9 @@ struct ActionButton: View {
 
 struct SetupScreen: View {
     @Bindable var model: SetupModel
+    let manager: ProvidersModel?
     @AccessibilityFocusState private var problemFocused: Bool
+    @State private var showsAddProvider = false
 
     var body: some View {
         ScrollView {
@@ -72,6 +74,22 @@ struct SetupScreen: View {
         .onChange(of: model.problem) { _, newValue in
             if newValue != nil {
                 problemFocused = true
+            }
+        }
+        .task(id: manager.map { ObjectIdentifier($0) }) {
+            if model.providers.isEmpty, let manager {
+                await manager.load()
+            }
+        }
+        .sheet(isPresented: $showsAddProvider) {
+            if let manager {
+                ProviderForm(manager: manager, editing: nil, onSaved: { provider in
+                    Task {
+                        await model.use(provider)
+                    }
+                })
+                .preferredColorScheme(.dark)
+                .providerSheetChrome()
             }
         }
     }
@@ -129,19 +147,47 @@ struct SetupScreen: View {
                 .font(TypeToken.body.font)
                 .foregroundStyle(Palette.textSecondary.color)
             if model.providers.isEmpty {
-                Text("This server has no provider yet. Add one in the server's settings, then try again.")
-                    .font(TypeToken.body.font)
-                    .foregroundStyle(Palette.textSecondary.color)
-                if let problem = model.problem {
-                    ProblemNote(problem: problem)
-                        .accessibilityFocused($problemFocused)
+                if let manager, manager.canManage {
+                    Text("This server has no provider yet. Add one to get started.")
+                        .font(TypeToken.body.font)
+                        .foregroundStyle(Palette.textSecondary.color)
+                    if let problem = model.problem {
+                        ProblemNote(problem: problem)
+                            .accessibilityFocused($problemFocused)
+                    }
+                    ActionButton(
+                        title: "Add provider",
+                        isWorking: manager.isLoading,
+                        isEnabled: !manager.isLoading,
+                        action: {
+                            showsAddProvider = true
+                        }
+                    )
+                    Button {
+                        retry()
+                    } label: {
+                        Text("Try again")
+                            .font(TypeToken.secondary.font)
+                            .foregroundStyle(Palette.action.color)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("This server has no provider yet. Add one in the server's settings, then try again.")
+                        .font(TypeToken.body.font)
+                        .foregroundStyle(Palette.textSecondary.color)
+                    if let problem = model.problem {
+                        ProblemNote(problem: problem)
+                            .accessibilityFocused($problemFocused)
+                    }
+                    ActionButton(
+                        title: "Try again",
+                        isWorking: model.isWorking,
+                        isEnabled: !model.isWorking,
+                        action: retry
+                    )
                 }
-                ActionButton(
-                    title: "Try again",
-                    isWorking: model.isWorking,
-                    isEnabled: !model.isWorking,
-                    action: retry
-                )
             } else {
                 providerPicker
                 TextField(
@@ -197,13 +243,13 @@ struct SetupScreen: View {
                     get: { model.selectedProvider ?? model.providers.first?.id ?? "" },
                     set: { newValue in
                         if !newValue.isEmpty {
-                            model.selectedProvider = newValue
+                            model.chooseProvider(newValue)
                         }
                     }
                 )
             ) {
                 ForEach(model.providers) { provider in
-                    Text(provider.id).tag(provider.id)
+                    Text(provider.pickerLabel).tag(provider.id)
                 }
             }
             .pickerStyle(.menu)

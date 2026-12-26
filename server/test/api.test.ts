@@ -108,7 +108,12 @@ describe("HTTP API", () => {
     const h = await harness([]);
     const response = await fetch(`${h.base}/v1/providers`);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ providers: [{ id: "mock" }] });
+    expect(await response.json()).toEqual({
+      providers: [{ id: "mock", source: "config" }],
+      canManageProviders: true,
+      requiresAdminToken: false,
+      cliProviders: [],
+    });
   });
 
   test("bot CRUD", async () => {

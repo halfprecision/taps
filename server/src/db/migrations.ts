@@ -226,6 +226,25 @@ const VERSION_4: Migration = {
   },
 };
 
+const VERSION_5: Migration = {
+  version: 5,
+  up(db) {
+    db.run(`CREATE TABLE managed_providers (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('chat-completions','codex-cli','claude-cli','vibe-cli')),
+      name TEXT NOT NULL,
+      base_url TEXT,
+      api_key TEXT,
+      default_model TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK ((kind = 'chat-completions') = (base_url IS NOT NULL)),
+      CHECK (kind = 'chat-completions' OR api_key IS NULL)
+    )`);
+  },
+};
+
 const VERSION_6: Migration = {
   version: 6,
   up(db) {
@@ -260,7 +279,7 @@ const VERSION_6: Migration = {
   },
 };
 
-export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_6];
+export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6];
 
 function currentVersion(db: Database): number {
   const table = db

@@ -51,7 +51,7 @@ public final class SetupModel {
         }
     }
 
-    public let providers: [Provider]
+    public private(set) var providers: [Provider]
     public private(set) var isWorking = false
     public private(set) var problem: ConnectionProblem?
 
@@ -120,6 +120,30 @@ public final class SetupModel {
         }
         step = .address
         problem = nil
+    }
+
+    public func use(_ provider: Provider) async {
+        if let index = providers.firstIndex(where: { $0.id == provider.id }) {
+            providers[index] = provider
+        } else {
+            providers.append(provider)
+        }
+        selectedProvider = provider.id
+        modelText = provider.defaultModel ?? ""
+        if canContinue {
+            await submit()
+        }
+    }
+
+    public func chooseProvider(_ id: String) {
+        guard let provider = providers.first(where: { $0.id == id }) else {
+            return
+        }
+        selectedProvider = id
+        if let model = provider.defaultModel,
+           !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            modelText = model
+        }
     }
 
     private func runSubmit() async -> ConnectionProblem? {

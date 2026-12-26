@@ -134,4 +134,88 @@ struct SetupModelTests {
         #expect(connectCalls == 2)
         #expect(model.problem == nil)
     }
+
+    @Test func useWithDefaultModelSubmitsImmediately() async {
+        var finished: [(String, String)] = []
+        let model = SetupModel(
+            step: .assistant,
+            providers: [],
+            onFinish: { provider, modelText in
+                finished.append((provider, modelText))
+                return nil
+            }
+        )
+        let provider = Provider(
+            id: "api",
+            name: "API",
+            kind: "chat-completions",
+            available: true,
+            source: "managed",
+            enabled: true,
+            baseUrl: "https://api.example.com/v1",
+            hasApiKey: false,
+            apiKeyPreview: nil,
+            defaultModel: "m1"
+        )
+        await model.use(provider)
+        #expect(model.providers == [provider])
+        #expect(model.selectedProvider == "api")
+        #expect(model.modelText == "m1")
+        #expect(finished.count == 1)
+        #expect(finished.first?.0 == "api")
+        #expect(finished.first?.1 == "m1")
+        #expect(!model.isWorking)
+        #expect(model.problem == nil)
+
+        let replacement = Provider(id: "api", name: "Renamed", defaultModel: "m2")
+        await model.use(replacement)
+        #expect(model.providers == [replacement])
+        #expect(model.modelText == "m2")
+        #expect(finished.count == 2)
+        #expect(finished.last?.1 == "m2")
+    }
+
+    @Test func useWithoutDefaultModelWaitsForAModel() async {
+        var finished: [(String, String)] = []
+        let model = SetupModel(
+            step: .assistant,
+            providers: [],
+            onFinish: { provider, modelText in
+                finished.append((provider, modelText))
+                return nil
+            }
+        )
+        let provider = Provider(id: "api", name: "API", kind: "chat-completions", available: true, source: "managed")
+        await model.use(provider)
+        #expect(model.providers == [provider])
+        #expect(model.selectedProvider == "api")
+        #expect(model.modelText == "")
+        #expect(finished.isEmpty)
+        #expect(!model.canContinue)
+        model.modelText = "m1"
+        #expect(model.canContinue)
+        await model.submit()
+        #expect(finished.count == 1)
+        #expect(finished.first?.0 == "api")
+        #expect(finished.first?.1 == "m1")
+    }
+
+    @Test func chooseProviderPrefillsADefaultModelWhenPresent() {
+        let first = Provider(id: "a", defaultModel: "ma")
+        let second = Provider(id: "b")
+        let third = Provider(id: "c", defaultModel: "mc")
+        let model = SetupModel(step: .assistant, providers: [first, second, third])
+        #expect(model.selectedProvider == "a")
+        #expect(model.modelText == "")
+        model.modelText = "custom"
+        model.chooseProvider("b")
+        #expect(model.selectedProvider == "b")
+        #expect(model.modelText == "custom")
+        model.chooseProvider("c")
+        #expect(model.selectedProvider == "c")
+        #expect(model.modelText == "mc")
+        model.chooseProvider("missing")
+        #expect(model.selectedProvider == "c")
+        #expect(model.modelText == "mc")
+    }
 }

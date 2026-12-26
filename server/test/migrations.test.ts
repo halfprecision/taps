@@ -323,6 +323,71 @@ describe("migrate", () => {
     }
   });
 
+  test("a version 4 file upgrades, keeps its tasks and gets the managed providers table", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.slice(0, 4)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (4)");
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_old", "Legacy", "", "mock", "m", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+      );
+      const now = "2024-02-01T00:00:00.000Z";
+      hand.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["task_old", "bot_old", null, "Task", "Do it.", "queued", now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_old",
+        "created",
+        "Kept.",
+        now,
+      ]);
+      const before = {
+        bots: hand.query("SELECT * FROM bots").all(),
+        tasks: hand.query("SELECT * FROM tasks").all(),
+        events: hand.query("SELECT * FROM task_events").all(),
+      };
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(6);
+      expect(migrationRows(db)).toEqual([4, 6]);
+      expect(tableExists(db, "managed_providers")).toBe(true);
+      expect({
+        bots: db.query("SELECT * FROM bots").all(),
+        tasks: db.query("SELECT * FROM tasks").all(),
+        events: db.query("SELECT * FROM task_events").all(),
+      }).toEqual(before);
+      db.run(
+        "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["managed", "chat-completions", "Managed", "https://example.com/v1", "key", "model", 1, "t", "t"],
+      );
+      expect(() =>
+        db.run(
+          "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          ["bad-cli", "codex-cli", "Bad", null, "key", null, 1, "t", "t"],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          ["bad-chat", "chat-completions", "Bad", null, null, null, 1, "t", "t"],
+        ),
+      ).toThrow();
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a file with a newer version is refused", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
@@ -363,7 +428,7 @@ describe("migrate", () => {
 });
 
 describe("migration version 6", () => {
-  test("upgrades a version 4 file: keeps tasks, copies every old block row, adds image and file, keeps cascades and SET NULL", () => {
+  test.each([4, 5])("upgrades a version %d file: keeps tasks and providers, copies every old block row, adds image and file, keeps cascades and SET NULL", (from) => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -372,8 +437,8 @@ describe("migration version 6", () => {
         version INTEGER PRIMARY KEY,
         applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
       )`);
-      for (const migration of MIGRATIONS.filter((item) => item.version <= 4)) migration.up(hand);
-      hand.run("INSERT INTO schema_migrations (version) VALUES (4)");
+      for (const migration of MIGRATIONS.filter((item) => item.version <= from)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (?)", [from]);
 
       const now = "2024-01-02T03:04:05.000Z";
       hand.run(
@@ -412,12 +477,22 @@ describe("migration version 6", () => {
         ["task1", "bot1", "chat1", "Task", "Do it.", "queued", now, now],
       );
       hand.run("INSERT INTO task_events (task_id, type, created_at) VALUES (?, ?, ?)", ["task1", "created", now]);
+      if (from >= 5) {
+        const insertProvider =
+          "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        hand.run(insertProvider, ["api", "chat-completions", "API", "https://example.com/v1", "placeholder", "m1", 1, now, now]);
+        hand.run(insertProvider, ["cli", "codex-cli", "CLI", null, null, null, 0, now, now]);
+      }
+      const providersBefore = from >= 5 ? hand.query("SELECT * FROM managed_providers ORDER BY id").all() : [];
+      expect(providersBefore).toHaveLength(from >= 5 ? 2 : 0);
       const tasksBefore = hand.query("SELECT * FROM tasks").all();
       const eventsBefore = hand.query("SELECT * FROM task_events").all();
       hand.close();
 
       const db = openDatabase(path);
       expect(schemaVersion(db)).toBe(6);
+      expect(migrationRows(db)).toEqual([from, 6]);
+      expect(db.query("SELECT * FROM managed_providers ORDER BY id").all()).toEqual(providersBefore);
       expect(db.query("SELECT * FROM tasks").all()).toEqual(tasksBefore);
       expect(db.query("SELECT * FROM task_events").all()).toEqual(eventsBefore);
       const rows = db

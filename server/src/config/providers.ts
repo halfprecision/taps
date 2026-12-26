@@ -50,14 +50,14 @@ const MAX_ARGS = 32;
 const MAX_PASS_ENV = 32;
 const DEFAULT_TIMEOUT_SECONDS = 300;
 
-const DEFAULT_NAMES: Readonly<Record<ProviderKind, string>> = {
+export const DEFAULT_NAMES: Readonly<Record<ProviderKind, string>> = {
   "chat-completions": "",
   "codex-cli": "Codex",
   "claude-cli": "Claude",
   "vibe-cli": "Mistral Vibe",
 };
 
-const DEFAULT_COMMANDS: Readonly<Record<Exclude<ProviderKind, "chat-completions">, string>> = {
+export const DEFAULT_COMMANDS: Readonly<Record<Exclude<ProviderKind, "chat-completions">, string>> = {
   "codex-cli": "codex",
   "claude-cli": "claude",
   "vibe-cli": "vibe",
