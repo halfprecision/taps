@@ -31,9 +31,17 @@ function main(): void {
       allowCli: config.allowCliProviders === true,
     },
     taskConcurrency: config.taskConcurrency,
+    connectors: {
+      config: config.connectors,
+      allowStdio: config.allowStdioMcp === true,
+      ...(config.mcpCallTimeoutSeconds === undefined
+        ? {}
+        : { limits: { callTimeoutMs: config.mcpCallTimeoutSeconds * 1000 } }),
+    },
   });
   app.recoverInterruptedTurns();
   app.recoverTasks();
+  app.startConnectors();
   const server = startServer(config, config.port, app);
   console.log(`Taps server listening on http://${config.host}:${server.port} (schema v${schemaVersion(db)})`);
 
