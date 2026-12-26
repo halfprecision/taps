@@ -1,0 +1,417 @@
+import { isRecord, type JsonObject } from "../../domain/blocks.ts";
+import type { ProviderCapabilities, ProviderDriver, ProviderErrorCode, ProviderEvent, ProviderInfo, ProviderRequest } from "../types.ts";
+import { ProviderError } from "../types.ts";
+import { buildChildEnv, createScratch, findCommand, PROMPT_LIMIT_BYTES, startCommand, type CommandHandle, type Scratch } from "./process.ts";
+import { buildPrompt, buildSystem, replyEvents, replySchema } from "./protocol.ts";
+
+export interface ParserFailure {
+  readonly code: ProviderErrorCode;
+  readonly message: string;
+}
+
+export interface ParserUpdate {
+  readonly reply?: string;
+  readonly success?: boolean;
+  readonly forbidden?: boolean;
+  readonly errorText?: string;
+  readonly failure?: ParserFailure;
+}
+
+export interface CliOutputParser {
+  parse(value: Record<string, unknown>): ParserUpdate;
+}
+
+export interface CliBuildContext {
+  readonly scratch: Scratch;
+  readonly model: string;
+  readonly extraArgs: readonly string[];
+  readonly systemPath: string;
+  readonly hasSystem: boolean;
+  readonly schemaPath: string;
+  readonly schema: JsonObject | null;
+  readonly hasTools: boolean;
+}
+
+export interface CliAdapter {
+  readonly kind: "codex-cli" | "claude-cli" | "vibe-cli";
+  readonly defaultName: string;
+  readonly defaultCommand: string;
+  readonly configHomeEnv: string;
+  readonly fixedEnv: Readonly<Record<string, string>>;
+  readonly capabilities: ProviderCapabilities;
+  readonly requiresSuccessEvent: boolean;
+  readonly schemaFile: boolean;
+  buildArgs(context: CliBuildContext): string[];
+  createParser(): CliOutputParser;
+}
+
+export interface CliDriverOptions {
+  readonly id: string;
+  readonly name?: string;
+  readonly command: string;
+  readonly extraArgs?: readonly string[];
+  readonly passEnv?: readonly string[];
+  readonly timeoutSeconds?: number;
+}
+
+const DEFAULT_TIMEOUT_SECONDS = 300;
+
+const ERROR_MESSAGES: Readonly<Record<ProviderErrorCode, string>> = {
+  provider_unreachable: "The provider's command could not be started.",
+  provider_auth: "The provider's command is not signed in.",
+  provider_rate_limited: "The provider's command is rate limited.",
+  provider_rejected: "The provider's command failed.",
+  provider_unavailable: "The provider's command is unavailable.",
+  provider_timeout: "The provider took too long to respond.",
+  provider_protocol: "The provider sent malformed data.",
+};
+
+export function commandError(code: ProviderErrorCode): ProviderError {
+  return new ProviderError(code, ERROR_MESSAGES[code]);
+}
+
+export function failureOf(error: ProviderError): ParserFailure {
+  return { code: error.code, message: error.message };
+}
+
+/** Maps a failure text from an error field or stderr to a fixed ProviderError. */
+export function classifyFailure(text: string, fallback: ProviderErrorCode = "provider_rejected"): ProviderError {
+  const lower = text.toLowerCase();
+  if (
+    /\b429\b/.test(lower) ||
+    lower.includes("rate limit") ||
+    lower.includes("usage limit") ||
+    lower.includes("quota") ||
+    lower.includes("too many requests")
+  ) {
+    return commandError("provider_rate_limited");
+  }
+  if (
+    /\b401\b/.test(lower) ||
+    /\b403\b/.test(lower) ||
+    lower.includes("unauthorized") ||
+    lower.includes("not logged in") ||
+    lower.includes("log in") ||
+    lower.includes("login") ||
+    lower.includes("sign in") ||
+    lower.includes("authentication") ||
+    lower.includes("api key")
+  ) {
+    return commandError("provider_auth");
+  }
+  if (
+    /\b5\d\d\b/.test(lower) ||
+    lower.includes("overloaded") ||
+    lower.includes("unavailable") ||
+    lower.includes("connection") ||
+    lower.includes("network") ||
+    lower.includes("timed out")
+  ) {
+    return commandError("provider_unavailable");
+  }
+  return commandError(fallback);
+}
+
+export function errorForStatus(status: number): ProviderError {
+  if (status === 401 || status === 403) return commandError("provider_auth");
+  if (status === 429) return commandError("provider_rate_limited");
+  if (status >= 400 && status < 500) return commandError("provider_rejected");
+  if (status >= 500 && status < 600) return commandError("provider_unavailable");
+  return commandError("provider_unreachable");
+}
+
+function protocolError(): ProviderError {
+  return new ProviderError("provider_protocol", "The provider sent malformed data.");
+}
+
+function malformedReplyError(): ProviderError {
+  return new ProviderError("provider_protocol", "The provider finished without a reply.");
+}
+
+const COMMAND_NOT_INSTALLED = "The provider's command is not installed.";
+const COMMAND_NOT_STARTED = "The provider's command could not be started.";
+const CONVERSATION_TOO_LONG = "The conversation is too long for this provider.";
+const FORBIDDEN_TOOL_ERROR = "The provider tried to use its own tools.";
+
+export class CliDriver implements ProviderDriver {
+  readonly id: string;
+  private readonly adapter: CliAdapter;
+  private readonly name: string;
+  private readonly command: string;
+  private readonly extraArgs: readonly string[];
+  private readonly passEnv: readonly string[];
+  private readonly timeoutSeconds: number;
+
+  constructor(adapter: CliAdapter, options: CliDriverOptions) {
+    this.adapter = adapter;
+    this.id = options.id;
+    this.name = options.name ?? adapter.defaultName;
+    this.command = options.command;
+    this.extraArgs = options.extraArgs ?? [];
+    this.passEnv = options.passEnv ?? [];
+    this.timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+  }
+
+  describe(): ProviderInfo {
+    return {
+      name: this.name,
+      kind: this.adapter.kind,
+      available: findCommand(this.command, process.env["PATH"] ?? "") !== null,
+      capabilities: this.adapter.capabilities,
+    };
+  }
+
+  stream(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent> {
+    return createCliStream(this.adapter, request, signal, {
+      command: this.command,
+      extraArgs: this.extraArgs,
+      passEnv: this.passEnv,
+      timeoutSeconds: this.timeoutSeconds,
+    });
+  }
+}
+
+interface StreamInternals {
+  readonly command: string;
+  readonly extraArgs: readonly string[];
+  readonly passEnv: readonly string[];
+  readonly timeoutSeconds: number;
+}
+
+function createCliStream(
+  adapter: CliAdapter,
+  request: ProviderRequest,
+  signal: AbortSignal,
+  internals: StreamInternals,
+): AsyncIterable<ProviderEvent> {
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<ProviderEvent> {
+      let started = false;
+      let done = false;
+      let cancelled = false;
+      let events: ProviderEvent[] | null = null;
+      let nextIndex = 0;
+      let handle: CommandHandle | null = null;
+      let task: Promise<ProviderEvent[]> | null = null;
+      let resolveCancel!: () => void;
+      const cancelPromise = new Promise<void>((resolve) => {
+        resolveCancel = resolve;
+      });
+
+      const start = (): void => {
+        started = true;
+        task = runDriver(adapter, request, signal, internals, (value) => {
+          handle = value;
+        });
+        task.catch(() => {});
+      };
+
+      return {
+        async next(): Promise<IteratorResult<ProviderEvent>> {
+          if (done) return { value: undefined, done: true };
+          if (!started) start();
+          if (events === null) {
+            const pending = task;
+            if (pending === null) {
+              done = true;
+              return { value: undefined, done: true };
+            }
+            const outcome = await Promise.race([
+              pending.then(
+                (value) => ({ ok: true as const, value }),
+                (error: unknown) => ({ ok: false as const, error }),
+              ),
+              cancelPromise.then(() => "cancelled" as const),
+            ]);
+            if (cancelled || outcome === "cancelled") {
+              done = true;
+              return { value: undefined, done: true };
+            }
+            if (!outcome.ok) {
+              done = true;
+              throw outcome.error;
+            }
+            events = outcome.value;
+          }
+          if (nextIndex >= events.length) {
+            done = true;
+            return { value: undefined, done: true };
+          }
+          const value = events[nextIndex];
+          nextIndex += 1;
+          if (value === undefined) {
+            done = true;
+            return { value: undefined, done: true };
+          }
+          return { value, done: false };
+        },
+        async return(): Promise<IteratorResult<ProviderEvent>> {
+          if (!done && !cancelled) {
+            done = true;
+            cancelled = true;
+            resolveCancel();
+            const current = handle;
+            if (current !== null) {
+              current.stop();
+              await current.done;
+            }
+          }
+          return { value: undefined, done: true };
+        },
+        async throw(error?: unknown): Promise<IteratorResult<ProviderEvent>> {
+          done = true;
+          cancelled = true;
+          resolveCancel();
+          const current = handle;
+          if (current !== null) current.stop();
+          throw error;
+        },
+      };
+    },
+  };
+}
+
+async function runDriver(
+  adapter: CliAdapter,
+  request: ProviderRequest,
+  signal: AbortSignal,
+  internals: StreamInternals,
+  setHandle: (handle: CommandHandle) => void,
+): Promise<ProviderEvent[]> {
+  if (signal.aborted) throw signal.reason;
+  let scratch: Scratch | null = null;
+  let owned = false;
+  try {
+    const systemText = buildSystem(request);
+    const prompt = buildPrompt(request);
+    if (
+      Buffer.byteLength(systemText, "utf8") > PROMPT_LIMIT_BYTES ||
+      Buffer.byteLength(prompt, "utf8") > PROMPT_LIMIT_BYTES
+    ) {
+      throw new ProviderError("provider_rejected", CONVERSATION_TOO_LONG);
+    }
+    const file = findCommand(internals.command, process.env["PATH"] ?? "");
+    if (file === null) {
+      throw new ProviderError("provider_unreachable", COMMAND_NOT_INSTALLED);
+    }
+
+    scratch = createScratch();
+    const hasTools = request.tools.length > 0;
+    const hasSystem = systemText.trim() !== "";
+    const systemPath = hasSystem ? scratch.writeIoFile("system.txt", systemText) : "";
+    const schema = hasTools ? replySchema(request.tools) : null;
+    let schemaPath = "";
+    if (adapter.schemaFile && schema !== null) {
+      schemaPath = scratch.writeIoFile("schema.json", JSON.stringify(schema));
+    }
+    const args = adapter.buildArgs({
+      scratch,
+      model: request.model,
+      extraArgs: internals.extraArgs,
+      systemPath,
+      hasSystem,
+      schemaPath,
+      schema,
+      hasTools,
+    });
+    const env = buildChildEnv(adapter, internals.passEnv, process.env);
+    const parser = adapter.createParser();
+
+    let reply: string | undefined;
+    let successSeen = false;
+    let pendingError: ProviderError | null = null;
+    let rememberedError = "";
+
+    const handle = startCommand({
+      file,
+      args,
+      cwd: scratch.workDir,
+      env,
+      stdinText: prompt,
+      timeoutMs: internals.timeoutSeconds * 1000,
+      signal,
+      scratch,
+      onLine: (line) => {
+        if (pendingError !== null) return { stop: true };
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          pendingError = protocolError();
+          return { stop: true };
+        }
+        if (!isRecord(parsed)) {
+          pendingError = protocolError();
+          return { stop: true };
+        }
+        let update: ParserUpdate;
+        try {
+          update = parser.parse(parsed);
+        } catch {
+          pendingError = new ProviderError("provider_rejected", ERROR_MESSAGES["provider_rejected"]);
+          return { stop: true };
+        }
+        if (update.errorText !== undefined && update.errorText !== "") {
+          rememberedError = rememberedError === "" ? update.errorText : `${rememberedError}\n${update.errorText}`;
+        }
+        if (update.reply !== undefined) reply = update.reply;
+        if (update.success === true) successSeen = true;
+        if (update.forbidden === true) {
+          pendingError = new ProviderError("provider_rejected", FORBIDDEN_TOOL_ERROR);
+          return { stop: true };
+        }
+        if (update.failure !== undefined) {
+          pendingError = new ProviderError(update.failure.code, update.failure.message);
+          return { stop: true };
+        }
+        return undefined;
+      },
+    });
+    owned = true;
+    setHandle(handle);
+    const result = await handle.result;
+    if (result.kind === "aborted" || signal.aborted) throw signal.reason;
+    if (pendingError !== null) throw pendingError;
+    if (result.stdoutLimitExceeded) throw protocolError();
+    if (result.kind === "spawn_error") {
+      throw new ProviderError("provider_unreachable", COMMAND_NOT_STARTED);
+    }
+    if (result.kind === "timeout") {
+      throw new ProviderError("provider_timeout", ERROR_MESSAGES["provider_timeout"]);
+    }
+    if (result.kind === "stopped") {
+      throw new ProviderError("provider_rejected", ERROR_MESSAGES["provider_rejected"]);
+    }
+
+    const stderrTail = result.stderrTail;
+    const errorText =
+      rememberedError === "" ? stderrTail : stderrTail === "" ? rememberedError : `${rememberedError}\n${stderrTail}`;
+
+    if (result.termSignal !== null) {
+      throw new ProviderError("provider_unavailable", "The provider's command was stopped.");
+    }
+    if (result.exitCode !== 0) {
+      if (adapter.kind === "vibe-cli" && result.exitCode === 2) {
+        throw classifyFailure(errorText, "provider_unavailable");
+      }
+      if (adapter.kind === "vibe-cli" && result.exitCode === 3) {
+        throw new ProviderError("provider_rejected", "The provider stopped before it finished its reply.");
+      }
+      throw classifyFailure(errorText);
+    }
+    if (adapter.requiresSuccessEvent && !successSeen) throw malformedReplyError();
+    if (reply === undefined || reply.trim() === "") throw malformedReplyError();
+    if (!hasTools) {
+      return [
+        { type: "text_delta", text: reply },
+        { type: "finish", reason: "stop" },
+      ];
+    }
+    return replyEvents(reply);
+  } catch (error) {
+    if (!owned && scratch !== null) scratch.remove();
+    if (signal.aborted) throw signal.reason;
+    if (error instanceof ProviderError) throw error;
+    throw new ProviderError("provider_rejected", ERROR_MESSAGES["provider_rejected"]);
+  }
+}

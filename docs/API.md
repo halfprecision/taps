@@ -30,9 +30,9 @@ camelCase. Errors are always:
 | Route | Result |
 | --- | --- |
 | `GET /health` | `{status, version, uptimeSeconds}` (also `HEAD`). |
-| `GET /v1/providers` | `{providers: [{id}]}` — the registered provider drivers. |
+| `GET /v1/providers` | `{providers: [Provider]}` — the registered provider drivers with name, kind, availability and capabilities. |
 | `GET /v1/bots` | `{bots}` — oldest first. |
-| `POST /v1/bots` `{name, instructions?, provider, model}` | 201 `{bot}`. `provider` must be registered. |
+| `POST /v1/bots` `{name, instructions?, provider, model}` | 201 `{bot}`. `provider` must be registered and available. |
 | `GET /v1/bots/:id` | `{bot}`. |
 | `PATCH /v1/bots/:id` | `{bot}` — any subset of `name`, `instructions`, `provider`, `model`; at least one field. |
 | `GET /v1/chats?botId=` | `{chats}` — most recently active first; `botId` filters. |
@@ -56,6 +56,12 @@ at most 200 characters; memory title 1–200, body 1–4000, search query `q`
 ## Shapes
 
 ```ts
+Provider = {
+  id, name,
+  kind: "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli",
+  available: boolean,
+  capabilities: { toolCalls: "native" | "structured" | "prompt", streaming: boolean }
+}
 Bot   = { id, name, instructions, provider, model, createdAt, updatedAt }
 Chat  = { id, botId, title, createdAt, updatedAt }
 Memory = { id, botId: string | null, path, title, body, createdAt, updatedAt }
@@ -75,6 +81,26 @@ Block =
 
 `status` and `approval` blocks are validated and storable but nothing produces
 them yet. Internal messages (tool bookkeeping) are never exposed.
+
+## Providers
+
+`GET /v1/providers` never includes URLs, commands, paths, arguments,
+environment variable names or keys. A provider entry is available when the
+server can use it: chat-completions providers are always available, while a
+command-line provider is available only when its configured command resolves
+to an executable regular file (an absolute path, or a bare name found on the
+server's `PATH`). Availability is checked on every `GET /v1/providers` and
+when a bot is created or changed, so it can change while the server runs.
+
+`POST /v1/bots` requires a registered, available `provider`; an unknown one
+gets 400 `invalid_request` `Unknown provider "<id>".`, an unavailable one gets
+400 `invalid_request` `Provider "<id>" is not available.`. `PATCH /v1/bots/:id`
+checks the provider only when `provider` is in the body, so renaming a bot
+whose configured provider is currently unavailable still works.
+
+To switch a bot's provider, send `PATCH /v1/bots/:id` with the new `provider`
+and, if the new program needs one, the matching `model`. The next turn uses the
+new provider; existing chats and messages are kept.
 
 ## Memory
 

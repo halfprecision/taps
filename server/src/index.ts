@@ -1,7 +1,8 @@
 import { createApp } from "./app.ts";
 import { ConfigError, loadConfig } from "./config/config.ts";
 import { openDatabase, schemaVersion } from "./db/database.ts";
-import { ChatCompletionsDriver } from "./providers/chat-completions.ts";
+import { stopAllCommands } from "./providers/cli/process.ts";
+import { createDrivers } from "./providers/create.ts";
 import { ProviderRegistry } from "./providers/registry.ts";
 import { startServer } from "./server.ts";
 
@@ -18,8 +19,7 @@ function main(): void {
   }
 
   const db = openDatabase(config.databasePath);
-  const drivers = config.chatApi === undefined ? [] : [new ChatCompletionsDriver(config.chatApi)];
-  const app = createApp({ db, providers: new ProviderRegistry(drivers) });
+  const app = createApp({ db, providers: new ProviderRegistry(createDrivers(config)) });
   app.recoverInterruptedTurns();
   const server = startServer(config, config.port, app);
   console.log(`Taps server listening on http://${config.host}:${server.port} (schema v${schemaVersion(db)})`);
@@ -30,6 +30,7 @@ function main(): void {
     shuttingDown = true;
     void (async () => {
       await app.shutdown();
+      await stopAllCommands();
       await server.stop(true);
       db.close();
       process.exit(0);

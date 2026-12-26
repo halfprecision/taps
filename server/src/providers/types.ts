@@ -34,6 +34,22 @@ export type ProviderEvent =
   | { readonly type: "tool_call_end"; readonly index: number }
   | { readonly type: "finish"; readonly reason: FinishReason };
 
+export type ProviderKind = "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli";
+
+export interface ProviderCapabilities {
+  /** native: function calling; structured: a JSON reply enforced by a schema; prompt: a JSON reply asked for in the prompt. */
+  readonly toolCalls: "native" | "structured" | "prompt";
+  /** Whether a reply arrives in pieces while it is written. */
+  readonly streaming: boolean;
+}
+
+export interface ProviderInfo {
+  readonly name: string;
+  readonly kind: ProviderKind;
+  readonly available: boolean;
+  readonly capabilities: ProviderCapabilities;
+}
+
 export type ProviderErrorCode =
   | "provider_unreachable"
   | "provider_auth"
@@ -77,5 +93,6 @@ export class ProviderError extends Error {
  */
 export interface ProviderDriver {
   readonly id: string;
+  describe?(): ProviderInfo;
   stream(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent>;
 }

@@ -24,10 +24,91 @@ Unknown tools and invalid arguments go back to the model as tool results, and
 the turn continues.
 
 **Provider drivers.** `ProviderDriver` streams one model call as typed events
-(text deltas, tool call fragments, one final `finish`). The first driver,
-`chat-completions`, speaks a chat-completions style streaming HTTP API; tests
-use a scripted mock driver. Providers are configured with `TAPS_CHAT_API_URL`
-and `TAPS_CHAT_API_KEY` and registered in `src/index.ts`.
+(text deltas, tool call fragments, one final `finish`). Tests use a scripted
+mock driver. Every registered driver can describe itself with a name, kind,
+current availability and capabilities; `GET /v1/providers` returns those and
+only those fields.
+
+Kinds:
+
+- `chat-completions` speaks a chat-completions style streaming HTTP API with
+  native function calling. `TAPS_CHAT_API_URL` and `TAPS_CHAT_API_KEY`
+  configure one under the id `chat-completions`, registered first.
+- `codex-cli`, `claude-cli` and `vibe-cli` run a local command-line program as
+  a subprocess and ask it for one JSON reply that calls Taps tools.
+
+A JSON file named by `TAPS_PROVIDERS_FILE` adds more providers after the
+environment one, in file order (leave the variable unset or blank to turn it
+off):
+
+```json
+{
+  "providers": [
+    { "id": "example-api", "kind": "chat-completions", "name": "Example API", "baseUrl": "https://api.example.com/v1", "apiKeyEnv": "EXAMPLE_API_KEY" },
+    { "id": "codex", "kind": "codex-cli" },
+    { "id": "claude", "kind": "claude-cli", "command": "/usr/local/bin/claude", "extraArgs": ["--effort", "low"], "timeoutSeconds": 300 },
+    { "id": "vibe", "kind": "vibe-cli", "passEnv": ["MISTRAL_API_KEY"] }
+  ]
+}
+```
+
+Every entry has a unique lowercase `id` (`[a-z0-9][a-z0-9_-]{0,63}`), a
+`kind`, and an optional display `name`. Chat-completions entries need a
+`baseUrl` and may name an `apiKeyEnv` environment variable; the file never
+contains keys. Command-line entries take an optional `command` (a bare name or
+absolute path), `extraArgs`, `passEnv` names, and `timeoutSeconds` (1–3600,
+default 300). `passEnv` must not name a `TAPS_` variable.
+Flags that weaken a program's restrictions are refused. Configuration errors
+name only positions and fields, never values, the file path or parser text.
+
+Capability differences:
+
+| Kind | Taps tools | Streaming | Own tools turned off |
+| --- | --- | --- | --- |
+| `chat-completions` | native function calling | yes | not applicable |
+| `codex-cli` | structured JSON reply enforced by `--output-schema` | no | read-only sandbox, approvals `never`, shell and unified exec disabled, feature flags off, empty scratch dir |
+| `claude-cli` | structured JSON reply enforced by `--json-schema` | no | `--tools ""`, MCP tools disallowed, `--permission-mode dontAsk`, safe mode, slash commands off, strict MCP config |
+| `vibe-cli` | JSON reply asked for in the prompt | no | `--disabled-tools *`, approvals `ask`, subagents, background processes, connectors and session logging disabled |
+
+Command-line providers share one reply protocol. The system text explains that
+the model has no tools of its own and must answer with exactly one JSON object
+`{"calls":[{"name":"...","arguments":"<JSON object as a string>"}]}`; the
+conversation goes on stdin as one JSON object per line, so user text cannot
+pose as another message. A reply that is not a valid call list becomes private
+text. Codex and Claude receive a server-written system file and schema (a
+schema file for Codex, inline JSON for Claude); Vibe has no schema option and
+reads its system file from the scratch directory.
+
+Each command is resolved again for `describe()` and for every call. The child
+gets a filtered environment: `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`,
+`LANG`, `LANGUAGE`, `TZ`, `TMPDIR`, `TERM`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+`NODE_EXTRA_CA_CERTS`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`
+and their lowercase forms, every `LC_*` and `XDG_*`, the program's own config
+home (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `VIBE_HOME`), configured `passEnv`
+names, and Vibe's fixed disabling variables. `TAPS_*` variables are
+never passed, and an API key only when `passEnv` names it. The prompt goes on stdin, never on the
+command line; `--model=<model>` is one argument so a model value cannot become
+a flag. The child runs in an empty `work/` directory inside a private
+temporary scratch directory (`io/` holds system and schema files); the
+directory is removed after the child is gone on every path. It runs in its own
+process group with no shell. Stopping sends SIGTERM to the whole group and
+SIGKILL after two seconds, also cleaning up leftovers when the leader exits on
+its own and waiting at most one second for pipes to drain. Aborting sends
+SIGTERM synchronously and rejects the pending call at once while clean-up
+continues; server shutdown stops every running child.
+
+Limits: prompts over 1,000,000 bytes are refused before spawning; total time
+is `timeoutSeconds`; stdout over 4 MiB stops the call as a protocol error; only
+the last 16 KiB of stderr is kept, in memory, for classification. Error
+messages are fixed sentences and never include stdout, stderr, arguments,
+environment, paths or keys, and nothing from the conversation is written to
+the command line.
+
+Stated limits: replies from command-line providers arrive all at once, not in
+pieces. Their restrictions rely on the program's own switches, not on an
+operating-system sandbox. Codex keeps its patch tool, though it runs read-only
+with approvals off. Vibe has no schema option, so its calls are enforced only
+by the prompt. `model` must be a name the program knows.
 
 **Memory.** `memory_nodes` holds long-term memories in a path tree. Paths are
 1–8 lowercase slash-separated segments (`[a-z0-9][a-z0-9_-]{0,63}`), at most

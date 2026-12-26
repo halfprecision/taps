@@ -1,4 +1,4 @@
-import type { ProviderDriver } from "./types.ts";
+import type { ProviderDriver, ProviderInfo } from "./types.ts";
 
 export class ProviderRegistry {
   private readonly drivers = new Map<string, ProviderDriver>();
@@ -18,5 +18,24 @@ export class ProviderRegistry {
 
   ids(): string[] {
     return [...this.drivers.keys()];
+  }
+
+  describe(): Array<{ id: string } & Partial<ProviderInfo>> {
+    const out: Array<{ id: string } & Partial<ProviderInfo>> = [];
+    for (const [id, driver] of this.drivers) {
+      if (driver.describe === undefined) {
+        out.push({ id });
+      } else {
+        out.push({ id, ...driver.describe() });
+      }
+    }
+    return out;
+  }
+
+  isAvailable(id: string): boolean {
+    const driver = this.drivers.get(id);
+    if (driver === undefined) return false;
+    if (driver.describe === undefined) return true;
+    return driver.describe().available;
   }
 }
