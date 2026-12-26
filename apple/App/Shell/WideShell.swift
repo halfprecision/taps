@@ -1,0 +1,197 @@
+import SwiftUI
+import TapsCore
+
+struct WideShell: View {
+    let app: AppModel
+    let session: SessionModel
+    let device: Device
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var connectorSearch = ""
+    @State private var isAttachOpen = false
+    @State private var plusFrame: CGRect = .zero
+
+    private var isMac: Bool {
+        device == .mac
+    }
+
+    private var sidebarWidth: CGFloat {
+        isMac ? Metrics.sidebarWidthMac : Metrics.sidebarWidthPad
+    }
+
+    private var maxColumnWidth: CGFloat {
+        isMac ? Metrics.columnWidthMac : Metrics.columnWidthPad
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Palette.background.color.ignoresSafeArea()
+            if app.navigation.isSidebarVisible {
+                Palette.sidebar.color
+                    .ignoresSafeArea()
+                    .frame(width: sidebarWidth)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 0) {
+                if app.navigation.isSidebarVisible {
+                    SidebarContent(
+                        app: app,
+                        session: session,
+                        showsSections: true,
+                        showsMainRows: false,
+                        showsShortcuts: isMac,
+                        isMacLayout: isMac,
+                        isPhoneLayout: false,
+                        topPadding: 12,
+                        onNavigate: {}
+                    )
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
+                GeometryReader { proxy in
+                    let twoColumns = proxy.size.width >= 700
+                    VStack(spacing: 0) {
+                        WideHeader(app: app, session: session)
+                        content(twoColumns: twoColumns)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+            .accessibilityHidden(isAttachOpen)
+            if app.navigation.overlay == .search {
+                SearchOverlay(app: app, session: session)
+            }
+            if app.navigation.overlay == .settings && !isMac {
+                SettingsCardOverlay(app: app)
+            }
+            #if os(iOS)
+            if isAttachOpen {
+                AttachPanel(
+                    isPresented: $isAttachOpen,
+                    buttonFrame: plusFrame,
+                    openConnectors: {
+                        app.navigation.select(.connectors)
+                    }
+                )
+                .transition(.opacity)
+            }
+            #endif
+        }
+        .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: app.navigation.isSidebarVisible)
+        .task {
+            await session.refresh()
+        }
+    }
+
+    private var addPictureAction: (() -> Void)? {
+        #if os(iOS)
+        if device == .mac {
+            return nil
+        }
+        return {
+            withAnimation(Motion.attachMenu.animation(reduceMotion: reduceMotion)) {
+                isAttachOpen = true
+            }
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    @ViewBuilder
+    private func content(twoColumns: Bool) -> some View {
+        switch app.navigation.section {
+        case .chat:
+            if let model = session.chatModel(for: app.navigation.chatPlace) {
+                ChatScreen(model: model, maxColumnWidth: maxColumnWidth)
+                    .id(ObjectIdentifier(model))
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        ChatComposer(
+                            session: session,
+                            model: model,
+                            onAddPicture: addPictureAction,
+                            onPlusFrame: { newFrame in
+                                plusFrame = newFrame
+                            }
+                        )
+                        .frame(maxWidth: maxColumnWidth)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 12)
+                    }
+            }
+        case .tasks:
+            TasksScreen(
+                app: app,
+                session: session,
+                maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
+                twoColumns: twoColumns
+            )
+        case .pages:
+            PagesScreen(
+                app: app,
+                session: session,
+                maxColumnWidth: maxColumnWidth
+            )
+        case .connectors:
+            ConnectorsScreen(
+                searchText: $connectorSearch,
+                maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
+                twoColumns: twoColumns,
+                fromBottomCard: false,
+                showsSearchField: true
+            )
+        }
+    }
+}
+
+private struct WideHeader: View {
+    let app: AppModel
+    let session: SessionModel
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            RoundButton(
+                systemName: "sidebar.left",
+                label: app.navigation.isSidebarVisible ? "Hide sidebar" : "Show sidebar",
+                fill: Palette.surface.color,
+                action: {
+                    withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                        app.navigation.isSidebarVisible.toggle()
+                    }
+                }
+            )
+            Spacer(minLength: 0)
+            Text(title)
+                .font(TypeToken.body.font.weight(.semibold))
+                .foregroundStyle(Palette.textPrimary.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 32)
+                .background(Palette.control.color, in: Capsule())
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            Color.clear
+                .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+        }
+        .padding(.horizontal, Metrics.controlMargin)
+        .padding(.vertical, 6)
+    }
+
+    private var title: String {
+        let navigation = app.navigation
+        guard navigation.section == .chat else {
+            return navigation.section.title
+        }
+        switch navigation.chatPlace {
+        case .main:
+            return "Taps"
+        case .side(let id):
+            return session.chatModel(forChatId: id)?.title ?? "Taps"
+        case .draft:
+            return session.draftChat?.title ?? "New chat"
+        }
+    }
+}

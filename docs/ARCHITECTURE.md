@@ -50,3 +50,22 @@ server address, because the server has no mark for it.
 Stopping a turn means closing the HTTP connection to the stream; the server
 aborts the turn when it sees the disconnect. The minimum deployment targets are
 iOS 26, iPadOS 26, and macOS 26.
+
+State lives in `TapsCore`, in `apple/Core/State`: `AppModel` owns the launch
+phases, the server connection and the navigation model; `SessionModel` owns the
+main chat, the side chats and their cached `ChatModel`s; `SetupModel` and
+`SettingsModel` drive setup and settings; `Transcript` applies live turn events
+and merges pages of history. Views live in `apple/App` and read those models, so
+rotating or resizing the window loses nothing. The tests run the state without
+an app host.
+
+The server address is kept on the device in `UserDefaults` under
+`serverAddress`; the main chat choice is kept per address. Plain `http` is
+allowed for local networks through `NSAllowsLocalNetworking` and for private
+network names under `ts.net`, not for arbitrary hosts. There is no sign-in yet,
+so the app keeps the server on the owner's own network.
+
+Tasks, Pages and Connectors are shells until the server has routes for them.
+Their empty screens and the connector catalogue are in the app; they show no
+sample data as real. The connector logos belong to their owners and are used
+only to identify the listed services; connecting is not available yet.
