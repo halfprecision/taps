@@ -34,6 +34,8 @@ public enum ConnectionProblem: Equatable, Sendable {
             self = .cannotReach
         case .invalidResponse:
             self = .notTaps
+        case .attachmentTooLarge(limitBytes: _):
+            self = .server("The file is too big.")
         case .server(status: 404, code: _, message: _):
             self = .notTaps
         case .server(status: _, code: _, message: let message):

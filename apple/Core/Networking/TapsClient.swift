@@ -167,8 +167,16 @@ public struct TapsClient: Sendable {
     /// Starts a turn and returns its event stream. Never retries by itself: after
     /// `unreachable` or `connectionDropped` the server may already have stored the
     /// message, so read the history before sending again.
-    public func sendMessage(chatId: String, text: String) async throws -> TurnEventStream {
-        let body = try encode(SendMessageBody(text: text))
+    public func sendMessage(
+        chatId: String,
+        text: String,
+        attachmentIds: [String] = []
+    ) async throws -> TurnEventStream {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = try encode(SendMessageBody(
+            text: trimmed.isEmpty && !attachmentIds.isEmpty ? nil : text,
+            attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds
+        ))
         let request = makeRequest(
             method: "POST",
             url: address.url.appending(components: "v1", "chats", chatId, "messages"),
@@ -297,6 +305,55 @@ public struct TapsClient: Sendable {
         return streaming
     }
 
+    public func uploadAttachment(
+        filename: String,
+        mimeType: String,
+        data: Data,
+        chatId: String? = nil
+    ) async throws -> Attachment {
+        guard data.count <= AttachmentDraft.maxBytes else {
+            throw TapsClientError.attachmentTooLarge(limitBytes: AttachmentDraft.maxBytes)
+        }
+        let body = MultipartBody(
+            filename: filename,
+            mimeType: mimeType,
+            data: data,
+            chatId: chatId
+        )
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "attachments"),
+            body: body.data,
+            accept: "application/json",
+            timeout: 120,
+            contentType: body.contentType
+        )
+        return try await send(request, as: AttachmentEnvelope.self).attachment
+    }
+
+    public func attachmentURL(id: String) -> URL {
+        address.url.appending(components: "v1", "attachments", id)
+    }
+
+    public func downloadAttachment(id: String) async throws -> Data {
+        let request = makeRequest(
+            method: "GET",
+            url: attachmentURL(id: id),
+            accept: "*/*",
+            timeout: 120
+        )
+        let (data, _) = try await perform(request)
+        return data
+    }
+
+    public func deleteAttachment(id: String) async throws {
+        let request = makeRequest(
+            method: "DELETE",
+            url: attachmentURL(id: id)
+        )
+        _ = try await perform(request)
+    }
+
     private func makeRequest(
         method: String,
         url: URL,
@@ -304,7 +361,8 @@ public struct TapsClient: Sendable {
         body: Data? = nil,
         accept: String = "application/json",
         timeout: TimeInterval = 30,
-        adminToken: String? = nil
+        adminToken: String? = nil,
+        contentType: String = "application/json"
     ) -> URLRequest {
         let finalURL = queryItems.isEmpty ? url : url.appending(queryItems: queryItems)
         var request = URLRequest(url: finalURL)
@@ -312,7 +370,7 @@ public struct TapsClient: Sendable {
         request.timeoutInterval = timeout
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
         if let adminToken {
@@ -404,7 +462,8 @@ private struct RenameChatBody: Encodable {
 }
 
 private struct SendMessageBody: Encodable {
-    let text: String
+    let text: String?
+    let attachmentIds: [String]?
 }
 
 private struct CreateTaskBody: Encodable {
@@ -449,4 +508,8 @@ private struct ChatEnvelope: Decodable {
 
 private struct ChatListEnvelope: Decodable {
     let chats: [Chat]
+}
+
+private struct AttachmentEnvelope: Decodable {
+    let attachment: Attachment
 }
