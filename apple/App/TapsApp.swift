@@ -8,7 +8,8 @@ struct TapsApp: App {
         mainChatStore: UserDefaultsMainChatStore(),
         makeService: { address in
             TapsClient(address: address)
-        }
+        },
+        adminTokenStore: KeychainAdminTokenStore()
     )
 
     var body: some Scene {

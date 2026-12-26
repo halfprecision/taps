@@ -4,9 +4,9 @@ import { claudeAdapter } from "./cli/claude.ts";
 import { codexAdapter } from "./cli/codex.ts";
 import { CliDriver } from "./cli/driver.ts";
 import { vibeAdapter } from "./cli/vibe.ts";
-import type { ProviderDriver } from "./types.ts";
+import type { ProviderDriver, ProviderInfo } from "./types.ts";
 
-function createProviderDriver(provider: ProviderConfig): ProviderDriver {
+export function createProviderDriver(provider: ProviderConfig): ProviderDriver & { describe(): ProviderInfo } {
   switch (provider.kind) {
     case "chat-completions": {
       const options =

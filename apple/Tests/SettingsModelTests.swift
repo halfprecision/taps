@@ -175,4 +175,91 @@ struct SettingsModelTests {
         settings.clearNote()
         #expect(!settings.savedNote)
     }
+
+    @Test func showProvidersKeepsTheBotProviderAndTouchesNoOtherState() async throws {
+        let address = try ServerAddress("http://ready.test:8787")
+        let store = InMemoryServerAddressStore(initial: address)
+        let bot = fixtureBot(id: "b1", provider: "custom", model: "m9")
+        let chat = fixtureChat(id: "main", botId: "b1", title: "Main chat")
+        let service = FakeTapsService(
+            providers: [Provider(id: "local")],
+            bots: [bot],
+            chats: ["b1": [chat]]
+        )
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        let settings = SettingsModel(app: app)
+        await settings.load()
+        #expect(settings.selectedProvider == "custom")
+        #expect(settings.modelText == "m9")
+
+        settings.selectedProvider = "local"
+        settings.modelText = "edited"
+        settings.showProviders([
+            Provider(id: "local", name: "Local"),
+            Provider(id: "managed", name: "Managed", source: "managed"),
+        ])
+        #expect(settings.providers.map(\.id) == ["local", "managed", "custom"])
+        #expect(settings.selectedProvider == "local")
+        #expect(settings.modelText == "edited")
+        #expect(settings.problem == nil)
+        #expect(!settings.savedNote)
+
+        settings.showProviders([Provider(id: "custom"), Provider(id: "new")])
+        #expect(settings.providers.map(\.id) == ["custom", "new"])
+
+        settings.selectedProvider = "custom"
+        settings.modelText = "m10"
+        await settings.saveModel()
+        #expect(settings.savedNote)
+        settings.showProviders([Provider(id: "new")])
+        #expect(settings.savedNote)
+        #expect(settings.selectedProvider == "custom")
+        #expect(settings.modelText == "m10")
+        #expect(settings.providers.map(\.id) == ["new", "custom"])
+
+        service.setUpdateError(.server(status: 500, code: "internal_error", message: "Nope."))
+        settings.modelText = "m11"
+        await settings.saveModel()
+        #expect(settings.problem == .server("Nope."))
+        let problem = settings.problem
+        settings.showProviders([Provider(id: "new")])
+        #expect(settings.problem == problem)
+    }
+
+    @Test func chooseProviderPrefillsADefaultModelWhenPresent() async throws {
+        let address = try ServerAddress("http://ready.test:8787")
+        let store = InMemoryServerAddressStore(initial: address)
+        let bot = fixtureBot(id: "b1", provider: "custom", model: "m9")
+        let chat = fixtureChat(id: "main", botId: "b1", title: "Main chat")
+        let service = FakeTapsService(
+            providers: [Provider(id: "local")],
+            bots: [bot],
+            chats: ["b1": [chat]]
+        )
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        let settings = SettingsModel(app: app)
+        await settings.load()
+        settings.showProviders([
+            Provider(id: "a", name: "A", defaultModel: "ma"),
+            Provider(id: "b", name: "B"),
+        ])
+        settings.selectedProvider = "a"
+        settings.modelText = "custom-model"
+        settings.chooseProvider("b")
+        #expect(settings.selectedProvider == "b")
+        #expect(settings.modelText == "custom-model")
+        settings.chooseProvider("a")
+        #expect(settings.selectedProvider == "a")
+        #expect(settings.modelText == "ma")
+    }
 }

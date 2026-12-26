@@ -22,6 +22,11 @@ function main(): void {
   const app = createApp({
     db,
     providers: new ProviderRegistry(createDrivers(config)),
+    providerManagement: {
+      adminToken: config.adminToken,
+      readonly: config.configReadonly === true,
+      allowCli: config.allowCliProviders === true,
+    },
     taskConcurrency: config.taskConcurrency,
   });
   app.recoverInterruptedTurns();

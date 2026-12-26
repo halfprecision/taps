@@ -38,6 +38,51 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ TAPS_DB_PATH: "   " })).toThrow(ConfigError);
   });
 
+  test("reads the admin token, trimming it and treating blank as unset", () => {
+    const token = "taps-" + "admin-".repeat(3) + "7c1";
+    expect(loadConfig({ TAPS_ADMIN_TOKEN: `  ${token}  ` }).adminToken).toBe(token);
+    expect("adminToken" in loadConfig({})).toBe(false);
+    expect("adminToken" in loadConfig({ TAPS_ADMIN_TOKEN: "   " })).toBe(false);
+  });
+
+  test("rejects an admin token with characters outside visible ASCII without echoing it", () => {
+    const bad = "bad-token-with-space " + "secret";
+    for (const value of [bad, "tab\tvalue", "line\nvalue", "unicode-é"]) {
+      try {
+        loadConfig({ TAPS_ADMIN_TOKEN: value });
+        throw new Error("expected ConfigError");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ConfigError);
+        expect((error as ConfigError).message).toBe("TAPS_ADMIN_TOKEN must contain only visible ASCII characters.");
+        expect((error as ConfigError).message).not.toContain(value);
+      }
+    }
+  });
+
+  test("reads the two boolean flags strictly", () => {
+    for (const name of ["TAPS_CONFIG_READONLY", "TAPS_ALLOW_CLI_PROVIDERS"] as const) {
+      const field = name === "TAPS_CONFIG_READONLY" ? "configReadonly" : "allowCliProviders";
+      for (const value of ["1", "true", " TRUE "]) {
+        const config = loadConfig({ [name]: value });
+        expect(config[field], `${name}=${value}`).toBe(true);
+      }
+      for (const value of [undefined, "", "   ", "0", "false", " False "]) {
+        const env = value === undefined ? {} : { [name]: value };
+        const config = loadConfig(env);
+        expect(field in config, `${name}=${String(value)}`).toBe(false);
+      }
+      for (const value of ["yes", "2", "on", "1 0"]) {
+        try {
+          loadConfig({ [name]: value });
+          throw new Error("expected ConfigError");
+        } catch (error) {
+          expect(error).toBeInstanceOf(ConfigError);
+          expect((error as ConfigError).message).toBe(`${name} must be 1 or 0.`);
+        }
+      }
+    }
+  });
+
   test("reads task concurrency and leaves it out when blank or unset", () => {
     expect(loadConfig({ TAPS_TASK_CONCURRENCY: "3" }).taskConcurrency).toBe(3);
     expect("taskConcurrency" in loadConfig({})).toBe(false);

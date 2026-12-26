@@ -48,6 +48,7 @@ export interface CreateTaskInput {
 interface ActiveRun {
   readonly controller: AbortController;
   done: Promise<void>;
+  providerId: string | null;
 }
 
 interface CollectedCall {
@@ -145,6 +146,13 @@ export class TaskRunner {
     return taskStore.removeTask(this.db, id);
   }
 
+  usesProvider(id: string): boolean {
+    for (const run of this.active.values()) {
+      if (run.providerId === id) return true;
+    }
+    return false;
+  }
+
   /** Fails tasks left running by a previous process; they are never re-run. Queued tasks resume. */
   recover(): void {
     const failed = taskStore.failRunningTasks(
@@ -210,9 +218,9 @@ export class TaskRunner {
 
   private startRun(task: Task): void {
     const controller = new AbortController();
-    const active: ActiveRun = { controller, done: Promise.resolve() };
+    const active: ActiveRun = { controller, done: Promise.resolve(), providerId: null };
     this.active.set(task.id, active);
-    active.done = this.runTask(task, controller.signal)
+    active.done = this.runTask(task, controller.signal, active)
       .catch((error: unknown) => {
         console.error("task runner crashed", error);
       })
@@ -222,7 +230,7 @@ export class TaskRunner {
       });
   }
 
-  private async runTask(task: Task, signal: AbortSignal): Promise<void> {
+  private async runTask(task: Task, signal: AbortSignal, active: ActiveRun): Promise<void> {
     const transcript: ProviderMessage[] = [{ role: "user", text: `${task.title}\n\n${task.prompt}` }];
     let steps = 0;
     let nudged = false;
@@ -230,6 +238,7 @@ export class TaskRunner {
       // Loaded when the run starts, so changes made while the task was queued apply.
       const bot = bots.getBot(this.db, task.botId);
       if (bot === null) return;
+      active.providerId = bot.provider;
       while (true) {
         if (signal.aborted) return;
         if (steps >= this.maxSteps) {

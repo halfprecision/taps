@@ -20,6 +20,7 @@ import {
 } from "../domain/tasks.ts";
 import type { ApiMessage, MessageTurnInfo } from "../domain/types.ts";
 import { toApiMessage } from "../domain/types.ts";
+import type { ProviderManager } from "../providers/manager.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
 import * as bots from "../store/bots.ts";
 import * as chats from "../store/chats.ts";
@@ -31,6 +32,13 @@ import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/even
 import type { TaskRunner } from "../tasks/runner.ts";
 import type { TurnRunner } from "../turns/runner.ts";
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
+import {
+  createProvider,
+  deleteProvider,
+  listProvidersResponse,
+  updateProvider,
+  type ProviderRouteDeps,
+} from "./providers.ts";
 import { createEventStream, createTurnStream, type EventStream } from "./sse.ts";
 import {
   expectObject,
@@ -48,6 +56,7 @@ import {
 export interface RouterDeps {
   readonly db: Database;
   readonly providers: ProviderRegistry;
+  readonly providerManager: ProviderManager;
   readonly runner: TurnRunner;
   readonly tasks: TaskRunner;
   readonly taskEvents: TaskEvents;
@@ -74,6 +83,7 @@ function parseOrInvalid<T>(result: ParseResult<T>): T {
 export class Router {
   private readonly db: Database;
   private readonly providers: ProviderRegistry;
+  private readonly providerManager: ProviderManager;
   private readonly runner: TurnRunner;
   private readonly tasks: TaskRunner;
   private readonly taskEvents: TaskEvents;
@@ -82,6 +92,7 @@ export class Router {
   constructor(deps: RouterDeps) {
     this.db = deps.db;
     this.providers = deps.providers;
+    this.providerManager = deps.providerManager;
     this.runner = deps.runner;
     this.tasks = deps.tasks;
     this.taskEvents = deps.taskEvents;
@@ -106,8 +117,9 @@ export class Router {
 
     if (segments.length === 2) {
       if (resource === "providers") {
-        if (method !== "GET") throw methodNotAllowed(["GET"]);
-        return Response.json({ providers: this.providers.describe() });
+        if (method === "GET") return listProvidersResponse(this.providerRouteDeps());
+        if (method === "POST") return createProvider(request, this.providerRouteDeps());
+        throw methodNotAllowed(["GET", "POST"]);
       }
       if (resource === "bots") {
         if (method === "GET") return Response.json({ bots: bots.listBots(this.db) });
@@ -136,6 +148,11 @@ export class Router {
     }
 
     if (segments.length === 3 && id !== undefined) {
+      if (resource === "providers") {
+        if (method === "PATCH") return updateProvider(request, id, this.providerRouteDeps());
+        if (method === "DELETE") return deleteProvider(request, id, this.providerRouteDeps());
+        throw methodNotAllowed(["PATCH", "DELETE"]);
+      }
       if (resource === "tasks") {
         if (id === "events") {
           if (method !== "GET") throw methodNotAllowed(["GET"]);
@@ -183,6 +200,10 @@ export class Router {
     }
 
     throw notFound();
+  }
+
+  private providerRouteDeps(): ProviderRouteDeps {
+    return { db: this.db, registry: this.providers, manager: this.providerManager, tasks: this.tasks };
   }
 
   private getBot(id: string): Response {

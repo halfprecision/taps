@@ -23,6 +23,22 @@ struct BotUpdate: Equatable, Sendable {
     let patch: BotPatch
 }
 
+struct ProviderCreateCall: Equatable, Sendable {
+    let provider: ProviderCreate
+    let adminToken: String?
+}
+
+struct ProviderUpdateCall: Equatable, Sendable {
+    let id: String
+    let patch: ProviderPatch
+    let adminToken: String?
+}
+
+struct ProviderDeleteCall: Equatable, Sendable {
+    let id: String
+    let adminToken: String?
+}
+
 final class AsyncGate: Sendable {
     private struct State: Sendable {
         var isOpen = false
@@ -94,6 +110,16 @@ final class FakeTapsService: TapsService {
         var createChatGate: AsyncGate?
         var createChatEntries = 0
         var updatedBots: [String: Bot] = [:]
+        var providerListingValue: ProviderListing?
+        var providerListingError: TapsClientError?
+        var providerListingGate: AsyncGate?
+        var providerListingCallCount = 0
+        var createProviderCalls: [ProviderCreateCall] = []
+        var updateProviderCalls: [ProviderUpdateCall] = []
+        var deleteProviderCalls: [ProviderDeleteCall] = []
+        var createProviderError: TapsClientError?
+        var updateProviderError: TapsClientError?
+        var deleteProviderError: TapsClientError?
     }
 
     private let extra = Mutex(ExtraState())
@@ -128,6 +154,22 @@ final class FakeTapsService: TapsService {
 
     var createChatEntries: Int {
         extra.withLock { $0.createChatEntries }
+    }
+
+    var providerListingCalls: Int {
+        extra.withLock { $0.providerListingCallCount }
+    }
+
+    var createProviderCalls: [ProviderCreateCall] {
+        extra.withLock { $0.createProviderCalls }
+    }
+
+    var updateProviderCalls: [ProviderUpdateCall] {
+        extra.withLock { $0.updateProviderCalls }
+    }
+
+    var deleteProviderCalls: [ProviderDeleteCall] {
+        extra.withLock { $0.deleteProviderCalls }
     }
 
     func setHealth(_ health: ServerHealth) {
@@ -174,6 +216,30 @@ final class FakeTapsService: TapsService {
 
     func setCreateChatGate(_ gate: AsyncGate?) {
         extra.withLock { $0.createChatGate = gate }
+    }
+
+    func setProviderListing(_ listing: ProviderListing?) {
+        extra.withLock { $0.providerListingValue = listing }
+    }
+
+    func setProviderListingError(_ error: TapsClientError?) {
+        extra.withLock { $0.providerListingError = error }
+    }
+
+    func setProviderListingGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.providerListingGate = gate }
+    }
+
+    func setCreateProviderError(_ error: TapsClientError?) {
+        extra.withLock { $0.createProviderError = error }
+    }
+
+    func setUpdateProviderError(_ error: TapsClientError?) {
+        extra.withLock { $0.updateProviderError = error }
+    }
+
+    func setDeleteProviderError(_ error: TapsClientError?) {
+        extra.withLock { $0.deleteProviderError = error }
     }
 
     func providers() async throws -> [Provider] {
@@ -317,6 +383,210 @@ final class FakeTapsService: TapsService {
         )
         extra.withLock { $0.updatedBots[id] = updated }
         return updated
+    }
+
+    func providerListing() async throws -> ProviderListing {
+        let outcome = extra.withLock { state -> (ProviderListing?, TapsClientError?, AsyncGate?) in
+            state.providerListingCallCount += 1
+            return (state.providerListingValue, state.providerListingError, state.providerListingGate)
+        }
+        if let gate = outcome.2 {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error = outcome.1 {
+            throw error
+        }
+        if let listing = outcome.0 {
+            return listing
+        }
+        let providers = try await assistant.providers()
+        return ProviderListing(
+            providers: providers,
+            canManageProviders: false,
+            requiresAdminToken: false,
+            commandProviders: [],
+            supportsManagement: false
+        )
+    }
+
+    func createProvider(_ provider: ProviderCreate, adminToken: String? = nil) async throws -> Provider {
+        let error = extra.withLock { state -> TapsClientError? in
+            state.createProviderCalls.append(ProviderCreateCall(provider: provider, adminToken: adminToken))
+            return state.createProviderError
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error {
+            throw error
+        }
+        return extra.withLock { state in
+            let listing = state.providerListingValue
+            let created = Self.makeCreatedProvider(provider, existing: listing?.providers ?? [])
+            if let listing {
+                var providers = listing.providers
+                if let index = providers.firstIndex(where: { $0.id == created.id }) {
+                    providers[index] = created
+                } else {
+                    providers.append(created)
+                }
+                state.providerListingValue = ProviderListing(
+                    providers: providers,
+                    canManageProviders: listing.canManageProviders,
+                    requiresAdminToken: listing.requiresAdminToken,
+                    commandProviders: listing.commandProviders,
+                    supportsManagement: listing.supportsManagement
+                )
+            }
+            return created
+        }
+    }
+
+    func updateProvider(
+        id: String,
+        _ patch: ProviderPatch,
+        adminToken: String? = nil
+    ) async throws -> Provider {
+        let error = extra.withLock { state -> TapsClientError? in
+            state.updateProviderCalls.append(ProviderUpdateCall(id: id, patch: patch, adminToken: adminToken))
+            return state.updateProviderError
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error {
+            throw error
+        }
+        return try extra.withLock { state in
+            guard let listing = state.providerListingValue,
+                  let existing = listing.providers.first(where: { $0.id == id }) else {
+                throw TapsClientError.server(status: 404, code: "not_found", message: "Not found.")
+            }
+            let updated = Self.applying(patch, to: existing)
+            let providers = listing.providers.map { provider in
+                provider.id == id ? updated : provider
+            }
+            state.providerListingValue = ProviderListing(
+                providers: providers,
+                canManageProviders: listing.canManageProviders,
+                requiresAdminToken: listing.requiresAdminToken,
+                commandProviders: listing.commandProviders,
+                supportsManagement: listing.supportsManagement
+            )
+            return updated
+        }
+    }
+
+    func deleteProvider(id: String, adminToken: String? = nil) async throws {
+        let error = extra.withLock { state -> TapsClientError? in
+            state.deleteProviderCalls.append(ProviderDeleteCall(id: id, adminToken: adminToken))
+            return state.deleteProviderError
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error {
+            throw error
+        }
+        try extra.withLock { state in
+            guard let listing = state.providerListingValue,
+                  listing.providers.contains(where: { $0.id == id }) else {
+                throw TapsClientError.server(status: 404, code: "not_found", message: "Not found.")
+            }
+            state.providerListingValue = ProviderListing(
+                providers: listing.providers.filter { $0.id != id },
+                canManageProviders: listing.canManageProviders,
+                requiresAdminToken: listing.requiresAdminToken,
+                commandProviders: listing.commandProviders,
+                supportsManagement: listing.supportsManagement
+            )
+        }
+    }
+
+    private static func makeCreatedProvider(_ create: ProviderCreate, existing: [Provider]) -> Provider {
+        let base: String
+        if create.kind == "chat-completions" {
+            let lowered = (create.name ?? "").lowercased()
+            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789")
+            let parts = lowered.components(separatedBy: allowed.inverted).filter { !$0.isEmpty }
+            var slug = parts.joined(separator: "-")
+            if slug.count > 48 {
+                slug = String(slug.prefix(48))
+            }
+            base = slug.isEmpty ? "provider" : slug
+        } else {
+            base = create.kind
+        }
+        var taken = Set(existing.map(\.id))
+        taken.insert("chat-completions")
+        var id = base
+        var number = 2
+        while taken.contains(id) {
+            id = "\(base)-\(number)"
+            number += 1
+        }
+        return Provider(
+            id: id,
+            name: create.name ?? (create.kind == "chat-completions" ? id : base),
+            kind: create.kind,
+            available: true,
+            source: "managed",
+            enabled: true,
+            baseUrl: create.kind == "chat-completions" ? create.baseUrl : nil,
+            hasApiKey: create.apiKey != nil,
+            apiKeyPreview: Self.preview(for: create.apiKey),
+            defaultModel: create.defaultModel
+        )
+    }
+
+    private static func applying(_ patch: ProviderPatch, to existing: Provider) -> Provider {
+        let defaultModel: String?
+        switch patch.defaultModel {
+        case .keep:
+            defaultModel = existing.defaultModel
+        case .set(let value):
+            defaultModel = value
+        case .remove:
+            defaultModel = nil
+        }
+        let hasApiKey: Bool?
+        let apiKeyPreview: String?
+        switch patch.apiKey {
+        case .keep:
+            hasApiKey = existing.hasApiKey
+            apiKeyPreview = existing.apiKeyPreview
+        case .set(let value):
+            hasApiKey = true
+            apiKeyPreview = Self.preview(for: value)
+        case .remove:
+            hasApiKey = false
+            apiKeyPreview = nil
+        }
+        return Provider(
+            id: existing.id,
+            name: patch.name ?? existing.name,
+            kind: existing.kind,
+            available: existing.available,
+            source: existing.source,
+            enabled: patch.enabled ?? existing.enabled,
+            baseUrl: patch.baseUrl ?? existing.baseUrl,
+            hasApiKey: hasApiKey,
+            apiKeyPreview: apiKeyPreview,
+            defaultModel: defaultModel
+        )
+    }
+
+    private static func preview(for key: String?) -> String? {
+        guard let key else {
+            return nil
+        }
+        if key.count >= 16 {
+            return "\(key.prefix(3))...\(key.suffix(4))"
+        }
+        return "..."
     }
 }
 
