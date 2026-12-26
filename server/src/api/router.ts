@@ -1,10 +1,20 @@
 import type { Server } from "bun";
 import type { Database } from "bun:sqlite";
+import {
+  parseMemoryBody,
+  parseMemoryPath,
+  parseMemoryPathFilter,
+  parseMemoryQuery,
+  parseMemoryTitle,
+  type MemoryPathFilter,
+  type ParseResult,
+} from "../domain/memory.ts";
 import type { ApiMessage, MessageTurnInfo } from "../domain/types.ts";
 import { toApiMessage } from "../domain/types.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
 import * as bots from "../store/bots.ts";
 import * as chats from "../store/chats.ts";
+import * as memory from "../store/memory.ts";
 import * as messages from "../store/messages.ts";
 import * as turns from "../store/turns.ts";
 import type { TurnRunner } from "../turns/runner.ts";
@@ -12,11 +22,13 @@ import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts
 import { createTurnStream } from "./sse.ts";
 import {
   expectObject,
+  invalidRequest,
   readBefore,
   readJsonBody,
   readLimit,
   readMessageText,
   readOptionalString,
+  readQueryParam,
   readRequiredString,
   rejectUnknownFields,
 } from "./validate.ts";
@@ -29,6 +41,12 @@ export interface RouterDeps {
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
+const MEMORY_FIELDS = ["botId", "path", "title", "body"] as const;
+
+function parseOrInvalid<T>(result: ParseResult<T>): T {
+  if (!result.ok) throw invalidRequest(result.reason);
+  return result.value;
+}
 
 export class Router {
   private readonly db: Database;
@@ -69,6 +87,11 @@ export class Router {
         if (method === "POST") return this.createBot(request);
         throw methodNotAllowed(["GET", "POST"]);
       }
+      if (resource === "memories") {
+        if (method === "GET") return this.listMemories(url);
+        if (method === "POST") return this.createMemory(request);
+        throw methodNotAllowed(["GET", "POST"]);
+      }
       if (resource === "chats") {
         if (method === "GET") {
           const botId = url.searchParams.get("botId");
@@ -85,6 +108,12 @@ export class Router {
         if (method === "GET") return this.getBot(id);
         if (method === "PATCH") return this.updateBot(request, id);
         throw methodNotAllowed(["GET", "PATCH"]);
+      }
+      if (resource === "memories") {
+        if (method === "GET") return this.getMemory(id);
+        if (method === "PATCH") return this.updateMemory(request, id);
+        if (method === "DELETE") return this.deleteMemory(id);
+        throw methodNotAllowed(["GET", "PATCH", "DELETE"]);
       }
       if (resource === "chats") {
         if (method === "GET") return this.getChat(id);
@@ -170,6 +199,75 @@ export class Router {
     const chat = chats.updateChatTitle(this.db, id, title);
     if (chat === null) throw notFound();
     return Response.json({ chat });
+  }
+
+  private listMemories(url: URL): Response {
+    const botId = readQueryParam(url.searchParams, "botId");
+    const pathRaw = readQueryParam(url.searchParams, "path");
+    const queryRaw = readQueryParam(url.searchParams, "q");
+    const limit = readLimit(url.searchParams);
+    let path: MemoryPathFilter | undefined;
+    if (pathRaw !== undefined) path = parseOrInvalid(parseMemoryPathFilter(pathRaw));
+    const query = queryRaw === undefined ? undefined : parseOrInvalid(parseMemoryQuery(queryRaw, "q"));
+    const memories =
+      query !== undefined
+        ? memory.searchMemoryNodes(this.db, query, { botId, path, limit })
+        : memory.listMemoryNodes(this.db, { botId, path, limit });
+    return Response.json({ memories });
+  }
+
+  private async createMemory(request: Request): Promise<Response> {
+    const body = expectObject(await readJsonBody(request));
+    rejectUnknownFields(body, MEMORY_FIELDS);
+    if (body["botId"] === undefined) throw invalidRequest('Field "botId" is required.');
+    const rawBotId = body["botId"];
+    let botId: string | null;
+    if (rawBotId === null) {
+      botId = null;
+    } else if (typeof rawBotId === "string") {
+      const trimmed = rawBotId.trim();
+      if (trimmed.length < 1 || trimmed.length > 200) {
+        throw invalidRequest('Field "botId" must be 1 to 200 characters or null.');
+      }
+      botId = trimmed;
+    } else {
+      throw invalidRequest('Field "botId" must be a string or null.');
+    }
+    for (const field of ["path", "title", "body"] as const) {
+      if (body[field] === undefined) throw invalidRequest(`Field "${field}" is required.`);
+    }
+    const path = parseOrInvalid(parseMemoryPath(body["path"]));
+    const title = parseOrInvalid(parseMemoryTitle(body["title"]));
+    const text = parseOrInvalid(parseMemoryBody(body["body"]));
+    if (botId !== null && bots.getBot(this.db, botId) === null) throw notFound();
+    const node = memory.insertMemoryNode(this.db, { botId, path, title, body: text });
+    return Response.json({ memory: node }, { status: 201 });
+  }
+
+  private getMemory(id: string): Response {
+    const node = memory.getMemoryNode(this.db, id);
+    if (node === null) throw notFound();
+    return Response.json({ memory: node });
+  }
+
+  private async updateMemory(request: Request, id: string): Promise<Response> {
+    const body = expectObject(await readJsonBody(request));
+    rejectUnknownFields(body, ["path", "title", "body"]);
+    if (body["path"] === undefined && body["title"] === undefined && body["body"] === undefined) {
+      throw invalidRequest("Provide at least one field to update.");
+    }
+    const patch: { path?: string; title?: string; body?: string } = {};
+    if (body["path"] !== undefined) patch.path = parseOrInvalid(parseMemoryPath(body["path"]));
+    if (body["title"] !== undefined) patch.title = parseOrInvalid(parseMemoryTitle(body["title"]));
+    if (body["body"] !== undefined) patch.body = parseOrInvalid(parseMemoryBody(body["body"]));
+    const node = memory.updateMemoryNode(this.db, id, patch);
+    if (node === null) throw notFound();
+    return Response.json({ memory: node });
+  }
+
+  private deleteMemory(id: string): Response {
+    if (!memory.removeMemoryNode(this.db, id)) throw notFound();
+    return new Response(null, { status: 204 });
   }
 
   private listMessages(url: URL, chatId: string): Response {

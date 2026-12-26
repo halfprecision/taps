@@ -16,6 +16,8 @@ import * as chats from "../store/chats.ts";
 import * as messages from "../store/messages.ts";
 import * as turns from "../store/turns.ts";
 import type { TurnEvent } from "./events.ts";
+import { memoryPrompt } from "./memory-prompt.ts";
+import { isMemoryTool, MEMORY_TOOLS, runMemoryTool, type MemoryToolResult } from "./memory-tools.ts";
 import { PartialTextReader, SEND_MESSAGE_TOOL, SEND_MESSAGE_TOOL_NAME, parseSendMessage, systemPrompt } from "./send-message.ts";
 
 export const MAX_STEPS = 8;
@@ -76,6 +78,18 @@ type RaceResult<T> =
   | { readonly kind: "value"; readonly value: T }
   | { readonly kind: "error"; readonly error: unknown }
   | { readonly kind: "aborted" };
+
+/** Arguments of any tool call as stored in the internal tool_call block. */
+function storedArguments(raw: string): JsonObject {
+  let args: JsonObject = {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed)) args = parseJsonObject(parsed);
+  } catch {
+    // Arguments that are not a JSON object are stored as {}.
+  }
+  return args;
+}
 
 /** Races a promise against an abort signal; late rejections are swallowed. */
 function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<RaceResult<T>> {
@@ -291,9 +305,10 @@ export class TurnRunner {
 
         const request: ProviderRequest = {
           model: ctx.bot.model,
-          system: systemPrompt(ctx.bot),
+          // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
+          system: `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}`,
           messages: [...history, ...state.transcript],
-          tools: [SEND_MESSAGE_TOOL],
+          tools: [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS],
         };
 
         const outcome = await this.streamStep(ctx, state, provider, request);
@@ -468,6 +483,8 @@ export class TurnRunner {
         call.ended = true;
         if (call.name === SEND_MESSAGE_TOOL_NAME) {
           this.endSendMessageCall(ctx, state, call);
+        } else if (isMemoryTool(call.name)) {
+          this.endMemoryToolCall(ctx, state, call);
         } else {
           this.endUnknownToolCall(ctx, state, call);
         }
@@ -565,45 +582,66 @@ export class TurnRunner {
     state.completedMessages += 1;
   }
 
+  private endMemoryToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
+    const args = storedArguments(call.arguments);
+    this.db.transaction(() => {
+      let result: MemoryToolResult;
+      try {
+        result = this.db.transaction(() => runMemoryTool(this.db, ctx.bot.id, call.name, call.arguments))();
+      } catch (error) {
+        console.error(error);
+        result = { valid: true, ok: false, output: "error: the memory could not be used right now" };
+      }
+      call.valid = result.valid;
+      call.resultOutput = result.output;
+      this.recordToolBlocks(ctx, state, call, args, result.ok, result.output);
+    })();
+  }
+
   private endUnknownToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
     call.valid = false;
     const output = `error: unknown tool "${call.name}"`;
     call.resultOutput = output;
-    let args: JsonObject = {};
-    try {
-      const parsed: unknown = JSON.parse(call.arguments);
-      if (isRecord(parsed)) args = parseJsonObject(parsed);
-    } catch {
-      // Arguments that are not a JSON object are stored as {}.
-    }
+    const args = storedArguments(call.arguments);
     this.db.transaction(() => {
-      if (state.internalMessageId === null) {
-        const created = messages.insertMessage(this.db, {
-          chatId: ctx.chat.id,
-          turnId: ctx.turn.id,
-          role: "assistant",
-          visibility: "internal",
-          status: "complete",
-          blocks: [],
-        });
-        state.internalMessageId = created.id;
-      }
-      const messageId = state.internalMessageId;
-      const position = messages.nextBlockPosition(this.db, messageId);
-      messages.insertBlock(this.db, messageId, position, {
-        type: "tool_call",
-        callId: call.id,
-        name: call.name,
-        arguments: args,
-      });
-      messages.insertBlock(this.db, messageId, position + 1, {
-        type: "tool_result",
-        callId: call.id,
-        name: call.name,
-        ok: false,
-        output,
-      });
+      this.recordToolBlocks(ctx, state, call, args, false, output);
     })();
+  }
+
+  private recordToolBlocks(
+    ctx: TurnContext,
+    state: TurnState,
+    call: StreamingCall,
+    args: JsonObject,
+    ok: boolean,
+    output: string,
+  ): void {
+    if (state.internalMessageId === null) {
+      const created = messages.insertMessage(this.db, {
+        chatId: ctx.chat.id,
+        turnId: ctx.turn.id,
+        role: "assistant",
+        visibility: "internal",
+        status: "complete",
+        blocks: [],
+      });
+      state.internalMessageId = created.id;
+    }
+    const messageId = state.internalMessageId;
+    const position = messages.nextBlockPosition(this.db, messageId);
+    messages.insertBlock(this.db, messageId, position, {
+      type: "tool_call",
+      callId: call.id,
+      name: call.name,
+      arguments: args,
+    });
+    messages.insertBlock(this.db, messageId, position + 1, {
+      type: "tool_result",
+      callId: call.id,
+      name: call.name,
+      ok,
+      output,
+    });
   }
 
   /** Applies the finish reason. Returns "continue" when another provider call should follow. */

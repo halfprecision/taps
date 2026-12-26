@@ -17,6 +17,7 @@ export function openDatabase(path: string): Database {
     db.run("PRAGMA journal_mode = WAL");
     db.run("PRAGMA foreign_keys = ON");
     db.run("PRAGMA busy_timeout = 5000");
+    db.run("PRAGMA secure_delete = ON");
     migrate(db);
   } catch (error) {
     db.close();

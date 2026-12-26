@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -147,7 +147,44 @@ const VERSION_2: Migration = {
   },
 };
 
-export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2];
+const VERSION_3: Migration = {
+  version: 3,
+  up(db) {
+    db.run("DROP TRIGGER memory_nodes_after_insert");
+    db.run("DROP TRIGGER memory_nodes_after_delete");
+    db.run("DROP TRIGGER memory_nodes_after_update");
+    db.run("DROP TABLE memory_nodes_fts");
+    db.run("ALTER TABLE memory_nodes ADD COLUMN path TEXT NOT NULL DEFAULT 'notes'");
+    db.run("DROP INDEX memory_nodes_bot");
+    db.run("CREATE INDEX memory_nodes_bot_path ON memory_nodes (bot_id, path)");
+    db.run("CREATE INDEX memory_nodes_path ON memory_nodes (path)");
+    db.run(`CREATE VIRTUAL TABLE memory_nodes_fts USING fts5(
+      title,
+      body,
+      path,
+      content='memory_nodes',
+      content_rowid='num'
+    )`);
+    // Without secure-delete, words of deleted rows stay readable in the index file as dead entries.
+    // Forgetting must remove them.
+    db.run("INSERT INTO memory_nodes_fts (memory_nodes_fts, rank) VALUES ('secure-delete', 1)");
+    db.run("INSERT INTO memory_nodes_fts (memory_nodes_fts) VALUES ('rebuild')");
+    db.run(`CREATE TRIGGER memory_nodes_after_insert AFTER INSERT ON memory_nodes BEGIN
+      INSERT INTO memory_nodes_fts (rowid, title, body, path) VALUES (new.num, new.title, new.body, new.path);
+    END`);
+    db.run(`CREATE TRIGGER memory_nodes_after_delete AFTER DELETE ON memory_nodes BEGIN
+      INSERT INTO memory_nodes_fts (memory_nodes_fts, rowid, title, body, path)
+      VALUES ('delete', old.num, old.title, old.body, old.path);
+    END`);
+    db.run(`CREATE TRIGGER memory_nodes_after_update AFTER UPDATE ON memory_nodes BEGIN
+      INSERT INTO memory_nodes_fts (memory_nodes_fts, rowid, title, body, path)
+      VALUES ('delete', old.num, old.title, old.body, old.path);
+      INSERT INTO memory_nodes_fts (rowid, title, body, path) VALUES (new.num, new.title, new.body, new.path);
+    END`);
+  },
+};
+
+export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3];
 
 function currentVersion(db: Database): number {
   const table = db

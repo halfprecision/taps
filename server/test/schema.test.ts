@@ -34,6 +34,19 @@ describe("schema", () => {
     db.close();
   });
 
+  test("memory paths may repeat and their index follows updates", () => {
+    const { db, bot } = setup();
+    const first = insertMemoryNode(db, { botId: bot.id, path: "world/paris", title: "first", body: "one" });
+    const second = insertMemoryNode(db, { botId: bot.id, path: "world/paris", title: "second", body: "two" });
+    expect(searchMemoryNodes(db, "paris", { botId: bot.id }).map((n) => n.id).sort()).toEqual(
+      [first.id, second.id].sort(),
+    );
+    db.run("UPDATE memory_nodes SET path = 'world/rome' WHERE id = ?", [first.id]);
+    expect(searchMemoryNodes(db, "paris", { botId: bot.id }).map((n) => n.id)).toEqual([second.id]);
+    expect(searchMemoryNodes(db, "rome", { botId: bot.id }).map((n) => n.id)).toEqual([first.id]);
+    db.close();
+  });
+
   test("CHECK constraints reject bad types and non-object JSON", () => {
     const { db, chat } = setup();
     const turn = insertTurn(db, { chatId: chat.id, provider: "mock", model: "m" });

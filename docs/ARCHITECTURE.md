@@ -29,11 +29,30 @@ the turn continues.
 use a scripted mock driver. Providers are configured with `TAPS_CHAT_API_URL`
 and `TAPS_CHAT_API_KEY` and registered in `src/index.ts`.
 
+**Memory.** `memory_nodes` holds long-term memories in a path tree. Paths are
+1–8 lowercase slash-separated segments (`[a-z0-9][a-z0-9_-]{0,63}`), at most
+200 characters, with no leading, trailing or double slash; several nodes may
+share a path. A node belongs to one bot or, when `bot_id` is null, to all
+bots. A path filter names either one exact path or, with a trailing slash,
+everything below it (a SQL range, not `LIKE`, because `_` is a wildcard there).
+An external-content FTS5 index over title, body and path is kept in sync by
+triggers and ranks with `bm25` weights 4.0, 1.0, 2.0; search requires all
+terms first and the tools retry any term when that finds nothing. `secure_delete`
+is on and the FTS index uses `secure-delete`, so updating, forgetting or
+cascade-deleting a bot removes old words from the index file. The tools
+`recall_memory` and `update_memory` let the model search, write, update and
+forget nodes visible to its bot (its own and shared ones). Every provider call
+rebuilds the system prompt with a bounded memory section: a short note plus
+capped rules, profile and active-workstream lists (workstreams show path and
+title, never body), newest update first, at most 100 rows per part and 8000
+characters in total, ending each truncated list with how many more exist.
+Forgetting removes the memory row and its index entries; text in the chat
+history, including internal records of earlier tool calls, is not touched.
+
 **Groundwork tables.** `vault_items` (encrypted secrets — values are always
 encrypted before they reach the table), `audit_log` (append-only) and
 `sandboxes`/`sandbox_events` exist in the schema but no code uses them yet;
-their features arrive in later PRs. `memory_nodes` plus its FTS5 index has a
-minimal store (create/get/update/remove/search) with no HTTP route yet.
+their features arrive in later PRs.
 
 ## Apple app
 
