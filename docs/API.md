@@ -42,6 +42,7 @@ All shapes are camelCase. Errors are always:
 | 409 | `too_many_connectors` | The server already stores the maximum number of managed connectors. |
 | 409 | `task_finished` | The task has already finished and cannot be canceled. |
 | 409 | `task_active` | The task has not finished yet and cannot be deleted. |
+| 409 | `version_conflict` | The page is not at `expectedVersion`; see Pages. |
 | 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
 | 415 | `unsupported_media_type` | JSON body routes need `application/json`. Upload routes accept any media type. |
 | 500 | `internal_error` | Unexpected failure; details are logged server-side only. |
@@ -86,6 +87,13 @@ All shapes are camelCase. Errors are always:
 | `DELETE /v1/tasks/:id` | 204, empty body. Finished tasks only; unfinished → 409 `task_active`. |
 | `POST /v1/tasks/:id/cancel` | 200 `{task}`; no body needed. Unknown → 404, finished → 409 `task_finished`. |
 | `GET /v1/tasks/:id/events` | 200 `text/event-stream` — one task, starting with its current state. |
+| `GET /v1/pages?botId=&chatId=&q=&limit=` | `{pages}` — newest updated first, see Pages below. |
+| `POST /v1/pages` `{botId, title, content, chatId?, summary?, contentType?}` | 201 `{page}`; `chatId` is a chat id or `null`. |
+| `GET /v1/pages/:id` | `{page}`. |
+| `PATCH /v1/pages/:id` `{title?, summary?, contentType?, content?, expectedVersion?}` | `{page}` — at least one content field; every accepted patch is one new version. |
+| `DELETE /v1/pages/:id` | 204, empty body. Removes the page and its revisions. |
+| `GET /v1/pages/:id/revisions?limit=&before=` | `{revisions}` — newest version first, without content. |
+| `GET /v1/pages/:id/revisions/:version` | `{revision}` with content. |
 
 Field limits (checked after trimming): name 1–100, title 0–200, provider/model
 1–200, instructions 0–50000, message text 1–32000 and not blank (stored
@@ -94,7 +102,10 @@ is at most 32000 characters when present. `attachmentIds` is 1–10 distinct
 non-blank strings; `[]` counts as absent. Memory path 1–8 segments (each
 `[a-z0-9][a-z0-9_-]{0,63}`), at most 200 characters; memory title 1–200,
 body 1–4000, search query `q` 1–500. Task title 1–200, prompt 1–32000,
-summary 1–500. Unknown body fields are rejected.
+summary 1–500. Page title 1–200, summary 0–500, content 0–200000 (stored
+untrimmed), search query `q` 1–500, `contentType` one of `markdown`,
+`json-blocks`, `html-sandbox`, `expectedVersion` a safe integer of at least 1;
+page text fields reject NUL characters. Unknown body fields are rejected.
 
 ## Shapes
 
@@ -196,6 +207,17 @@ TaskEventRecord = {
   type: "created" | "started" | "progress" | "completed" | "failed" | "canceled",
   message, createdAt
 }
+PageListItem = {
+  id, botId, chatId: string | null, title, summary,
+  contentType: "markdown" | "json-blocks" | "html-sandbox",
+  version, createdAt, updatedAt
+}
+Page = PageListItem & { content }
+PageRevisionListItem = {
+  pageId, version, title, summary, contentType,
+  author: "user" | "assistant", createdAt
+}
+PageRevision = PageRevisionListItem & { content }
 ```
 
 `image` is used when the stored MIME type is one of the four image types
@@ -562,8 +584,8 @@ A task is background work for one bot: a queued prompt that runs on its own
 without a chat turn. `tasks` and `task_events` are stored in SQLite and the
 database is the queue. At most two tasks run at once by default (configurable
 with `TAPS_TASK_CONCURRENCY`, 2 to 4). A task sees only its own prompt, the
-bot's instructions and long-term memory; it gets no chat history and cannot
-create tasks. Enabled MCP connector tools are prepared once when the run starts
+bot's instructions, long-term memory and saved pages; it gets no chat history
+and cannot create tasks. Enabled MCP connector tools are prepared once when the run starts
 and appended after the task's own tools; connector output is returned to the
 model in the task conversation, tasks store no tool-call blocks, and canceling
 a task during a connector call leaves it canceled and stops the run promptly.
@@ -633,6 +655,63 @@ To avoid missing an event, open the stream first and then fetch the task list
 or task; events that arrive while fetching are already on the stream. Use the
 `event.id` in `task.progress` to skip duplicate progress notes, and fetch
 again after a reconnect, because streams do not replay missed events.
+
+## Pages
+
+Pages are saved documents for one bot, such as reports, dashboards or
+documents. Each page has a `contentType`:
+
+- `markdown`: plain markdown text.
+- `json-blocks`: `content` must be valid JSON; the server checks it with JSON
+  parsing, and empty content is invalid.
+- `html-sandbox`: one self-contained HTML document.
+
+**`html-sandbox` is untrusted text the server never runs: clients must render
+it in a sandbox without access to the app, its storage or the server.** The
+server stores it and returns it byte for byte without parsing or executing
+it.
+
+A page belongs to one bot (`botId`) and optionally to the chat it was written
+in (`chatId: string | null`). Deleting a bot removes its pages and all their
+revisions. Deleting a chat keeps its pages with `chatId: null`.
+
+`POST /v1/pages` validates all fields first, then checks the bot and chat:
+an unknown bot or chat is 404 `not_found`, and a chat of another bot is 400
+`invalid_request` with message `The chat belongs to another bot.`. `title`
+and `content` are required; `summary` defaults to `""`, `contentType` to
+`markdown`, and `chatId` to `null`. Title and summary are stored trimmed;
+content is stored untrimmed. A new page starts at version 1 with revision 1
+and author `user`. `GET /v1/pages/:id` returns `{page}`, or 404.
+
+`GET /v1/pages` returns `{pages}` newest updated first (ties by insertion
+order), with `content` omitted. `botId` and `chatId` filter it, unknown filter
+ids give an empty list, `limit` is 1–200 (default 50), and blank `q` counts
+as absent. `q` matches titles, summaries and content with `LIKE`,
+case-insensitive for ASCII letters only, and `%`, `_` and `\` in `q` match
+literally; more than 500 characters is 400.
+
+`PATCH /v1/pages/:id` takes any subset of `title`, `summary`, `contentType`,
+`content` and `expectedVersion`; `botId` and `chatId` are unknown fields
+(400), and none of the first four present is 400 `Provide at least one field
+to update.` (`expectedVersion` alone is still empty). The merged content type
+and content are checked before anything is written, so changing only
+`contentType` to `json-blocks` over non-JSON content is refused with 400. An
+unknown id is 404. Every accepted PATCH bumps `version` by exactly 1 and
+appends one full snapshot revision, even when the values are unchanged;
+author is `user`. With an `expectedVersion` that does not match the current
+version the response is 409 `version_conflict` with message `The page is at
+version 3, not 2.` and nothing changes. Restoring an old revision is a PATCH
+using that revision's `title`, `summary`, `contentType` and `content`: it
+creates a new version rather than rewriting history. History is append-only,
+has no pruning, and goes away only with the page or its bot.
+
+`DELETE /v1/pages/:id` removes the page and all its revisions and returns 204
+with an empty body; an unknown id is 404. `GET /v1/pages/:id/revisions`
+returns `{revisions}` newest version first without content, with `limit`
+1–200 (default 50) and an exclusive `before` version; unknown pages are 404.
+`GET /v1/pages/:id/revisions/:version` returns `{revision}` with content;
+unknown pages and unknown or non-numeric versions are 404. Wrong methods
+return 405 with `Allow`, and unknown sub-paths are 404.
 
 ## Listing messages
 
@@ -748,7 +827,27 @@ bot's id answers `No task has this id.`. Task tools never end a turn, their
 internal blocks are hidden like memory calls, and bad arguments or a refused
 cancel go back to the model as a tool error. Aborting a turn does not cancel
 tasks it created. A result does not come back into the chat by itself: the
-model reads it with `get_task`. Background tasks themselves get no task tools.
+model reads it with `get_task`.
+
+Four page tools sit beside the memory and task tools: `write_page {title,
+content, contentType?, summary?}` saves a page the user can open later (a
+report, dashboard or document), `edit_page {id, title?, summary?,
+contentType?, content?, expectedVersion?}` changes one of the bot's pages
+(new `content` replaces the whole old content, so read the page first),
+`read_page {id, offset?}` returns up to 50000 characters of content with
+`contentLength`, `offset` and `nextOffset` (pass `nextOffset` to read on until
+it is `null`; surrogate pairs are never split), and `list_pages {q?, limit?}`
+lists the bot's pages from any chat newest updated first (`limit` 1–20,
+default 10) with a `thisChat` flag. Bot, chat and author `assistant` come
+from the turn; only the bot's own pages are visible, and another bot's page id
+answers `No page has this id.` exactly like an unknown one. Invalid content
+for the type or bad arguments go back as tool errors; a version conflict
+returns `The page is at version 3, not 2. Read it again before editing.`.
+Page calls never end a turn, their internal blocks are hidden like memory
+calls, and writing a page does not message the user by itself, so the model
+should mention it in `send_message`. Background tasks themselves get no task
+tools, but they do get the four page tools, scoped to the task's bot and
+current chat id (or no chat once it has been deleted).
 
 MCP connector tools are prepared once at the start of each turn and appended to
 the tool list after the built-in tools, so the list is stable for the turn.

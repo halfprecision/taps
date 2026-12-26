@@ -203,9 +203,13 @@ describe("connector tools in turns", () => {
       "send_message",
       "recall_memory",
       "update_memory",
+      "write_page",
+      "edit_page",
+      "read_page",
+      "list_pages",
       "mcp__mock__echo",
     ]);
-    expect(firstRequest?.tools[3]).toMatchObject({
+    expect(firstRequest?.tools.at(-1)).toMatchObject({
       name: "mcp__mock__echo",
       description: "[Mock] Echo text back.",
     });
@@ -451,6 +455,10 @@ describe("connector tools in turns", () => {
       "send_message",
       "recall_memory",
       "update_memory",
+      "write_page",
+      "edit_page",
+      "read_page",
+      "list_pages",
       "mcp__a__echo",
       "mcp__b__echo",
     ]);
@@ -538,6 +546,10 @@ describe("connector tools in background tasks", () => {
       "finish_task",
       "recall_memory",
       "update_memory",
+      "write_page",
+      "edit_page",
+      "read_page",
+      "list_pages",
       "mcp__mock__echo",
     ]);
     expect(toolMessages(h.driver.requests[1] ?? { messages: [] })).toEqual([

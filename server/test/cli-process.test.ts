@@ -345,6 +345,87 @@ setTimeout(() => process.stdout.write(buf.subarray(at)), 20);
     expect(existsSync(scratch.dir)).toBe(false);
   });
 
+  test("more than 4 MiB of partial lines passes", async () => {
+    const dir = temp();
+    const script = writeBunScript(
+      dir.dir,
+      "partial-flood",
+      `
+process.stdout.on("error", () => {});
+const line = "P" + "x".repeat(1022) + "\\n";
+for (let i = 0; i < 4200; i += 1) process.stdout.write(line);
+`,
+    );
+    const scratch = createScratch();
+    let lines = 0;
+    let bytes = 0;
+    const handle = startCommand({
+      file: script,
+      args: [],
+      cwd: scratch.workDir,
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+      stdinText: "",
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      scratch,
+      onLine: (line) => {
+        lines += 1;
+        bytes += Buffer.byteLength(line, "utf8") + 1;
+        return { partial: true };
+      },
+    });
+    const result = await handle.result;
+    await handle.done;
+    expect(result.kind).toBe("exited");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdoutLimitExceeded).toBe(false);
+    expect(lines).toBe(4200);
+    expect(bytes).toBeGreaterThan(4 * 1024 * 1024);
+    expect(existsSync(scratch.dir)).toBe(false);
+  });
+
+  test("more than 4 MiB of ordinary lines still fails when mixed with partial lines", async () => {
+    const dir = temp();
+    const script = writeBunScript(
+      dir.dir,
+      "mixed-flood",
+      `
+process.stdout.on("error", () => {});
+const partial = "P" + "x".repeat(1022) + "\\n";
+const ordinary = "O" + "x".repeat(1022) + "\\n";
+for (let i = 0; i < 4200; i += 1) process.stdout.write(partial);
+for (let i = 0; i < 4200; i += 1) process.stdout.write(ordinary);
+`,
+    );
+    const scratch = createScratch();
+    let partialBytes = 0;
+    let ordinaryBytes = 0;
+    const handle = startCommand({
+      file: script,
+      args: [],
+      cwd: scratch.workDir,
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+      stdinText: "",
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      scratch,
+      onLine: (line) => {
+        if (line.startsWith("P")) {
+          partialBytes += Buffer.byteLength(line, "utf8") + 1;
+          return { partial: true };
+        }
+        ordinaryBytes += Buffer.byteLength(line, "utf8") + 1;
+        return undefined;
+      },
+    });
+    const result = await handle.result;
+    await handle.done;
+    expect(result.stdoutLimitExceeded).toBe(true);
+    expect(partialBytes).toBe(4200 * 1024);
+    expect(ordinaryBytes).toBeGreaterThan(0);
+    expect(existsSync(scratch.dir)).toBe(false);
+  });
+
   test("a grandchild holding stdout open does not hang the driver", async () => {
     const dir = temp();
     const pidFile = join(dir.dir, "grandchild.pid");

@@ -714,7 +714,8 @@ export class ConnectorManager {
           entry.session = null;
           if (!this.shuttingDown) entry.status = "disconnected";
         }
-        await this.closeSession(session);
+        // Other calls may still be waiting on the old session; closing it now would stop them.
+        session.whenIdle(() => void this.closeSession(session));
         if (signal.aborted) return stopped();
         const current = this.entries.get(connectorId);
         if (current === undefined) return failed("this connector was removed");

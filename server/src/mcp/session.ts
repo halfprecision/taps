@@ -129,6 +129,8 @@ export class McpSession {
   private closePromise: Promise<void> | null = null;
   private toolsSupported = false;
   private initialized = false;
+  private activeRequests = 0;
+  private idleCallback: (() => void) | null = null;
 
   constructor(transport: McpTransport, options: McpSessionOptions = {}) {
     this.transport = transport;
@@ -211,6 +213,12 @@ export class McpSession {
     this.closed = true;
     this.closePromise = this.transport.close().catch(() => {});
     return this.closePromise;
+  }
+
+  /** Runs the callback once no request is waiting for an answer. */
+  whenIdle(callback: () => void): void {
+    if (this.activeRequests === 0) callback();
+    else this.idleCallback = callback;
   }
 
   private sendCancelled(requestId: number, reason: string): void {
@@ -301,6 +309,7 @@ export class McpSession {
     signal.addEventListener("abort", onAbort, { once: true });
     const timeoutMs = cancelOnStop ? this.timeoutMs : this.handshakeTimeoutMs;
     const timer = timeoutMs > 0 ? setTimeout(() => fire("timeout"), timeoutMs) : undefined;
+    this.activeRequests += 1;
     try {
       const pending = this.transport.request(message, controller.signal);
       const result = await Promise.race([pending, stop]);
@@ -322,6 +331,12 @@ export class McpSession {
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
+      this.activeRequests -= 1;
+      if (this.activeRequests === 0 && this.idleCallback !== null) {
+        const callback = this.idleCallback;
+        this.idleCallback = null;
+        callback();
+      }
     }
   }
 }

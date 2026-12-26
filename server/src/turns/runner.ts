@@ -24,6 +24,7 @@ import { EMPTY_TOOLSET, parseConnectorToolArguments, type ConnectorToolset } fro
 import type { TurnEvent } from "./events.ts";
 import { memoryPrompt } from "./memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool, type MemoryToolResult } from "./memory-tools.ts";
+import { isPageTool, PAGE_TOOLS, runPageTool, type PageToolResult } from "./page-tools.ts";
 import { PartialTextReader, SEND_MESSAGE_TOOL, SEND_MESSAGE_TOOL_NAME, parseSendMessage, systemPrompt } from "./send-message.ts";
 import { isTaskTool, runTaskTool, TASK_TOOLS, type TaskToolResult } from "./task-tools.ts";
 
@@ -420,10 +421,13 @@ export class TurnRunner {
 
         // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
         const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}`;
-        const tools =
-          this.tasks === null
-            ? [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS, ...state.toolset.definitions]
-            : [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS, ...TASK_TOOLS, ...state.toolset.definitions];
+        const tools = [
+          SEND_MESSAGE_TOOL,
+          ...MEMORY_TOOLS,
+          ...(this.tasks === null ? [] : TASK_TOOLS),
+          ...PAGE_TOOLS,
+          ...state.toolset.definitions,
+        ];
         const call = (): Promise<StepOutcome> =>
           this.streamStep(ctx, state, provider, {
             model: ctx.bot.model,
@@ -622,6 +626,8 @@ export class TurnRunner {
           this.endMemoryToolCall(ctx, state, call);
         } else if (this.tasks !== null && isTaskTool(call.name)) {
           this.endTaskToolCall(ctx, state, call);
+        } else if (isPageTool(call.name)) {
+          this.endPageToolCall(ctx, state, call);
         } else if (state.toolset.has(call.name)) {
           this.endConnectorToolCall(ctx, state, call);
         } else {
@@ -755,6 +761,24 @@ export class TurnRunner {
     call.valid = result.valid;
     call.resultOutput = result.output;
     this.db.transaction(() => {
+      this.recordToolBlocks(ctx, state, call, args, result.ok, result.output);
+    })();
+  }
+
+  private endPageToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
+    const args = storedArguments(call.arguments);
+    this.db.transaction(() => {
+      let result: PageToolResult;
+      try {
+        result = this.db.transaction(() =>
+          runPageTool(this.db, { botId: ctx.bot.id, chatId: ctx.chat.id }, call.name, call.arguments),
+        )();
+      } catch (error) {
+        console.error(error);
+        result = { valid: true, ok: false, output: "error: pages could not be used right now" };
+      }
+      call.valid = result.valid;
+      call.resultOutput = result.output;
       this.recordToolBlocks(ctx, state, call, args, result.ok, result.output);
     })();
   }

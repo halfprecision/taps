@@ -43,6 +43,7 @@ import {
   type ConnectorRouteDeps,
 } from "./connectors.ts";
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
+import { PageRoutes } from "./pages.ts";
 import {
   createProvider,
   deleteProvider,
@@ -130,6 +131,7 @@ export class Router {
   private readonly taskEvents: TaskEvents;
   private readonly pingIntervalMs: number | undefined;
   private readonly attachments: AttachmentFiles | undefined;
+  private readonly pages: PageRoutes;
 
   constructor(deps: RouterDeps) {
     this.db = deps.db;
@@ -141,6 +143,7 @@ export class Router {
     this.taskEvents = deps.taskEvents;
     this.pingIntervalMs = deps.pingIntervalMs;
     this.attachments = deps.attachments;
+    this.pages = new PageRoutes(deps.db);
   }
 
   async handle(request: Request, server?: Server<undefined>): Promise<Response> {
@@ -196,6 +199,11 @@ export class Router {
         if (method === "POST") return this.createTask(request);
         throw methodNotAllowed(["GET", "POST"]);
       }
+      if (resource === "pages") {
+        if (method === "GET") return this.pages.list(url);
+        if (method === "POST") return this.pages.create(request);
+        throw methodNotAllowed(["GET", "POST"]);
+      }
       throw notFound();
     }
 
@@ -238,6 +246,12 @@ export class Router {
         if (method === "PATCH") return this.updateChat(request, id);
         throw methodNotAllowed(["GET", "PATCH"]);
       }
+      if (resource === "pages") {
+        if (method === "GET") return this.pages.get(id);
+        if (method === "PATCH") return this.pages.update(request, id);
+        if (method === "DELETE") return this.pages.remove(id);
+        throw methodNotAllowed(["GET", "PATCH", "DELETE"]);
+      }
       throw notFound();
     }
 
@@ -265,6 +279,22 @@ export class Router {
         return this.taskStream(id, request, server);
       }
       throw notFound();
+    }
+
+    if (segments.length === 4 && resource === "pages" && id !== undefined && sub === "revisions") {
+      if (method !== "GET") throw methodNotAllowed(["GET"]);
+      return this.pages.listRevisions(url, id);
+    }
+
+    if (
+      segments.length === 5 &&
+      resource === "pages" &&
+      id !== undefined &&
+      sub === "revisions" &&
+      segments[4] !== undefined
+    ) {
+      if (method !== "GET") throw methodNotAllowed(["GET"]);
+      return this.pages.getRevision(id, segments[4]);
     }
 
     throw notFound();

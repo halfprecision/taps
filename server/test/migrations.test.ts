@@ -29,7 +29,7 @@ describe("migrate", () => {
     db.close();
   });
 
-  test("a hand-made version 1 file upgrades and keeps rows 1 and 6", () => {
+  test("a hand-made version 1 file upgrades and keeps rows 1 and 8", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -388,6 +388,169 @@ describe("migrate", () => {
     }
   });
 
+  test("a version 6 file upgrades with every row unchanged and pages constraints and triggers", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.slice(0, 6)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (6)");
+      const at = "2025-01-01T00:00:00.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_old", "Legacy", "Be kind.", "mock", "m", at, at],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_old", "bot_old", "Old chat", at, at],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn_old", "chat_old", "completed", "mock", "m", at, at],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_old", "chat_old", "turn_old", 1, "user", "visible", "complete", at, at],
+      );
+      hand.run(
+        "INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)",
+        ["msg_old", 0, "text", '{"text":"hello"}'],
+      );
+      hand.run(
+        "INSERT INTO memory_nodes (id, bot_id, path, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["mem_old", "bot_old", "rules", "Old rule", "Keep this.", at, at],
+      );
+      hand.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["task_old", "bot_old", "chat_old", "Task", "Do it.", "completed", at, at],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_old",
+        "completed",
+        "Done.",
+        at,
+      ]);
+      hand.run(
+        "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["managed", "chat-completions", "Managed", "https://example.com/v1", "key", "model", 1, at, at],
+      );
+      hand.run(
+        `INSERT INTO attachments (id, chat_id, message_id, filename, mime_type, size_bytes, sha256, storage_path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["att_old", "chat_old", "msg_old", "photo.png", "image/png", 3, "abc", "att_old", at],
+      );
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_old",
+        1,
+        "image",
+        '{"attachmentId":"att_old","mimeType":"image/png","filename":"photo.png","sizeBytes":3}',
+      ]);
+      const tables = ["bots", "chats", "turns", "messages", "message_blocks", "memory_nodes", "tasks", "task_events", "managed_providers", "attachments"];
+      const before = Object.fromEntries(
+        tables.map((table) => [table, hand.query(`SELECT * FROM ${table} ORDER BY rowid`).all()]),
+      );
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(8);
+      expect(migrationRows(db)).toEqual([6, 8]);
+      for (const table of tables) {
+        expect(db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(), table).toEqual(before[table] ?? []);
+      }
+
+      const at2 = "2025-02-01T00:00:00.000Z";
+      const insertPage = (id: string, chatId: string | null): void => {
+        db.run(
+          `INSERT INTO pages (id, bot_id, chat_id, title, summary, content_type, content, version, created_at, updated_at)
+           VALUES (?, 'bot_old', ?, ?, '', 'markdown', 'body', 1, ?, ?)`,
+          [id, chatId, id, at2, at2],
+        );
+        db.run(
+          `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+           VALUES (?, 1, ?, '', 'markdown', 'body', 'user', ?)`,
+          [id, id, at2],
+        );
+      };
+      insertPage("page_one", "chat_old");
+      insertPage("page_two", "chat_old");
+
+      expect(() =>
+        db.run(
+          `INSERT INTO pages (id, bot_id, chat_id, title, summary, content_type, content, version, created_at, updated_at)
+           VALUES ('bad_type', 'bot_old', NULL, 'T', '', 'bogus', '', 1, ?, ?)`,
+          [at2, at2],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          `INSERT INTO pages (id, bot_id, chat_id, title, summary, content_type, content, version, created_at, updated_at)
+           VALUES ('bad_version', 'bot_old', NULL, 'T', '', 'markdown', '', 0, ?, ?)`,
+          [at2, at2],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+           VALUES ('page_one', 9, 'T', '', 'bogus', '', 'user', ?)`,
+          [at2],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+           VALUES ('page_one', 9, 'T', '', 'markdown', '', 'bogus', ?)`,
+          [at2],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+           VALUES ('page_one', 0, 'T', '', 'markdown', '', 'user', ?)`,
+          [at2],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+           VALUES ('page_one', 1, 'T', '', 'markdown', '', 'user', ?)`,
+          [at2],
+        ),
+      ).toThrow();
+      expect(() => db.run("UPDATE page_revisions SET title = 'changed' WHERE page_id = 'page_one'")).toThrow(
+        /page_revisions is append-only/,
+      );
+      expect(() => db.run("DELETE FROM page_revisions WHERE page_id = 'page_one' AND version = 1")).toThrow(
+        /page_revisions is append-only/,
+      );
+
+      db.run("DELETE FROM chats WHERE id = ?", ["chat_old"]);
+      expect(db.query<{ chat_id: string | null }, []>("SELECT chat_id FROM pages WHERE id = 'page_one'").get()?.chat_id).toBeNull();
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM pages").get()?.n).toBe(2);
+
+      db.run("DELETE FROM pages WHERE id = ?", ["page_two"]);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM pages WHERE id = 'page_two'").get()?.n).toBe(0);
+      expect(
+        db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM page_revisions WHERE page_id = 'page_two'").get()?.n,
+      ).toBe(0);
+      expect(
+        db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM page_revisions WHERE page_id = 'page_one'").get()?.n,
+      ).toBe(1);
+
+      db.run("DELETE FROM bots WHERE id = ?", ["bot_old"]);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM pages").get()?.n).toBe(0);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM page_revisions").get()?.n).toBe(0);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a file with a newer version is refused", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
@@ -581,7 +744,7 @@ describe("migration version 6", () => {
 });
 
 describe("migration version 8", () => {
-  test("upgrades a version 6 file without changing rows, adds mcp_connectors and enforces its checks", () => {
+  test("upgrades a version 7 file without changing rows, adds mcp_connectors and enforces its checks", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -590,56 +753,66 @@ describe("migration version 8", () => {
         version INTEGER PRIMARY KEY,
         applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
       )`);
-      for (const migration of MIGRATIONS.filter((item) => item.version <= 6)) migration.up(hand);
-      hand.run("INSERT INTO schema_migrations (version) VALUES (6)");
+      for (const migration of MIGRATIONS.filter((item) => item.version <= 7)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (7)");
 
       const now = "2024-03-04T05:06:07.000Z";
       hand.run(
         "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ["bot_v6", "Bot", "Be kind.", "mock", "m", now, now],
+        ["bot_v7", "Bot", "Be kind.", "mock", "m", now, now],
       );
       hand.run(
         "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-        ["chat_v6", "bot_v6", "Old chat", now, now],
+        ["chat_v7", "bot_v7", "Old chat", now, now],
       );
       hand.run(
         "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ["turn_v6", "chat_v6", "completed", "mock", "m", now, now],
+        ["turn_v7", "chat_v7", "completed", "mock", "m", now, now],
       );
       hand.run(
         `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ["msg_v6", "chat_v6", "turn_v6", 1, "assistant", "visible", "complete", now, now],
+        ["msg_v7", "chat_v7", "turn_v7", 1, "assistant", "visible", "complete", now, now],
       );
       hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
-        "msg_v6",
+        "msg_v7",
         0,
         "text",
         JSON.stringify({ text: "hello" }),
       ]);
       hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
-        "msg_v6",
+        "msg_v7",
         1,
         "tool_call",
         JSON.stringify({ callId: "c1", name: "send_message", arguments: { text: "hi" } }),
       ]);
       hand.run(
         "INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ["task_v6", "bot_v6", "chat_v6", "Task", "Do it.", "queued", now, now],
+        ["task_v7", "bot_v7", "chat_v7", "Task", "Do it.", "queued", now, now],
       );
       hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
-        "task_v6",
+        "task_v7",
         "created",
         "",
         now,
       ]);
       hand.run(
         "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ["api_v6", "chat-completions", "API", "https://example.com/v1", "placeholder", "m", 1, now, now],
+        ["api_v7", "chat-completions", "API", "https://example.com/v1", "placeholder", "m", 1, now, now],
       );
       hand.run(
         "INSERT INTO attachments (id, chat_id, message_id, filename, mime_type, size_bytes, sha256, storage_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ["att_v6", "chat_v6", "msg_v6", "notes.txt", "text/plain", 5, "abc", "storage-v6", now],
+        ["att_v7", "chat_v7", "msg_v7", "notes.txt", "text/plain", 5, "abc", "storage-v7", now],
+      );
+      hand.run(
+        `INSERT INTO pages (id, bot_id, chat_id, title, summary, content_type, content, version, created_at, updated_at)
+         VALUES ('page_v7', 'bot_v7', 'chat_v7', 'Page', '', 'markdown', 'body', 1, ?, ?)`,
+        [now, now],
+      );
+      hand.run(
+        `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+         VALUES ('page_v7', 1, 'Page', '', 'markdown', 'body', 'assistant', ?)`,
+        [now],
       );
       const before = {
         bots: hand.query("SELECT * FROM bots").all(),
@@ -651,12 +824,14 @@ describe("migration version 8", () => {
         taskEvents: hand.query("SELECT * FROM task_events").all(),
         providers: hand.query("SELECT * FROM managed_providers").all(),
         attachments: hand.query("SELECT * FROM attachments").all(),
+        pages: hand.query("SELECT * FROM pages").all(),
+        revisions: hand.query("SELECT * FROM page_revisions").all(),
       };
       hand.close();
 
       const db = openDatabase(path);
       expect(schemaVersion(db)).toBe(8);
-      expect(migrationRows(db)).toEqual([6, 8]);
+      expect(migrationRows(db)).toEqual([7, 8]);
       expect(tableExists(db, "mcp_connectors")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -668,6 +843,8 @@ describe("migration version 8", () => {
         taskEvents: db.query("SELECT * FROM task_events").all(),
         providers: db.query("SELECT * FROM managed_providers").all(),
         attachments: db.query("SELECT * FROM attachments").all(),
+        pages: db.query("SELECT * FROM pages").all(),
+        revisions: db.query("SELECT * FROM page_revisions").all(),
       }).toEqual(before);
 
       const insert = (values: readonly (string | number | null)[]): void => {

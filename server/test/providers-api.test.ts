@@ -220,7 +220,7 @@ describe("providers API", () => {
           name: "Claude",
           kind: "claude-cli",
           available: false,
-          capabilities: { toolCalls: "structured", streaming: false },
+          capabilities: { toolCalls: "structured", streaming: true },
           source: "config",
         },
         {
