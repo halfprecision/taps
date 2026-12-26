@@ -182,6 +182,34 @@ characters in total, ending each truncated list with how many more exist.
 Forgetting removes the memory row and its index entries; text in the chat
 history, including internal records of earlier tool calls, is not touched.
 
+**Pages.** `pages` holds a bot's saved documents with title, summary, content
+type (`markdown`, `json-blocks` or `html-sandbox`), content, version and an
+optional chat, and `page_revisions` is their snapshot history. Revision rows
+are append-only: triggers refuse every update and refuse deleting one
+revision directly while its page exists. Deleting a page or its bot cascades
+and removes the revisions, because the cascade deletes the page row before
+its revisions, so the delete trigger lets that case through. Inserting a page
+writes version 1 and revision 1 in one transaction with the same timestamp.
+Each accepted update runs in one transaction: read the row, check
+`expectedVersion`, merge the patch, validate the merged content type and
+content (including JSON parsing for `json-blocks`), then bump `version` by
+one and append a full snapshot revision with author `user` or `assistant`. A
+missing page, version conflict or invalid content writes nothing, and every
+accepted update is one new version even when values did not change. A
+failed revision insert rolls the page update back. Chat deletion sets
+`chat_id` to null so a page outlives its chat. Lists order by `updated_at`
+and `rowid` newest first and never select content; search escapes `LIKE`
+wildcards in title, summary and content (case-insensitive for ASCII letters
+only). The model has `write_page`, `edit_page`, `read_page` and `list_pages`
+in chat turns and background tasks: calls are scoped to the bot (another
+bot's page id answers like an unknown one), attributed to `assistant`, hidden
+from visible history like other internal tool blocks, and `read_page` serves
+content in parts of at most 50000 characters without splitting surrogate
+pairs. A background task scopes its page tools to its current chat id,
+re-read from the store because the chat may have been deleted. The server
+never runs `html-sandbox` content; it is untrusted text for clients to render
+in a sandbox without access to the app, its storage or the server.
+
 **Tasks.** Background tasks use SQLite as their queue: `tasks` holds the
 state and `task_events` is an append-only log of created, started, progress
 and final events written in the same transaction as the task row. A
@@ -249,8 +277,9 @@ that do not return the management fields. Setup can add a provider in place
 when the server has none, and a provider's default model prefills the model
 field; when the model is already known, setup finishes at once.
 
-Pages and Connectors are shells until the server has routes for them. The
-app's Tasks screen is not connected to the server's task routes yet. Their
-empty screens and the connector catalogue are in the app; they show no
-sample data as real. The connector logos belong to their owners and are used
-only to identify the listed services; connecting is not available yet.
+The server has page routes now, but the app's Pages screen is not connected to
+them yet. Connectors are still a shell. The app's Tasks screen is not connected
+to the server's task routes yet. Their empty screens and the connector
+catalogue are in the app; they show no sample data as real. The connector
+logos belong to their owners and are used only to identify the listed
+services; connecting is not available yet.
