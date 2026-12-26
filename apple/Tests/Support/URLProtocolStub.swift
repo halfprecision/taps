@@ -6,7 +6,6 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         var status: Int
         var headers: [String: String]
         var chunks: [Data]
-        var failure: URLError.Code?
         var holdsOpen: Bool
         var onStop: (@Sendable () -> Void)?
 
@@ -14,14 +13,12 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             status: Int = 200,
             headers: [String: String] = [:],
             chunks: [Data] = [],
-            failure: URLError.Code? = nil,
             holdsOpen: Bool = false,
             onStop: (@Sendable () -> Void)? = nil
         ) {
             self.status = status
             self.headers = headers
             self.chunks = chunks
-            self.failure = failure
             self.holdsOpen = holdsOpen
             self.onStop = onStop
         }
@@ -29,6 +26,15 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
 
     private final class Registry: Sendable {
         private let state = Mutex<[String: Behavior]>([:])
+        private let loading = Mutex<[String: StubURLProtocol]>([:])
+
+        func setLoading(_ stub: StubURLProtocol?, for host: String) {
+            loading.withLock { $0[host] = stub }
+        }
+
+        func loadingStub(for host: String) -> StubURLProtocol? {
+            loading.withLock { $0[host] }
+        }
 
         func set(_ behavior: Behavior, for host: String) {
             state.withLock { $0[host] = behavior }
@@ -51,6 +57,16 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
 
     static func unregister(host: String) {
         registry.remove(host: host)
+        registry.setLoading(nil, for: host)
+    }
+
+    /// Breaks a response that is being held open. The system drops unread bytes
+    /// when an error arrives, so tests read what they expect first.
+    static func fail(host: String, with code: URLError.Code) {
+        guard let stub = registry.loadingStub(for: host) else {
+            return
+        }
+        stub.client?.urlProtocol(stub, didFailWithError: URLError(code))
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -68,6 +84,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
+        Self.registry.setLoading(self, for: host)
         let response = makeHTTPResponse(
             url: url,
             status: behavior.status,
@@ -76,10 +93,6 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         for chunk in behavior.chunks {
             client?.urlProtocol(self, didLoad: chunk)
-        }
-        if let failure = behavior.failure {
-            client?.urlProtocol(self, didFailWithError: URLError(failure))
-            return
         }
         if !behavior.holdsOpen {
             client?.urlProtocolDidFinishLoading(self)

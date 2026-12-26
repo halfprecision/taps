@@ -59,7 +59,7 @@ struct URLSessionTransportTests {
             StubURLProtocol.Behavior(
                 headers: ["Content-Type": "text/event-stream"],
                 chunks: [Data("partial\n".utf8)],
-                failure: .networkConnectionLost
+                holdsOpen: true
             ),
             host: host
         )
@@ -67,18 +67,19 @@ struct URLSessionTransportTests {
         let transport = URLSessionTransport(configuration: stubConfiguration())
         let streaming = try await transport.stream(for: URLRequest(url: url))
 
-        var received = Data()
+        var iterator = streaming.chunks.makeAsyncIterator()
+        let first = try await iterator.next()
+        #expect(first == Data("partial\n".utf8))
+
+        StubURLProtocol.fail(host: host, with: .networkConnectionLost)
         do {
-            for try await chunk in streaming.chunks {
-                received.append(chunk)
-            }
+            _ = try await iterator.next()
             Issue.record("Expected stream error")
         } catch let error as URLError {
             #expect(error.code == .networkConnectionLost)
         } catch {
             Issue.record("Unexpected error: \(error)")
         }
-        #expect(received == Data("partial\n".utf8))
     }
 
     @Test func cancelStopsLoadingAnOpenResponse() async throws {
