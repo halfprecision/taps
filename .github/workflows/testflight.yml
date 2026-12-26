@@ -1,0 +1,108 @@
+name: TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to upload
+        type: choice
+        options:
+          - ios
+          - macos
+          - both
+        default: ios
+        required: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: Upload (${{ matrix.platform }})
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(github.event_name == 'push' && '["ios","macos"]' || inputs.platform == 'both' && '["ios","macos"]' || format('["{0}"]', inputs.platform)) }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd apple
+          xcodegen generate
+      - name: Use the run number as build number
+        # A literal CFBundleVersion in Info.plist would override the build setting.
+        run: |
+          cd apple
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion $(CURRENT_PROJECT_VERSION)' App/Info.plist
+      - name: Archive without signing
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        # Signing on a fresh machine would request a new development certificate each run, and Apple limits how many you can have.
+        run: |
+          : "${TEAM_ID:?APPLE_TEAM_ID is not set}"
+          if [ "$PLATFORM" = "ios" ]; then
+            destination="generic/platform=iOS"
+          else
+            destination="generic/platform=macOS"
+          fi
+          cd apple
+          xcodebuild archive -project Taps.xcodeproj -scheme Taps -configuration Release -destination "$destination" -archivePath "$RUNNER_TEMP/Taps.xcarchive" -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+      - name: Check the archived build number
+        run: |
+          if [ "$PLATFORM" = "ios" ]; then
+            plist="$RUNNER_TEMP/Taps.xcarchive/Products/Applications/Taps.app/Info.plist"
+          else
+            plist="$RUNNER_TEMP/Taps.xcarchive/Products/Applications/Taps.app/Contents/Info.plist"
+          fi
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+          if [ "$version" != "$BUILD_NUMBER" ]; then
+            echo "::error::Archived CFBundleVersion $version does not match $BUILD_NUMBER"
+            exit 1
+          fi
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
+          if [ "$bundle_id" != "com.halfprecision.taps" ]; then
+            echo "::error::Archived CFBundleIdentifier $bundle_id is not com.halfprecision.taps"
+            exit 1
+          fi
+      - name: Sign and upload
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          : "${TEAM_ID:?APPLE_TEAM_ID is not set}"
+          : "${KEY_ID:?ASC_KEY_ID is not set}"
+          : "${ISSUER_ID:?ASC_ISSUER_ID is not set}"
+          : "${KEY_P8:?ASC_KEY_P8 is not set}"
+          umask 077
+          printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/key.p8"
+          unset KEY_P8
+          plist="$RUNNER_TEMP/ExportOptions.plist"
+          plutil -create xml1 "$plist"
+          plutil -insert method -string app-store-connect "$plist"
+          plutil -insert destination -string upload "$plist"
+          plutil -insert signingStyle -string automatic "$plist"
+          plutil -insert teamID -string "$TEAM_ID" "$plist"
+          # Keep the run number as the build number.
+          plutil -insert manageAppVersionAndBuildNumber -bool NO "$plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Taps.xcarchive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$plist" -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/key.p8" "$RUNNER_TEMP/ExportOptions.plist" "$RUNNER_TEMP/Taps.xcarchive" "$RUNNER_TEMP/DerivedData" "$RUNNER_TEMP/export"
