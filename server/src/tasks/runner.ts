@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { ApiError } from "../api/errors.ts";
+import type { JsonObject } from "../domain/blocks.ts";
 import {
   cutTaskText,
   isFinished,
@@ -59,6 +60,7 @@ interface CollectedCall {
   readonly name: string;
   arguments: string;
   ended: boolean;
+  extra?: JsonObject | undefined;
 }
 
 type ReplyOutcome =
@@ -320,7 +322,12 @@ export class TaskRunner {
           {
             role: "assistant",
             text: outcome.text,
-            toolCalls: outcome.calls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments })),
+            toolCalls: outcome.calls.map((call) => ({
+              id: call.id,
+              name: call.name,
+              arguments: call.arguments,
+              ...(call.extra === undefined ? {} : { extra: call.extra }),
+            })),
           },
           ...outputs,
         );
@@ -498,6 +505,7 @@ export class TaskRunner {
           throw new ProviderError("provider_protocol", "The provider ended an unknown tool call.");
         }
         call.ended = true;
+        if (event.extra !== undefined) call.extra = event.extra;
         return;
       }
       case "finish":

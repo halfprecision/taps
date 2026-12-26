@@ -45,6 +45,7 @@ All shapes are camelCase. Errors are always:
 | 409 | `version_conflict` | The page is not at `expectedVersion`; see Pages. |
 | 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
 | 415 | `unsupported_media_type` | JSON body routes need `application/json`. Upload routes accept any media type. |
+| 429 | `too_many_checks` | More than four provider checks are running at once. |
 | 500 | `internal_error` | Unexpected failure; details are logged server-side only. |
 | 503 | `shutting_down` | The server is shutting down and refuses new turns and tasks. |
 
@@ -53,8 +54,10 @@ All shapes are camelCase. Errors are always:
 | Route | Result |
 | --- | --- |
 | `GET /health` | `{status, version, uptimeSeconds}` (also `HEAD`). |
-| `GET /v1/providers` | `{providers, canManageProviders, requiresAdminToken, cliProviders}` — configured and managed providers, see Providers below. |
+| `GET /v1/providers` | `{providers, presets, canManageProviders, requiresAdminToken, cliProviders}` — configured and managed providers, see Providers below. |
 | `POST /v1/providers` | 201 `{provider}` — add a managed provider. |
+| `GET /v1/providers/detected` | `{detected}` — providers found on the server, see Setting up a provider. |
+| `POST /v1/providers/test` | 200 — test provider settings without saving them, see Setting up a provider. |
 | `PATCH /v1/providers/:id` | `{provider}` — change a managed provider; at least one field. |
 | `DELETE /v1/providers/:id` | 204, empty body. Refused while a bot, a running turn or a running background task uses the provider. |
 | `GET /v1/connectors` | `{connectors, canManageConnectors, requiresAdminToken, stdioConnectorsAllowed}` — configured and managed MCP connectors; never connects. |
@@ -116,6 +119,7 @@ Provider =
       kind: "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli",
       available: boolean,
       capabilities: { toolCalls: "native" | "structured" | "prompt", streaming: boolean },
+      preset: string | null,
       source: "config"
     }
   | {
@@ -123,6 +127,7 @@ Provider =
       kind: "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli",
       available: boolean,
       capabilities: { toolCalls: "native" | "structured" | "prompt", streaming: boolean },
+      preset: string | null,
       source: "managed",
       enabled: boolean,
       defaultModel: string | null,
@@ -131,13 +136,33 @@ Provider =
       hasApiKey: boolean,
       apiKeyPreview: string | null
     }
+ProviderPreset = {
+  id: string, name: string, kind: "chat-completions",
+  baseUrl: string, key: "required" | "none", keyUrl: string | null
+}
+ProviderModel = { id: string, name: string }
 CommandProvider = { kind: "codex-cli" | "claude-cli" | "vibe-cli", name: string, available: boolean }
 ProviderListing = {
   providers: Provider[],
+  presets: ProviderPreset[],
   canManageProviders: boolean,
   requiresAdminToken: boolean,
   cliProviders: CommandProvider[]
 }
+DetectedProvider = {
+  id: string, kind: "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli",
+  preset: string | null, name: string, baseUrl: string | null,
+  state: "ready" | "unverified" | "needs_step" | "not_allowed",
+  reason: "signed_out" | "command_missing" | "no_models" | "cli_disabled" | null,
+  message: string | null,
+  models: ProviderModel[], suggestedModel: string | null,
+  providerId: string | null
+}
+ProviderTestSuccess = {
+  ok: true, keyVerified: boolean, reply: "received" | "not_tested",
+  models: ProviderModel[], suggestedModel: string | null, modelsTruncated: boolean
+}
+ProviderTestFailure = { ok: false, error: { code: string, message: string } }
 ConnectorTool = { name, description, offeredAs }
 ConnectorKeyPreview = { name, preview }
 Connector =
@@ -282,23 +307,27 @@ return the same 413 JSON error over HTTP, including for chunked bodies without
 ## Providers
 
 `GET /v1/providers` returns every registered provider with `id`, `name`,
-`kind`, `available`, `capabilities` and `source`. Providers from environment
-variables or `TAPS_PROVIDERS_FILE` have `source: "config"` and never include
-URLs, commands, paths, arguments, environment variable names or keys. Managed
-providers have `source: "managed"` and add `enabled`, `defaultModel`, and for
-`chat-completions` only `baseUrl`, `hasApiKey` and `apiKeyPreview` (`null`
-without a key; for keys of at least 16 characters the first 3 and last 4
-characters, otherwise just `...`). Managed command-line providers do not carry
-`baseUrl`, `hasApiKey` or `apiKeyPreview`. Drivers without `describe` return
-just `{ id, source: "config" }`. Config entries come first, then managed ones
-in insertion order.
+`kind`, `available`, `capabilities` and `source`, plus `preset`: the preset id
+whose base URL has the same origin as the provider's URL (ignoring the path),
+or `null` for unknown addresses, command-line providers and drivers without a
+preset. Providers from environment variables or `TAPS_PROVIDERS_FILE` have
+`source: "config"` and never include URLs, commands, paths, arguments,
+environment variable names or keys. Managed providers have `source: "managed"`
+and add `enabled`, `defaultModel`, and for `chat-completions` only `baseUrl`,
+`hasApiKey` and `apiKeyPreview` (`null` without a key; for keys of at least 16
+characters the first 3 and last 4 characters, otherwise just `...`). Created
+and updated provider responses carry the same `preset`. Managed command-line
+providers do not carry `baseUrl`, `hasApiKey` or `apiKeyPreview`. Drivers
+without `describe` return just `{ id, preset: null, source: "config" }`. Config
+entries come first, then managed ones in insertion order.
 
-The listing also has `canManageProviders` (false only when the server is
-read-only), `requiresAdminToken` (a token is set and the server is not
-read-only) and `cliProviders`, which lists the three command-line kinds with
-their default names and whether their command is on the server's `PATH`;
-`cliProviders` is empty unless command-line providers are allowed and the
-server is not read-only.
+The listing also has `presets`: the offered provider presets (see Setting up a
+provider below), or `[]` on a read-only server; `canManageProviders` (false
+only when the server is read-only), `requiresAdminToken` (a token is set and
+the server is not read-only) and `cliProviders`, which lists the three
+command-line kinds with their default names and whether their command is on the
+server's `PATH`; `cliProviders` is empty unless command-line providers are
+allowed and the server is not read-only.
 
 A provider entry is available when the server can use it: enabled
 chat-completions providers are always available, while a command-line provider
@@ -331,7 +360,8 @@ config id gets 409 `provider_read_only`; an unknown id gets 404. The server
 makes the id from the name for chat-completions (lowercase letters and digits
 with runs of other characters turned into `-`, at most 48 characters, `provider`
 if empty), or uses the kind itself for command-line kinds, adding `-2`, `-3`,
-and so on when taken or when the base is `chat-completions`.
+and so on when taken, when the base is `chat-completions`, or when the id is
+`detected` or `test`.
 
 `POST /v1/providers` requires `kind`, one of `chat-completions`, `codex-cli`,
 `claude-cli` or `vibe-cli`. Chat-completions fields are `name` (required,
@@ -389,6 +419,85 @@ travels in clear over plain `http`, so keep the server on a trusted network.
 `TAPS_CONFIG_READONLY=1` makes all provider and connector writes, including
 connector refreshes, return 403 `config_readonly` even with the right token,
 and hides command-line providers from the listing.
+
+### Setting up a provider
+
+`presets` in the provider listing are the offered chat-completions addresses:
+`anthropic`, `deepseek`, `mistral`, `openrouter`, `xai`, `gemini` (all keys
+required, each with a `keyUrl` where a key can be made) and `ollama` (no key,
+for a local Ollama server at `http://127.0.0.1:11434/v1`). A preset matches on
+exact scheme, host name and port, ignoring the path; look-alike hosts and plain
+HTTP for HTTPS presets do not match. OpenAI (`https://api.openai.com`) is
+recognised on entries but is not offered, because this driver cannot use its
+newest models with tools yet.
+
+`GET /v1/providers/detected` needs no admin token and returns `{detected}`:
+providers found on the server, in the order Claude, Codex, Mistral Vibe, then
+Ollama. Only what is found is included. Each entry has `id`, `kind`, `preset`,
+`name`, `baseUrl` (Ollama only), `state`, `reason`, `message`, `models`,
+`suggestedModel` and `providerId`. States are `ready`, `unverified`,
+`needs_step` and `not_allowed`; reasons are `signed_out`, `command_missing`,
+`no_models` and `cli_disabled`. Command-line programs are found on the server's
+`PATH`. When command-line providers are turned off, a found program is reported
+`not_allowed` and is not started. Claude and Codex sign-in status is checked;
+Vibe is never started, and only the editor version (`vibe-acp`) is reported
+`command_missing`. Ollama is probed on its local base URL; its absence or an
+error leaves it out, and no models is `needs_step` with `no_models`. Detection
+never returns account names, e-mail addresses, plans, paths or program output,
+keeps the result for 15 seconds, and is always empty on a read-only server.
+`providerId` is computed fresh on every request (not cached) and picks the
+first matching registered provider: for a command-line kind the first one of
+that kind, preferring an enabled managed one; for Ollama the first provider
+whose address matches the Ollama preset. It is `null` when no provider has
+been added yet.
+
+`POST /v1/providers/test` checks settings without saving anything. It takes
+one of three JSON bodies and refuses unknown fields:
+
+- `{kind: "chat-completions", baseUrl, apiKey?, model?}` — `apiKey` may be a
+  string or `null` (none).
+- `{kind: "claude-cli" | "codex-cli" | "vibe-cli", model?}` — refused with 403
+  `cli_providers_disabled` while command-line providers are off, and 400
+  `invalid_request` when the command is missing, like creating one.
+- `{providerId, apiKey?, baseUrl?, model?}` — tests a registered provider by
+  id; `kind` is refused here, unknown ids are 404. `apiKey` omitted uses the
+  saved key (for managed chat-completions providers), `null` tests without a
+  key. `baseUrl` or `apiKey` on a config provider is 409 `provider_read_only`;
+  on a command-line provider it is 400. A new origin with a saved key and no
+  `apiKey` in the body is 400 `api_key_required`. Disabled saved providers can
+  still be tested.
+
+The check always answers 200 with either
+`{ok: true, keyVerified, reply, models, suggestedModel, modelsTruncated}` or
+`{ok: false, error: {code, message}}`; a failed check is not an HTTP error.
+Without `model`, chat-completions endpoints list their models (`reply` is
+`not_tested`) and command-line providers report sign-in state (`ready` gives
+`keyVerified: true`; `unverified` gives `false`; `needs_step` becomes
+`provider_auth` with its message). With `model`, the server makes one small
+real call — the user message is `Reply with the single word OK.` and the
+`send_message` tool is offered — which may cost a little on a paid provider.
+A non-blank text delta or tool call counts as `reply: "received"` and stops
+the stream; anything else is `model_not_usable`. `keyVerified` is `true` when
+a key was sent to a known preset other than Ollama and the models list call
+succeeded, or when a model call succeeded; otherwise it is `false` (for
+example for a custom URL, Ollama, or a Claude sign-in that could not be
+checked). Errors use the provider failure codes (`provider_auth`,
+`provider_rate_limited`, `provider_rejected`, `provider_unavailable`,
+`provider_timeout`, `provider_protocol`, `provider_unreachable`), except that
+a `provider_rejected` answer with HTTP 402 becomes `provider_credit` (`The
+provider asks for more credit.`), and `provider_rejected` or
+`provider_protocol` during the model call becomes `model_not_usable`
+(`This model can't be used with Taps. Choose another one.`). Upstream bodies,
+keys and program output never appear in responses or logs. A model check has
+45 seconds in total; client disconnects abort the upstream request or command.
+At most four checks run at once; another gets 429 `too_many_checks` (`Too many
+checks are running. Try again in a moment.`).
+
+The paths `/v1/providers/detected` and `/v1/providers/test` accept only `GET`
+and `POST` respectively; other methods get 405 with the matching `Allow`
+(`PATCH` and `DELETE` still work when an older database already has a stored
+provider with that id, and otherwise get 405). Provider ids `detected` and
+`test` are never created for new providers.
 
 ## Connectors
 

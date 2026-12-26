@@ -21,6 +21,7 @@ import {
 import type { ApiMessage, MessageTurnInfo } from "../domain/types.ts";
 import { toApiMessage } from "../domain/types.ts";
 import { ConnectorManager } from "../mcp/manager.ts";
+import { ProviderDetector } from "../providers/detect.ts";
 import type { ProviderManager } from "../providers/manager.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
 import * as bots from "../store/bots.ts";
@@ -28,6 +29,7 @@ import * as chats from "../store/chats.ts";
 import * as memory from "../store/memory.ts";
 import * as messages from "../store/messages.ts";
 import type { AttachmentFiles } from "../store/attachment-files.ts";
+import * as providersStore from "../store/providers.ts";
 import * as taskStore from "../store/tasks.ts";
 import * as turns from "../store/turns.ts";
 import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/events.ts";
@@ -44,6 +46,12 @@ import {
 } from "./connectors.ts";
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
 import { PageRoutes } from "./pages.ts";
+import {
+  detectedProvidersResponse,
+  ProviderCheckLimiter,
+  testProvider,
+  type ProviderSetupDeps,
+} from "./provider-setup.ts";
 import {
   createProvider,
   deleteProvider,
@@ -75,6 +83,7 @@ export interface RouterDeps {
   readonly taskEvents: TaskEvents;
   readonly pingIntervalMs?: number | undefined;
   readonly attachments?: AttachmentFiles | undefined;
+  readonly providerDetector?: ProviderDetector | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
@@ -132,6 +141,8 @@ export class Router {
   private readonly pingIntervalMs: number | undefined;
   private readonly attachments: AttachmentFiles | undefined;
   private readonly pages: PageRoutes;
+  private readonly providerDetector: ProviderDetector;
+  private readonly providerCheckLimiter = new ProviderCheckLimiter();
 
   constructor(deps: RouterDeps) {
     this.db = deps.db;
@@ -144,6 +155,12 @@ export class Router {
     this.pingIntervalMs = deps.pingIntervalMs;
     this.attachments = deps.attachments;
     this.pages = new PageRoutes(deps.db);
+    this.providerDetector =
+      deps.providerDetector ??
+      new ProviderDetector({
+        allowCli: deps.providerManager.cliAllowed,
+        readonly: !deps.providerManager.canManageProviders,
+      });
   }
 
   async handle(request: Request, server?: Server<undefined>): Promise<Response> {
@@ -209,6 +226,23 @@ export class Router {
 
     if (segments.length === 3 && id !== undefined) {
       if (resource === "providers") {
+        if (id === "detected" || id === "test") {
+          if (id === "detected" && method === "GET") {
+            return detectedProvidersResponse(this.providerSetupDeps(), server, request);
+          }
+          if (id === "test" && method === "POST") {
+            return testProvider(request, this.providerSetupDeps(), server);
+          }
+          const allowed = id === "detected" ? ["GET"] : ["POST"];
+          if (method === "PATCH" || method === "DELETE") {
+            const exists =
+              this.providers.isConfig(id) || providersStore.getProvider(this.db, id) !== null;
+            if (!exists) throw methodNotAllowed(allowed);
+            if (method === "PATCH") return updateProvider(request, id, this.providerRouteDeps());
+            return deleteProvider(request, id, this.providerRouteDeps());
+          }
+          throw methodNotAllowed(allowed);
+        }
         if (method === "PATCH") return updateProvider(request, id, this.providerRouteDeps());
         if (method === "DELETE") return deleteProvider(request, id, this.providerRouteDeps());
         throw methodNotAllowed(["PATCH", "DELETE"]);
@@ -302,6 +336,16 @@ export class Router {
 
   private providerRouteDeps(): ProviderRouteDeps {
     return { db: this.db, registry: this.providers, manager: this.providerManager, tasks: this.tasks };
+  }
+
+  private providerSetupDeps(): ProviderSetupDeps {
+    return {
+      db: this.db,
+      registry: this.providers,
+      manager: this.providerManager,
+      detector: this.providerDetector,
+      limiter: this.providerCheckLimiter,
+    };
   }
 
   private connectorRouteDeps(): ConnectorRouteDeps {

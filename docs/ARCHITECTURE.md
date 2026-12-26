@@ -73,6 +73,22 @@ only allowed when the server enables them. Disabled providers stay registered
 behind a wrapper that reports them unavailable and fails calls with a fixed
 message.
 
+**Presets and quirks by address.** Chat-completions providers match a known
+preset from the exact scheme, host and port of their base URL, ignoring the
+path; the offered presets are Anthropic, DeepSeek, Mistral, OpenRouter, xAI,
+Gemini and local Ollama, while OpenAI is recognised but not offered because
+this driver cannot use its newest models with tools yet. The preset shape the
+request body and headers: DeepSeek always gets thinking disabled (with
+thinking on it rejects tool requests unless earlier reasoning is sent back),
+Anthropic uses its own key header and model list path, and OpenRouter verifies
+a key through `/key` before its public model list. Tool call `extra_content`
+from a chat-completions stream is kept with the call only in the running turn
+or task transcript and sent back on the next request; it is never stored in
+the database, streamed to clients, logged or passed to command-line providers.
+Provider detection inspects programs on the server's `PATH` (Claude, Codex,
+Vibe) and local Ollama; it starts nothing on a read-only server, leaves account
+details out, and only sees programs on that `PATH`.
+
 **Connectors.** MCP connectors give the assistant tools from Model Context
 Protocol servers over Streamable HTTP or a local stdio command. The
 `mcp_connectors` table (migration 8) stores managed connectors: `id`, `name`,

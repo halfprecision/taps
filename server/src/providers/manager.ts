@@ -5,6 +5,7 @@ import { listProviders, type ManagedProvider, type ManagedProviderKind } from ".
 import { createProviderDriver } from "./create.ts";
 import { DisabledDriver } from "./disabled.ts";
 import type { ProviderRegistry } from "./registry.ts";
+import type { ProviderDriver, ProviderInfo } from "./types.ts";
 
 export interface ProviderManagerOptions {
   readonly db: Database;
@@ -72,9 +73,13 @@ export class ProviderManager {
   }
 
   apply(row: ManagedProvider): void {
-    const driver = createProviderDriver(configFor(row));
+    const driver = this.driverFor(row);
     const disabled = !row.enabled || (isCliKind(row.kind) && !this.allowCli);
     this.registry.setManaged(disabled ? new DisabledDriver(driver) : driver);
+  }
+
+  driverFor(row: ManagedProvider): ProviderDriver & { describe(): ProviderInfo } {
+    return createProviderDriver(configFor(row));
   }
 
   drop(id: string): void {
@@ -93,7 +98,7 @@ export class ProviderManager {
     } else {
       base = kind;
     }
-    const taken = new Set<string>(["chat-completions", ...this.registry.ids()]);
+    const taken = new Set<string>(["chat-completions", "detected", "test", ...this.registry.ids()]);
     for (const row of listProviders(this.db)) taken.add(row.id);
     if (!taken.has(base)) return base;
     for (let n = 2; ; n += 1) {

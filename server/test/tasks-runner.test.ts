@@ -1100,3 +1100,35 @@ describe("TaskEvents", () => {
     expect(received).toBe(0);
   });
 });
+
+describe("TaskRunner tool call extra data", () => {
+  test("keeps extra data on the running transcript and not in stored task output", async () => {
+    const extra = { sig: "task-extra-marker" };
+    const h = harness([
+      {
+        events: [
+          { type: "tool_call_start", index: 0, id: "call_0", name: "report_progress" },
+          { type: "tool_call_delta", index: 0, argumentsDelta: '{"text":"halfway"}' },
+          { type: "tool_call_end", index: 0, extra },
+          { type: "finish", reason: "tool_calls" },
+        ],
+      },
+      { events: toolCall("finish_task", { result: "done" }, 0, "call_1") },
+    ]);
+    const task = createTask(h);
+    const final = await h.waitFinal(task.id);
+    expect(final.type).toBe("task.completed");
+
+    const transcript = h.driver.requests[1]?.messages ?? [];
+    const assistant = transcript.find((message) => message.role === "assistant");
+    expect(assistant?.role).toBe("assistant");
+    if (assistant?.role === "assistant") {
+      expect(assistant.toolCalls[0]?.extra).toEqual(extra);
+    }
+    expect(JSON.stringify(h.stream)).not.toContain("task-extra-marker");
+    expect(JSON.stringify(getTask(h.db, task.id))).not.toContain("task-extra-marker");
+    const blocks = h.db.query<{ data: string }, []>("SELECT data FROM message_blocks").all();
+    expect(blocks).toEqual([]);
+    await finish(h);
+  });
+});

@@ -6,6 +6,7 @@ import { DEFAULT_CONFIG } from "../src/config/config.ts";
 import { openDatabase } from "../src/db/database.ts";
 import type { Bot, Chat } from "../src/domain/types.ts";
 import { ProviderRegistry } from "../src/providers/registry.ts";
+import { listPresets } from "../src/providers/presets.ts";
 import { ProviderError } from "../src/providers/types.ts";
 import { startServer } from "../src/server.ts";
 import { MockDriver, sendMessageCall, sendMessageCallFragmented, textThenFinish, type MockCall } from "./support/mock-driver.ts";
@@ -109,7 +110,8 @@ describe("HTTP API", () => {
     const response = await fetch(`${h.base}/v1/providers`);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      providers: [{ id: "mock", source: "config" }],
+      providers: [{ id: "mock", preset: null, source: "config" }],
+      presets: listPresets(),
       canManageProviders: true,
       requiresAdminToken: false,
       cliProviders: [],

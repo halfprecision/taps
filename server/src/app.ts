@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import { Router } from "./api/router.ts";
 import type { Connector } from "./domain/connectors.ts";
 import { ConnectorManager, type ConnectorLimits } from "./mcp/manager.ts";
+import { ProviderDetector } from "./providers/detect.ts";
 import { ProviderManager } from "./providers/manager.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
 import type { AttachmentFiles } from "./store/attachment-files.ts";
@@ -15,6 +16,7 @@ export interface ProviderManagementOptions {
   readonly adminToken?: string | undefined;
   readonly readonly?: boolean | undefined;
   readonly allowCli?: boolean | undefined;
+  readonly ollamaBaseUrl?: string | undefined;
 }
 
 export interface ConnectorManagementOptions {
@@ -76,6 +78,13 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     readonly: options.providerManagement?.readonly,
     allowCli: options.providerManagement?.allowCli,
   });
+  const providerDetector = new ProviderDetector({
+    allowCli: options.providerManagement?.allowCli === true,
+    readonly: options.providerManagement?.readonly === true,
+    ...(options.providerManagement?.ollamaBaseUrl === undefined
+      ? {}
+      : { ollamaBaseUrl: options.providerManagement.ollamaBaseUrl }),
+  });
   const router = new Router({
     db: options.db,
     providers: options.providers,
@@ -86,6 +95,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     taskEvents,
     pingIntervalMs: options.pingIntervalMs,
     attachments: options.attachments,
+    providerDetector,
   });
   return {
     fetch(request, server) {

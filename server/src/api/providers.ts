@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { checkBaseUrl, DEFAULT_COMMANDS, DEFAULT_NAMES } from "../config/providers.ts";
 import { findCommand } from "../providers/cli/process.ts";
 import { isCliKind, type ProviderManager } from "../providers/manager.ts";
+import { listPresets } from "../providers/presets.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
 import type { ProviderInfo } from "../providers/types.ts";
 import * as store from "../store/providers.ts";
@@ -46,13 +47,14 @@ export function previewKey(key: string | null): string | null {
   return "...";
 }
 
-function managedEntry(row: ManagedProvider, info: DescribedProvider): Record<string, unknown> {
+function managedEntry(row: ManagedProvider, info: DescribedProvider, preset: string | null): Record<string, unknown> {
   const entry: Record<string, unknown> = {
     id: row.id,
     name: info.name ?? row.name,
     kind: info.kind ?? row.kind,
     available: info.available ?? false,
     capabilities: info.capabilities,
+    preset,
     source: "managed",
     enabled: row.enabled,
     defaultModel: row.defaultModel,
@@ -68,14 +70,16 @@ function managedEntry(row: ManagedProvider, info: DescribedProvider): Record<str
 function responseFor(registry: ProviderRegistry, row: ManagedProvider): Record<string, unknown> {
   const driver = registry.get(row.id);
   const info = driver?.describe?.();
-  return managedEntry(row, info === undefined ? { id: row.id } : { id: row.id, ...info });
+  const preset = driver?.preset ?? null;
+  return managedEntry(row, info === undefined ? { id: row.id } : { id: row.id, ...info }, preset);
 }
 
 export function listProvidersResponse(deps: ProviderRouteDeps): Response {
   const providers = deps.registry.describe().map((entry) => {
-    if (deps.registry.isConfig(entry.id)) return { ...entry, source: "config" };
+    const preset = deps.registry.get(entry.id)?.preset ?? null;
+    if (deps.registry.isConfig(entry.id)) return { ...entry, preset, source: "config" };
     const row = store.getProvider(deps.db, entry.id);
-    return row === null ? { ...entry, source: "config" } : managedEntry(row, entry);
+    return row === null ? { ...entry, preset, source: "config" } : managedEntry(row, entry, preset);
   });
   const cliProviders =
     deps.manager.cliAllowed && deps.manager.canManageProviders
@@ -87,13 +91,14 @@ export function listProvidersResponse(deps: ProviderRouteDeps): Response {
       : [];
   return Response.json({
     providers,
+    presets: deps.manager.canManageProviders ? listPresets() : [],
     canManageProviders: deps.manager.canManageProviders,
     requiresAdminToken: deps.manager.requiresAdminToken,
     cliProviders,
   });
 }
 
-function readKind(body: Record<string, unknown>): ManagedProviderKind {
+export function readKind(body: Record<string, unknown>): ManagedProviderKind {
   const raw = body["kind"];
   if (raw === undefined) throw invalidRequest('Field "kind" is required.');
   if (typeof raw !== "string") {
@@ -106,14 +111,14 @@ function readKind(body: Record<string, unknown>): ManagedProviderKind {
   return kind;
 }
 
-function readBaseUrl(body: Record<string, unknown>): string {
+export function readBaseUrl(body: Record<string, unknown>): string {
   const baseUrl = readRequiredString(body, "baseUrl", 1, 2000);
   const problem = checkBaseUrl(baseUrl);
   if (problem !== null) throw invalidRequest(`Field "baseUrl" ${problem}`);
   return baseUrl;
 }
 
-function readApiKey(raw: unknown): string {
+export function readApiKey(raw: unknown): string {
   if (typeof raw !== "string") throw invalidRequest('Field "apiKey" must be a string or null.');
   const key = raw.trim();
   if (key.length < 1 || key.length > 2000) {
@@ -143,7 +148,7 @@ function readOptionalModelForCreate(body: Record<string, unknown>): string | nul
   return value;
 }
 
-function providerReadOnly(): ApiError {
+export function providerReadOnly(): ApiError {
   return new ApiError(
     409,
     "provider_read_only",
@@ -253,7 +258,7 @@ export async function updateProvider(request: Request, id: string, deps: Provide
   return Response.json({ provider: responseFor(deps.registry, updated) });
 }
 
-function differentOrigin(oldUrl: string | null, newUrl: string): boolean {
+export function differentOrigin(oldUrl: string | null, newUrl: string): boolean {
   if (oldUrl === null) return true;
   try {
     return new URL(oldUrl).origin !== new URL(newUrl).origin;

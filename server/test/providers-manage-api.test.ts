@@ -9,6 +9,7 @@ import { DEFAULT_CONFIG } from "../src/config/config.ts";
 import { openDatabase } from "../src/db/database.ts";
 import type { Bot, Chat } from "../src/domain/types.ts";
 import { ChatCompletionsDriver } from "../src/providers/chat-completions.ts";
+import { listPresets } from "../src/providers/presets.ts";
 import { ProviderRegistry } from "../src/providers/registry.ts";
 import { startServer } from "../src/server.ts";
 import { getProvider } from "../src/store/providers.ts";
@@ -271,6 +272,7 @@ describe("managed providers API", () => {
       kind: "chat-completions",
       available: true,
       capabilities: { toolCalls: "native", streaming: true },
+      preset: null,
       source: "managed",
       enabled: true,
       defaultModel: "model-a",
@@ -642,6 +644,7 @@ describe("managed providers API", () => {
           kind: "codex-cli",
           available: true,
           capabilities: { toolCalls: "structured", streaming: false },
+          preset: null,
           source: "managed",
           enabled: true,
           defaultModel: "gpt-test",
@@ -762,6 +765,7 @@ describe("managed providers API", () => {
       kind: "chat-completions",
       available: true,
       capabilities: { toolCalls: "native", streaming: true },
+      preset: null,
       source: "config",
     });
     const patch = await patchJson(h.base, "/v1/providers/example-api", { name: "Nope" });
@@ -1082,5 +1086,55 @@ describe("managed providers API", () => {
     const deleted = await deleteReq(h.base, "/v1/providers/task-api");
     expect(deleted.status).toBe(204);
     expect(await providerEntry(h.base, "task-api")).toBeUndefined();
+  });
+
+  test("provider entries expose preset from their driver and the listing exposes presets", async () => {
+    const h = await startHarness({ management: { ollamaBaseUrl: "http://127.0.0.1:1/v1" } });
+    const listing = await listProviders(h.base);
+    expect(listing["presets"]).toEqual(listPresets());
+
+    const created = await postJson(h.base, "/v1/providers", {
+      kind: "chat-completions",
+      name: "DeepSeek API",
+      baseUrl: "https://api.deepseek.com/v1",
+    });
+    expect(created.status).toBe(201);
+    expect(((await created.json()) as { provider: Record<string, unknown> }).provider).toMatchObject({
+      id: "deepseek-api",
+      preset: "deepseek",
+    });
+
+    const key = fakeKey("ab12");
+    const patched = await patchJson(h.base, "/v1/providers/deepseek-api", {
+      baseUrl: "https://api.mistral.ai/v1",
+      apiKey: key,
+    });
+    const patchedText = await patched.text();
+    expect(patchedText).not.toContain(key);
+    expect((JSON.parse(patchedText) as { provider: Record<string, unknown> }).provider).toMatchObject({
+      id: "deepseek-api",
+      baseUrl: "https://api.mistral.ai/v1",
+      preset: "mistral",
+    });
+
+    const disabled = await patchJson(h.base, "/v1/providers/deepseek-api", { enabled: false });
+    expect(disabled.status).toBe(200);
+    expect((await disabled.json()) as { provider: Record<string, unknown> }).toMatchObject({
+      provider: { enabled: false, available: false, preset: "mistral" },
+    });
+    expect(await providerEntry(h.base, "deepseek-api")).toMatchObject({ preset: "mistral", enabled: false });
+
+    const lookalike = await postJson(h.base, "/v1/providers", {
+      kind: "chat-completions",
+      name: "Lookalike API",
+      baseUrl: "https://api.deepseek.com.evil.test/v1",
+    });
+    expect(lookalike.status).toBe(201);
+    expect(((await lookalike.json()) as { provider: Record<string, unknown> }).provider).toMatchObject({
+      preset: null,
+    });
+
+    const readonlyHarness = await startHarness({ management: { readonly: true } });
+    expect((await listProviders(readonlyHarness.base))["presets"]).toEqual([]);
   });
 });
