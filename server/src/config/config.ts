@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { checkBaseUrl, ConfigError, parseProvidersConfig, type ProviderConfig, type ReadProvidersFile } from "./providers.ts";
 
 export { ConfigError } from "./providers.ts";
@@ -18,6 +19,8 @@ export interface Config {
   readonly logLevel: LogLevel;
   readonly chatApi?: ChatApiConfig;
   readonly providers?: readonly ProviderConfig[];
+  readonly dataDir?: string;
+  readonly maxAttachmentBytes?: number;
 }
 
 const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
@@ -28,6 +31,24 @@ export const DEFAULT_CONFIG: Config = {
   databasePath: "./data/taps.sqlite",
   logLevel: "info",
 };
+
+export const DEFAULT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES_LIMIT = 100 * 1024 * 1024;
+
+/** The directory where attachment files are stored, next to the database unless TAPS_DATA_DIR is set. */
+export function attachmentsDirectory(config: Config): string {
+  const base =
+    config.dataDir !== undefined
+      ? config.dataDir
+      : config.databasePath === ":memory:"
+        ? "./data"
+        : dirname(config.databasePath);
+  return resolve(base, "attachments");
+}
+
+export function maxAttachmentBytes(config: Config): number {
+  return config.maxAttachmentBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES;
+}
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -57,6 +78,24 @@ function readText(raw: string | undefined, fallback: string, name: string): stri
   const value = raw.trim();
   if (value === "") throw new ConfigError(`${name} must not be empty`);
   return value;
+}
+
+function readOptionalDataDir(raw: string | undefined): string | undefined {
+  const value = (raw ?? "").trim();
+  return value === "" ? undefined : value;
+}
+
+function readMaxAttachmentBytes(raw: string | undefined): number | undefined {
+  const value = (raw ?? "").trim();
+  if (value === "") return undefined;
+  if (!/^\d+$/.test(value)) {
+    throw new ConfigError(`TAPS_MAX_ATTACHMENT_BYTES must be a whole number, got "${value}"`);
+  }
+  const limit = Number(value);
+  if (limit < 1 || limit > MAX_ATTACHMENT_BYTES_LIMIT) {
+    throw new ConfigError(`TAPS_MAX_ATTACHMENT_BYTES must be between 1 and ${MAX_ATTACHMENT_BYTES_LIMIT}, got ${limit}`);
+  }
+  return limit;
 }
 
 /**
@@ -92,9 +131,13 @@ export function loadConfig(
     providersPath === ""
       ? undefined
       : parseProvidersConfig(providersPath, env, readFile, (env["TAPS_CHAT_API_URL"] ?? "").trim() !== "");
+  const dataDir = readOptionalDataDir(env["TAPS_DATA_DIR"]);
+  const maxAttachmentBytes = readMaxAttachmentBytes(env["TAPS_MAX_ATTACHMENT_BYTES"]);
   return {
     ...base,
     ...(chatApi === undefined ? {} : { chatApi }),
     ...(providers === undefined ? {} : { providers }),
+    ...(dataDir === undefined ? {} : { dataDir }),
+    ...(maxAttachmentBytes === undefined ? {} : { maxAttachmentBytes }),
   };
 }

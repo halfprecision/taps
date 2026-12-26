@@ -23,8 +23,8 @@ function tableExists(db: Database, name: string): boolean {
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(3);
-    expect(migrationRows(db)).toEqual([3]);
+    expect(schemaVersion(db)).toBe(4);
+    expect(migrationRows(db)).toEqual([4]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
@@ -42,8 +42,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(3);
-      expect(migrationRows(db)).toEqual([1, 3]);
+      expect(schemaVersion(db)).toBe(4);
+      expect(migrationRows(db)).toEqual([1, 4]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -58,7 +58,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([3]);
+      expect(migrationRows(second)).toEqual([4]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -188,5 +188,139 @@ describe("migrate", () => {
     expect(tableExists(db, "marker")).toBe(false);
     expect(tableExists(db, "schema_migrations")).toBe(false);
     db.close();
+  });
+});
+
+describe("migration version 4", () => {
+  test("copies every old block row, adds image and file, keeps cascades and SET NULL", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.slice(0, 3)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (3)");
+
+      const now = "2024-01-02T03:04:05.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot1", "Bot", "Be brief.", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat1", "bot1", "chat", now, now],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn1", "chat1", "completed", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["m1", "chat1", "turn1", 1, "user", "visible", "complete", now, now],
+      );
+      const oldBlocks: Array<[string, string]> = [
+        ["text", JSON.stringify({ text: "hello" })],
+        ["tool_call", JSON.stringify({ callId: "c1", name: "send_message", arguments: { text: "hi" } })],
+        ["tool_result", JSON.stringify({ callId: "c1", name: "send_message", ok: true, output: "sent" })],
+        ["status", JSON.stringify({ state: "working", text: "thinking" })],
+        ["approval", JSON.stringify({ approvalId: "a1", title: "Allow?", state: "pending" })],
+      ];
+      oldBlocks.forEach(([type, data], position) => {
+        hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+          "m1",
+          position,
+          type,
+          data,
+        ]);
+      });
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(4);
+      const rows = db
+        .query<{ message_id: string; position: number; type: string; data: string }, []>(
+          "SELECT message_id, position, type, data FROM message_blocks ORDER BY position",
+        )
+        .all();
+      expect(rows).toEqual(
+        oldBlocks.map(([type, data], position) => ({
+          message_id: "m1",
+          position,
+          type,
+          data,
+        })),
+      );
+      expect(
+        db.query<{ id: string; name: string }, []>("SELECT id, name FROM bots").all(),
+      ).toEqual([{ id: "bot1", name: "Bot" }]);
+      expect(
+        db.query<{ id: string; bot_id: string }, []>("SELECT id, bot_id FROM chats").all(),
+      ).toEqual([{ id: "chat1", bot_id: "bot1" }]);
+      expect(
+        db.query<{ id: string; status: string }, []>("SELECT id, status FROM turns").all(),
+      ).toEqual([{ id: "turn1", status: "completed" }]);
+      expect(
+        db.query<{ id: string; role: string; seq: number }, []>("SELECT id, role, seq FROM messages").all(),
+      ).toEqual([{ id: "m1", role: "user", seq: 1 }]);
+
+      const insertBlock = (messageId: string, position: number, type: string, data: string): void => {
+        db.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+          messageId,
+          position,
+          type,
+          data,
+        ]);
+      };
+      const imageData = JSON.stringify({
+        attachmentId: "a1",
+        mimeType: "image/png",
+        filename: "cat.png",
+        sizeBytes: 12,
+      });
+      insertBlock("m1", 5, "image", imageData);
+      insertBlock("m1", 6, "file", JSON.stringify({
+        attachmentId: "a2",
+        mimeType: "application/pdf",
+        filename: "doc.pdf",
+        sizeBytes: 20,
+      }));
+      expect(() => insertBlock("m1", 7, "bogus", "{}")).toThrow();
+      expect(
+        db
+          .query<{ type: string }, []>("SELECT type FROM message_blocks WHERE message_id = 'm1' ORDER BY position")
+          .all()
+          .map((row) => row.type),
+      ).toEqual(["text", "tool_call", "tool_result", "status", "approval", "image", "file"]);
+
+      db.run(
+        "INSERT INTO attachments (id, chat_id, message_id, filename, mime_type, size_bytes, sha256, storage_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["att1", "chat1", "m1", "cat.png", "image/png", 12, "aa", "file-name", now],
+      );
+      expect(db.query<{ ok: number }, []>("PRAGMA foreign_key_check").all()).toEqual([]);
+
+      db.run("DELETE FROM messages WHERE id = 'm1'");
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM message_blocks").get()?.n).toBe(0);
+      const afterMessageDelete = db
+        .query<{ chat_id: string | null; message_id: string | null }, []>(
+          "SELECT chat_id, message_id FROM attachments WHERE id = 'att1'",
+        )
+        .get();
+      expect(afterMessageDelete).toEqual({ chat_id: "chat1", message_id: null });
+
+      db.run("DELETE FROM chats WHERE id = 'chat1'");
+      const afterChatDelete = db
+        .query<{ id: string; chat_id: string | null; message_id: string | null }, []>(
+          "SELECT id, chat_id, message_id FROM attachments WHERE id = 'att1'",
+        )
+        .get();
+      expect(afterChatDelete).toEqual({ id: "att1", chat_id: null, message_id: null });
+      expect(db.query<{ ok: number }, []>("PRAGMA foreign_key_check").all()).toEqual([]);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

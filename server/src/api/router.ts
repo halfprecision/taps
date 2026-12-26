@@ -16,8 +16,10 @@ import * as bots from "../store/bots.ts";
 import * as chats from "../store/chats.ts";
 import * as memory from "../store/memory.ts";
 import * as messages from "../store/messages.ts";
+import type { AttachmentFiles } from "../store/attachment-files.ts";
 import * as turns from "../store/turns.ts";
 import type { TurnRunner } from "../turns/runner.ts";
+import { handleAttachmentCollection, handleAttachmentItem } from "./attachments.ts";
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
 import { createTurnStream } from "./sse.ts";
 import {
@@ -38,10 +40,38 @@ export interface RouterDeps {
   readonly providers: ProviderRegistry;
   readonly runner: TurnRunner;
   readonly pingIntervalMs?: number | undefined;
+  readonly attachments?: AttachmentFiles | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
 const MEMORY_FIELDS = ["botId", "path", "title", "body"] as const;
+
+function readAttachmentIds(body: Record<string, unknown>): string[] | undefined {
+  const raw = body["attachmentIds"];
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw invalidRequest('Field "attachmentIds" must be an array of ids.');
+  if (raw.length === 0) return undefined;
+  if (raw.length > 10) throw invalidRequest('Field "attachmentIds" must have at most 10 ids.');
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") throw invalidRequest('Field "attachmentIds" must contain strings.');
+    const id = item.trim();
+    if (id === "") throw invalidRequest('Field "attachmentIds" must not contain blank ids.');
+    if (seen.has(id)) throw invalidRequest('Field "attachmentIds" must not contain duplicates.');
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function readAttachmentText(body: Record<string, unknown>): string {
+  const raw = body["text"];
+  if (raw === undefined) return "";
+  if (typeof raw !== "string") throw invalidRequest('Field "text" must be a string.');
+  if (raw.trim().length > 32_000) throw invalidRequest('Field "text" must be at most 32000 characters.');
+  return raw;
+}
 
 function parseOrInvalid<T>(result: ParseResult<T>): T {
   if (!result.ok) throw invalidRequest(result.reason);
@@ -53,12 +83,14 @@ export class Router {
   private readonly providers: ProviderRegistry;
   private readonly runner: TurnRunner;
   private readonly pingIntervalMs: number | undefined;
+  private readonly attachments: AttachmentFiles | undefined;
 
   constructor(deps: RouterDeps) {
     this.db = deps.db;
     this.providers = deps.providers;
     this.runner = deps.runner;
     this.pingIntervalMs = deps.pingIntervalMs;
+    this.attachments = deps.attachments;
   }
 
   async handle(request: Request, server?: Server<undefined>): Promise<Response> {
@@ -92,6 +124,9 @@ export class Router {
         if (method === "POST") return this.createMemory(request);
         throw methodNotAllowed(["GET", "POST"]);
       }
+      if (resource === "attachments") {
+        return handleAttachmentCollection(request, url, { db: this.db, attachments: this.attachments }, server);
+      }
       if (resource === "chats") {
         if (method === "GET") {
           const botId = url.searchParams.get("botId");
@@ -114,6 +149,9 @@ export class Router {
         if (method === "PATCH") return this.updateMemory(request, id);
         if (method === "DELETE") return this.deleteMemory(id);
         throw methodNotAllowed(["GET", "PATCH", "DELETE"]);
+      }
+      if (resource === "attachments") {
+        return handleAttachmentItem(request, id, { db: this.db, attachments: this.attachments });
       }
       if (resource === "chats") {
         if (method === "GET") return this.getChat(id);
@@ -301,8 +339,9 @@ export class Router {
     const chat = chats.getChat(this.db, chatId);
     if (chat === null) throw notFound();
     const body = expectObject(await readJsonBody(request));
-    rejectUnknownFields(body, ["text"]);
-    const text = readMessageText(body);
+    rejectUnknownFields(body, ["text", "attachmentIds"]);
+    const attachmentIds = readAttachmentIds(body);
+    const text = attachmentIds === undefined ? readMessageText(body) : readAttachmentText(body);
     const bot = bots.getBot(this.db, chat.botId);
     if (bot === null) throw notFound();
 
@@ -322,6 +361,7 @@ export class Router {
         chat,
         bot,
         text,
+        ...(attachmentIds === undefined ? {} : { attachmentIds }),
         signal: abortController.signal,
         emit: (event) => stream.emit(event),
       });

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { ApiError } from "../api/errors.ts";
-import { isRecord, parseJsonObject, type JsonObject } from "../domain/blocks.ts";
+import { isRecord, parseJsonObject, type JsonObject, type MessageBlock } from "../domain/blocks.ts";
+import { isImageMimeType, type Attachment } from "../domain/attachments.ts";
 import type { Bot, Chat, Message, Turn } from "../domain/types.ts";
 import { nowIso, toApiMessage } from "../domain/types.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
@@ -12,9 +13,12 @@ import {
   type ProviderMessage,
   type ProviderRequest,
 } from "../providers/types.ts";
+import * as attachmentsStore from "../store/attachments.ts";
+import type { AttachmentFiles } from "../store/attachment-files.ts";
 import * as chats from "../store/chats.ts";
 import * as messages from "../store/messages.ts";
 import * as turns from "../store/turns.ts";
+import { buildUserMessages } from "./attachments.ts";
 import type { TurnEvent } from "./events.ts";
 import { memoryPrompt } from "./memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool, type MemoryToolResult } from "./memory-tools.ts";
@@ -31,6 +35,7 @@ export interface StartTurnArgs {
   readonly chat: Chat;
   readonly bot: Bot;
   readonly text: string;
+  readonly attachmentIds?: readonly string[] | undefined;
   readonly signal: AbortSignal;
   readonly emit: (event: TurnEvent) => void;
 }
@@ -130,14 +135,37 @@ function messageText(message: Message): string {
 }
 
 /** Builds the provider messages from the chat's visible history, oldest first. */
-function buildProviderMessages(db: Database, chatId: string): ProviderMessage[] {
+function buildProviderMessages(
+  db: Database,
+  chatId: string,
+  files: AttachmentFiles | undefined,
+): ProviderMessage[] {
   const history = messages.listRecentVisibleMessages(db, chatId, HISTORY_LIMIT);
+  let attachments = new Map<string, Attachment>();
+  if (files !== undefined) {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const message of history) {
+      if (message.role !== "user") continue;
+      for (const block of message.blocks) {
+        if ((block.type === "image" || block.type === "file") && !seen.has(block.attachmentId)) {
+          seen.add(block.attachmentId);
+          ids.push(block.attachmentId);
+        }
+      }
+    }
+    if (ids.length > 0) attachments = attachmentsStore.getAttachments(db, ids);
+  }
+  const userMessages = buildUserMessages(history, files, attachments);
   const out: ProviderMessage[] = [];
   for (const message of history) {
-    const text = messageText(message);
     if (message.role === "user") {
-      out.push({ role: "user", text });
-    } else if (/\S/.test(text)) {
+      const built = userMessages.get(message.id);
+      if (built !== undefined) out.push(built);
+      continue;
+    }
+    const text = messageText(message);
+    if (/\S/.test(text)) {
       // Assistant replies are replayed as the send_message call that produced them,
       // so the model sees one consistent pattern.
       out.push({
@@ -151,6 +179,18 @@ function buildProviderMessages(db: Database, chatId: string): ProviderMessage[] 
   return out;
 }
 
+function hasParts(history: readonly ProviderMessage[]): boolean {
+  return history.some((message) => message.role === "user" && message.parts !== undefined);
+}
+
+function withoutParts(history: readonly ProviderMessage[]): ProviderMessage[] {
+  return history.map((message) =>
+    message.role === "user" && message.parts !== undefined
+      ? { role: "user", text: message.text }
+      : message,
+  );
+}
+
 type StepOutcome =
   | { readonly kind: "aborted" }
   | { readonly kind: "error"; readonly error: unknown }
@@ -160,15 +200,22 @@ export class TurnRunner {
   private readonly db: Database;
   private readonly providers: ProviderRegistry;
   private readonly maxSteps: number;
+  private readonly attachments: AttachmentFiles | undefined;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly shutdownController = new AbortController();
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
 
-  constructor(options: { db: Database; providers: ProviderRegistry; maxSteps?: number | undefined }) {
+  constructor(options: {
+    db: Database;
+    providers: ProviderRegistry;
+    maxSteps?: number | undefined;
+    attachments?: AttachmentFiles | undefined;
+  }) {
     this.db = options.db;
     this.providers = options.providers;
     this.maxSteps = options.maxSteps ?? MAX_STEPS;
+    this.attachments = options.attachments;
   }
 
   get isShuttingDown(): boolean {
@@ -189,6 +236,9 @@ export class TurnRunner {
       throw new ApiError(409, "turn_in_progress", "A turn is already running for this chat.");
     }
 
+    const attachmentIds = args.attachmentIds ?? [];
+    const loadedAttachments = this.loadAttachments(args.chat.id, attachmentIds);
+
     const controller = new AbortController();
     const onAbort = (): void => controller.abort();
     if (args.signal.aborted) controller.abort();
@@ -196,6 +246,32 @@ export class TurnRunner {
     const onShutdown = (): void => controller.abort();
     if (this.shutdownController.signal.aborted) controller.abort();
     else this.shutdownController.signal.addEventListener("abort", onShutdown);
+
+    const blocks: MessageBlock[] = [];
+    if (loadedAttachments.length === 0) {
+      blocks.push({ type: "text", text: args.text });
+    } else {
+      if (/\S/.test(args.text)) blocks.push({ type: "text", text: args.text });
+      for (const attachment of loadedAttachments) {
+        if (isImageMimeType(attachment.mimeType)) {
+          blocks.push({
+            type: "image",
+            attachmentId: attachment.id,
+            mimeType: attachment.mimeType,
+            filename: attachment.filename,
+            sizeBytes: attachment.sizeBytes,
+          });
+        } else {
+          blocks.push({
+            type: "file",
+            attachmentId: attachment.id,
+            mimeType: attachment.mimeType,
+            filename: attachment.filename,
+            sizeBytes: attachment.sizeBytes,
+          });
+        }
+      }
+    }
 
     const { turn, userMessage } = this.db.transaction(() => {
       const turn = turns.insertTurn(this.db, {
@@ -209,8 +285,11 @@ export class TurnRunner {
         role: "user",
         visibility: "visible",
         status: "complete",
-        blocks: [{ type: "text", text: args.text }],
+        blocks,
       });
+      if (attachmentIds.length > 0) {
+        attachmentsStore.linkAttachments(this.db, attachmentIds, args.chat.id, userMessage.id);
+      }
       chats.touchChat(this.db, args.chat.id, userMessage.createdAt);
       return { turn, userMessage };
     })();
@@ -240,6 +319,30 @@ export class TurnRunner {
         this.shutdownController.signal.removeEventListener("abort", onShutdown);
         this.active.delete(turn.id);
       });
+  }
+
+  private loadAttachments(chatId: string, ids: readonly string[]): Attachment[] {
+    if (ids.length === 0) return [];
+    if (this.attachments === undefined) {
+      const id = ids[0] ?? "";
+      throw new ApiError(404, "not_found", `Unknown attachment "${id}".`);
+    }
+    const map = attachmentsStore.getAttachments(this.db, ids);
+    const loaded: Attachment[] = [];
+    for (const id of ids) {
+      const attachment = map.get(id);
+      if (attachment === undefined) {
+        throw new ApiError(404, "not_found", `Unknown attachment "${id}".`);
+      }
+      if (attachment.chatId !== null && attachment.chatId !== chatId) {
+        throw new ApiError(400, "invalid_request", "An attachment belongs to another chat.");
+      }
+      if (attachment.messageId !== null) {
+        throw new ApiError(400, "invalid_request", "An attachment is already used in a message.");
+      }
+      loaded.push(attachment);
+    }
+    return loaded;
   }
 
   /** Turns left running by a previous process are failed; their streaming messages aborted. */
@@ -285,7 +388,7 @@ export class TurnRunner {
     };
     try {
       // Read once: messages sent during this turn reach the model through the transcript.
-      const history = buildProviderMessages(this.db, ctx.chat.id);
+      let history = buildProviderMessages(this.db, ctx.chat.id, this.attachments);
       while (true) {
         if (ctx.signal.aborted) {
           this.abortTurn(ctx, state);
@@ -303,18 +406,35 @@ export class TurnRunner {
           return;
         }
 
-        const request: ProviderRequest = {
-          model: ctx.bot.model,
-          // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
-          system: `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}`,
-          messages: [...history, ...state.transcript],
-          tools: [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS],
-        };
+        // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
+        const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}`;
+        const tools = [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS];
+        const call = (): Promise<StepOutcome> =>
+          this.streamStep(ctx, state, provider, {
+            model: ctx.bot.model,
+            system,
+            messages: [...history, ...state.transcript],
+            tools,
+          });
 
-        const outcome = await this.streamStep(ctx, state, provider, request);
+        let outcome = await call();
         if (outcome.kind === "aborted") {
           this.abortTurn(ctx, state);
           return;
+        }
+        if (
+          outcome.kind === "error" &&
+          outcome.error instanceof ProviderError &&
+          outcome.error.code === "provider_rejected" &&
+          hasParts(history)
+        ) {
+          // Some models reject image or array content; repeat once with plain text for the rest of the turn.
+          history = withoutParts(history);
+          outcome = await call();
+          if (outcome.kind === "aborted") {
+            this.abortTurn(ctx, state);
+            return;
+          }
         }
         if (outcome.kind === "error") throw outcome.error;
         if (this.decideFinish(ctx, state, outcome.reason, outcome.calls, outcome.privateText) === "stop") return;

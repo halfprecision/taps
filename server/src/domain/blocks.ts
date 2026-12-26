@@ -1,3 +1,5 @@
+import { isImageMimeType } from "./attachments.ts";
+
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -10,7 +12,21 @@ export type MessageBlock =
   | { readonly type: "tool_call"; readonly callId: string; readonly name: string; readonly arguments: JsonObject }
   | { readonly type: "tool_result"; readonly callId: string; readonly name: string; readonly ok: boolean; readonly output: string }
   | { readonly type: "status"; readonly state: "info" | "working" | "done" | "error"; readonly text: string }
-  | { readonly type: "approval"; readonly approvalId: string; readonly title: string; readonly state: "pending" | "approved" | "denied" };
+  | { readonly type: "approval"; readonly approvalId: string; readonly title: string; readonly state: "pending" | "approved" | "denied" }
+  | {
+      readonly type: "image";
+      readonly attachmentId: string;
+      readonly mimeType: string;
+      readonly filename: string;
+      readonly sizeBytes: number;
+    }
+  | {
+      readonly type: "file";
+      readonly attachmentId: string;
+      readonly mimeType: string;
+      readonly filename: string;
+      readonly sizeBytes: number;
+    };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -86,6 +102,28 @@ export function parseBlock(value: unknown): MessageBlock {
       }
       return { type: "approval", approvalId, title, state };
     }
+    case "image":
+    case "file": {
+      const attachmentId = value["attachmentId"];
+      const mimeType = value["mimeType"];
+      const filename = value["filename"];
+      const sizeBytes = value["sizeBytes"];
+      if (typeof attachmentId !== "string") {
+        throw new BlockError("Attachment block is missing an attachmentId string.");
+      }
+      if (typeof mimeType !== "string") throw new BlockError("Attachment block is missing a mimeType string.");
+      if (typeof filename !== "string") throw new BlockError("Attachment block is missing a filename string.");
+      if (typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+        throw new BlockError("Attachment block sizeBytes must be a non-negative safe integer.");
+      }
+      if (type === "image" && !isImageMimeType(mimeType)) {
+        throw new BlockError("Image block has a mime type that is not an image.");
+      }
+      if (type === "file" && isImageMimeType(mimeType)) {
+        throw new BlockError("File block has an image mime type.");
+      }
+      return { type, attachmentId, mimeType, filename, sizeBytes };
+    }
     default:
       throw new BlockError(`Unknown block type "${type}".`);
   }
@@ -103,6 +141,14 @@ function blockData(block: MessageBlock): Record<string, JsonValue> {
       return { state: block.state, text: block.text };
     case "approval":
       return { approvalId: block.approvalId, title: block.title, state: block.state };
+    case "image":
+    case "file":
+      return {
+        attachmentId: block.attachmentId,
+        mimeType: block.mimeType,
+        filename: block.filename,
+        sizeBytes: block.sizeBytes,
+      };
   }
 }
 

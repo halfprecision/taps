@@ -2,6 +2,7 @@ import type { Server } from "bun";
 import type { Database } from "bun:sqlite";
 import { Router } from "./api/router.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
+import type { AttachmentFiles } from "./store/attachment-files.ts";
 import { handleRequest } from "./server.ts";
 import { TurnRunner } from "./turns/runner.ts";
 
@@ -10,6 +11,7 @@ export interface AppOptions {
   readonly providers: ProviderRegistry;
   readonly pingIntervalMs?: number | undefined;
   readonly maxSteps?: number | undefined;
+  readonly attachments?: AttachmentFiles | undefined;
 }
 
 export interface App {
@@ -23,12 +25,14 @@ export function createApp(options: AppOptions): App {
     db: options.db,
     providers: options.providers,
     maxSteps: options.maxSteps,
+    attachments: options.attachments,
   });
   const router = new Router({
     db: options.db,
     providers: options.providers,
     runner,
     pingIntervalMs: options.pingIntervalMs,
+    attachments: options.attachments,
   });
   return {
     fetch(request, server) {

@@ -13,8 +13,20 @@ export interface ProviderToolCall {
   readonly arguments: string;
 }
 
+export type UserContentPart =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly mimeType: string; readonly data: string /* base64 */ };
+
 export type ProviderMessage =
-  | { readonly role: "user"; readonly text: string }
+  | {
+      readonly role: "user";
+      // Always a complete plain-text form, including file previews and a note per image,
+      // so a driver that ignores `parts` still works. Command-line drivers read only this
+      // text, so the model sees file previews and notes but not image pixels.
+      readonly text: string;
+      // Present only for messages with attachments; holds image data as base64.
+      readonly parts?: readonly UserContentPart[];
+    }
   | { readonly role: "assistant"; readonly text: string; readonly toolCalls: readonly ProviderToolCall[] }
   | { readonly role: "tool"; readonly callId: string; readonly output: string };
 
