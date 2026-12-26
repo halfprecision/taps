@@ -343,8 +343,14 @@ that do not return the management fields. Setup can add a provider in place
 when the server has none, and a provider's default model prefills the model
 field; when the model is already known, setup finishes at once.
 
-The server has page and connector routes now, but the app's Pages and
-Connectors screens are not connected to them yet. The app's Tasks screen is not
+`PagesModel` reads `/v1/pages` for the assistant's bot when the Pages tab
+opens and fetches the content when a page is opened; JSON and HTML pages are
+shown as plain text and never run; the model can search, create, update with a
+version check, delete and read revisions, but the screens have no controls for
+that yet.
+
+The server has connector routes now, but the app's Connectors screen is not
+connected to them yet. The app's Tasks screen is not
 connected to the server's task routes yet. Their empty screens and the
 connector catalogue are in the app; they show no sample data as real. The
 connector logos belong to their owners and are used only to identify the listed

@@ -6,6 +6,13 @@ public protocol TapsService: AssistantService {
     func sendMessage(chatId: String, text: String) async throws -> TurnEventStream
     func updateBot(id: String, _ patch: BotPatch) async throws -> Bot
     func providerListing() async throws -> ProviderListing
+    func listPages(botId: String?, chatId: String?, query: String?, limit: Int?) async throws -> [PageListItem]
+    func getPage(id: String) async throws -> PageRecord
+    func createPage(_ page: PageCreate) async throws -> PageRecord
+    func updatePage(id: String, _ patch: PageUpdate) async throws -> PageRecord
+    func deletePage(id: String) async throws
+    func listPageRevisions(pageId: String, limit: Int?, before: Int?) async throws -> [PageRevisionListItem]
+    func getPageRevision(pageId: String, version: Int) async throws -> PageRevision
     func createProvider(_ provider: ProviderCreate, adminToken: String?) async throws -> Provider
     func updateProvider(id: String, _ patch: ProviderPatch, adminToken: String?) async throws -> Provider
     func deleteProvider(id: String, adminToken: String?) async throws
