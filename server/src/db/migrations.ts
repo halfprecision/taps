@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 8;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -279,7 +279,39 @@ const VERSION_6: Migration = {
   },
 };
 
-export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6];
+const VERSION_8: Migration = {
+  version: 8,
+  up(db) {
+    db.run(`CREATE TABLE mcp_connectors (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      transport TEXT NOT NULL CHECK (transport IN ('streamable-http', 'stdio')),
+      url TEXT,
+      headers_json TEXT CHECK (headers_json IS NULL OR (json_valid(headers_json) AND json_type(headers_json) = 'object')),
+      command TEXT,
+      args_json TEXT CHECK (args_json IS NULL OR (json_valid(args_json) AND json_type(args_json) = 'array')),
+      env_json TEXT CHECK (env_json IS NULL OR (json_valid(env_json) AND json_type(env_json) = 'object')),
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK ((transport = 'streamable-http') = (url IS NOT NULL)),
+      CHECK ((transport = 'streamable-http') = (headers_json IS NOT NULL)),
+      CHECK ((transport = 'stdio') = (command IS NOT NULL)),
+      CHECK ((transport = 'stdio') = (args_json IS NOT NULL)),
+      CHECK ((transport = 'stdio') = (env_json IS NOT NULL))
+    ) STRICT`);
+  },
+};
+
+export const MIGRATIONS: readonly Migration[] = [
+  VERSION_1,
+  VERSION_2,
+  VERSION_3,
+  VERSION_4,
+  VERSION_5,
+  VERSION_6,
+  VERSION_8,
+];
 
 function currentVersion(db: Database): number {
   const table = db

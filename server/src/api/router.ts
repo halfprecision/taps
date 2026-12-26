@@ -20,6 +20,7 @@ import {
 } from "../domain/tasks.ts";
 import type { ApiMessage, MessageTurnInfo } from "../domain/types.ts";
 import { toApiMessage } from "../domain/types.ts";
+import { ConnectorManager } from "../mcp/manager.ts";
 import type { ProviderManager } from "../providers/manager.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
 import * as bots from "../store/bots.ts";
@@ -33,6 +34,14 @@ import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/even
 import type { TaskRunner } from "../tasks/runner.ts";
 import type { TurnRunner } from "../turns/runner.ts";
 import { handleAttachmentCollection, handleAttachmentItem } from "./attachments.ts";
+import {
+  createConnector,
+  deleteConnector,
+  listConnectorsResponse,
+  refreshConnector,
+  updateConnector,
+  type ConnectorRouteDeps,
+} from "./connectors.ts";
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
 import {
   createProvider,
@@ -59,6 +68,7 @@ export interface RouterDeps {
   readonly db: Database;
   readonly providers: ProviderRegistry;
   readonly providerManager: ProviderManager;
+  readonly connectorManager?: ConnectorManager | undefined;
   readonly runner: TurnRunner;
   readonly tasks: TaskRunner;
   readonly taskEvents: TaskEvents;
@@ -114,6 +124,7 @@ export class Router {
   private readonly db: Database;
   private readonly providers: ProviderRegistry;
   private readonly providerManager: ProviderManager;
+  private readonly connectorManager: ConnectorManager;
   private readonly runner: TurnRunner;
   private readonly tasks: TaskRunner;
   private readonly taskEvents: TaskEvents;
@@ -124,6 +135,7 @@ export class Router {
     this.db = deps.db;
     this.providers = deps.providers;
     this.providerManager = deps.providerManager;
+    this.connectorManager = deps.connectorManager ?? new ConnectorManager({ db: deps.db });
     this.runner = deps.runner;
     this.tasks = deps.tasks;
     this.taskEvents = deps.taskEvents;
@@ -151,6 +163,11 @@ export class Router {
       if (resource === "providers") {
         if (method === "GET") return listProvidersResponse(this.providerRouteDeps());
         if (method === "POST") return createProvider(request, this.providerRouteDeps());
+        throw methodNotAllowed(["GET", "POST"]);
+      }
+      if (resource === "connectors") {
+        if (method === "GET") return listConnectorsResponse(this.connectorRouteDeps());
+        if (method === "POST") return createConnector(request, this.connectorRouteDeps(), server);
         throw methodNotAllowed(["GET", "POST"]);
       }
       if (resource === "bots") {
@@ -186,6 +203,11 @@ export class Router {
       if (resource === "providers") {
         if (method === "PATCH") return updateProvider(request, id, this.providerRouteDeps());
         if (method === "DELETE") return deleteProvider(request, id, this.providerRouteDeps());
+        throw methodNotAllowed(["PATCH", "DELETE"]);
+      }
+      if (resource === "connectors") {
+        if (method === "PATCH") return updateConnector(request, id, this.connectorRouteDeps(), server);
+        if (method === "DELETE") return deleteConnector(request, id, this.connectorRouteDeps());
         throw methodNotAllowed(["PATCH", "DELETE"]);
       }
       if (resource === "tasks") {
@@ -225,6 +247,14 @@ export class Router {
       throw methodNotAllowed(["GET", "POST"]);
     }
 
+    if (segments.length === 4 && resource === "connectors" && id !== undefined && sub !== undefined) {
+      if (sub === "refresh") {
+        if (method !== "POST") throw methodNotAllowed(["POST"]);
+        return refreshConnector(request, id, this.connectorRouteDeps(), server);
+      }
+      throw notFound();
+    }
+
     if (segments.length === 4 && resource === "tasks" && id !== undefined && sub !== undefined) {
       if (sub === "cancel") {
         if (method !== "POST") throw methodNotAllowed(["POST"]);
@@ -242,6 +272,10 @@ export class Router {
 
   private providerRouteDeps(): ProviderRouteDeps {
     return { db: this.db, registry: this.providers, manager: this.providerManager, tasks: this.tasks };
+  }
+
+  private connectorRouteDeps(): ConnectorRouteDeps {
+    return { db: this.db, manager: this.connectorManager };
   }
 
   private getBot(id: string): Response {

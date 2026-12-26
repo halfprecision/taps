@@ -19,6 +19,7 @@ import {
 } from "../providers/types.ts";
 import * as bots from "../store/bots.ts";
 import * as taskStore from "../store/tasks.ts";
+import { EMPTY_TOOLSET, type ConnectorToolset } from "../mcp/manager.ts";
 import { memoryPrompt } from "../turns/memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool } from "../turns/memory-tools.ts";
 import { raceWithSignal } from "../turns/runner.ts";
@@ -79,6 +80,7 @@ export class TaskRunner {
   private readonly events: TaskEvents;
   private readonly concurrency: number;
   private readonly maxSteps: number;
+  private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   private readonly active = new Map<string, ActiveRun>();
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
@@ -90,12 +92,14 @@ export class TaskRunner {
     events: TaskEvents;
     concurrency?: number | undefined;
     maxSteps?: number | undefined;
+    connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
     this.events = options.events;
     this.concurrency = options.concurrency ?? DEFAULT_TASK_CONCURRENCY;
     this.maxSteps = options.maxSteps ?? MAX_TASK_STEPS;
+    this.connectors = options.connectors;
   }
 
   get isShuttingDown(): boolean {
@@ -239,6 +243,7 @@ export class TaskRunner {
       const bot = bots.getBot(this.db, task.botId);
       if (bot === null) return;
       active.providerId = bot.provider;
+      const toolset = this.connectors === undefined ? EMPTY_TOOLSET : await this.connectors.prepare(signal);
       while (true) {
         if (signal.aborted) return;
         if (steps >= this.maxSteps) {
@@ -256,7 +261,7 @@ export class TaskRunner {
           // Rebuilt every step so a memory written in an earlier step reaches the next prompt.
           system: `${taskSystemPrompt(bot)}\n\n${memoryPrompt(this.db, bot.id)}`,
           messages: [...transcript],
-          tools: [REPORT_PROGRESS_TOOL, FINISH_TASK_TOOL, ...MEMORY_TOOLS],
+          tools: [REPORT_PROGRESS_TOOL, FINISH_TASK_TOOL, ...MEMORY_TOOLS, ...toolset.definitions],
         };
         const outcome = await this.readReply(provider, request, signal);
         if (outcome.kind === "aborted") return;
@@ -292,9 +297,16 @@ export class TaskRunner {
         const outputs: ProviderMessage[] = [];
         for (const call of outcome.calls) {
           if (signal.aborted) return;
-          const output = this.runTool(task, bot.id, call, (result, summary) => {
-            if (finishedCall === null) finishedCall = { result, summary };
-          });
+          let output: string | null;
+          if (toolset.has(call.name)) {
+            const result = await toolset.call(call.name, call.arguments, signal);
+            if (signal.aborted) return;
+            output = result.output;
+          } else {
+            output = this.runTool(task, bot.id, call, (result, summary) => {
+              if (finishedCall === null) finishedCall = { result, summary };
+            });
+          }
           if (output === null) return;
           outputs.push({ role: "tool", callId: call.id, output });
         }

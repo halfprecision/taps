@@ -5,9 +5,9 @@ The server listens on `TAPS_HOST` / `TAPS_PORT` (default `127.0.0.1:8787`).
 **There is no sign-in yet.** Anyone who can reach the port can read and write
 everything. Keep the server on a loopback address or a trusted private network
 until authentication lands. Without `TAPS_ADMIN_TOKEN`, anyone who can reach
-the port can also add, change and delete managed providers. The admin token
-protects only provider changes, not chats or memories, and it travels in clear
-text over plain `http`.
+the port can also add, change and delete managed providers and connectors. The
+admin token protects only provider and connector changes, not chats or
+memories, and it travels in clear text over plain `http`.
 
 Most `/v1` bodies are JSON (`Content-Type: application/json`); uploads to
 `/v1/attachments` are raw or `multipart/form-data` instead (see Attachments).
@@ -22,10 +22,13 @@ All shapes are camelCase. Errors are always:
 | 400 | `invalid_json` | The body is not valid JSON. |
 | 400 | `invalid_request` | A field is missing, mistyped, out of range, or unknown. |
 | 400 | `api_key_required` | A provider with a saved key was pointed at a new server without a key. |
-| 401 | `admin_token_required` | The server needs an admin token for provider changes; carries `WWW-Authenticate: Bearer`. |
+| 400 | `headers_required` | A connector with saved headers was pointed at a new server without naming those headers again. |
+| 401 | `admin_token_required` | The server needs an admin token for provider or connector changes; carries `WWW-Authenticate: Bearer`. |
 | 401 | `admin_token_invalid` | The presented admin token is wrong; carries `WWW-Authenticate: Bearer`. |
 | 403 | `cli_providers_disabled` | Command-line providers are not allowed on this server. |
-| 403 | `config_readonly` | Provider settings are read-only on this server. |
+| 403 | `config_readonly` | Provider and connector settings are read-only on this server. |
+| 403 | `connector_read_only` | The connector is set in the server's configuration file. |
+| 403 | `stdio_connectors_disabled` | Local command connectors are not allowed on this server. |
 | 404 | `not_found` | Unknown id or unknown `/v1` path (any method). |
 | 405 | `method_not_allowed` | Known path, wrong method; see the `Allow` header. |
 | 409 | `attachment_in_use` | The attachment is linked to a message and cannot be deleted. |
@@ -34,6 +37,9 @@ All shapes are camelCase. Errors are always:
 | 409 | `provider_read_only` | A provider is set in the server's configuration file. |
 | 409 | `provider_exists` | That command-line provider is already added. |
 | 409 | `too_many_providers` | The server already stores the maximum number of managed providers. |
+| 409 | `connector_exists` | A connector with that id already exists. |
+| 409 | `connector_disabled` | The connector is turned off and cannot be refreshed. |
+| 409 | `too_many_connectors` | The server already stores the maximum number of managed connectors. |
 | 409 | `task_finished` | The task has already finished and cannot be canceled. |
 | 409 | `task_active` | The task has not finished yet and cannot be deleted. |
 | 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
@@ -50,6 +56,11 @@ All shapes are camelCase. Errors are always:
 | `POST /v1/providers` | 201 `{provider}` — add a managed provider. |
 | `PATCH /v1/providers/:id` | `{provider}` — change a managed provider; at least one field. |
 | `DELETE /v1/providers/:id` | 204, empty body. Refused while a bot, a running turn or a running background task uses the provider. |
+| `GET /v1/connectors` | `{connectors, canManageConnectors, requiresAdminToken, stdioConnectorsAllowed}` — configured and managed MCP connectors; never connects. |
+| `POST /v1/connectors` | 201 `{connector}` — add a managed connector. When enabled, waits for its first connection attempt; a failed attempt is still 201 with `status: "error"`. |
+| `PATCH /v1/connectors/:id` | `{connector}` — change a managed connector; at least one field. Waits for the connection when it reconnects. |
+| `DELETE /v1/connectors/:id` | 204, empty body. Closes the connection. |
+| `POST /v1/connectors/:id/refresh` | 200 `{connector}` — close the connection and connect again; works for config connectors too. Failure to connect is still 200 with `status: "error"`. |
 | `GET /v1/bots` | `{bots}` — oldest first. |
 | `POST /v1/bots` `{name, instructions?, provider, model}` | 201 `{bot}`. `provider` must be registered and available. |
 | `GET /v1/bots/:id` | `{bot}`. |
@@ -115,6 +126,42 @@ ProviderListing = {
   canManageProviders: boolean,
   requiresAdminToken: boolean,
   cliProviders: CommandProvider[]
+}
+ConnectorTool = { name, description, offeredAs }
+ConnectorKeyPreview = { name, preview }
+Connector =
+  | {
+      id, name,
+      transport: "streamable-http" | "stdio",
+      enabled: boolean,
+      source: "config",
+      status: "connected" | "error" | "disabled" | "disconnected",
+      lastError: string | null,
+      tools: ConnectorTool[]
+    }
+  | {
+      id, name,
+      transport: "streamable-http",
+      enabled: boolean, source: "managed",
+      status: "connected" | "error" | "disabled" | "disconnected",
+      lastError: string | null, tools: ConnectorTool[],
+      url: string, headers: ConnectorKeyPreview[],
+      createdAt, updatedAt
+    }
+  | {
+      id, name,
+      transport: "stdio",
+      enabled: boolean, source: "managed",
+      status: "connected" | "error" | "disabled" | "disconnected",
+      lastError: string | null, tools: ConnectorTool[],
+      command: string, args: string[], env: ConnectorKeyPreview[],
+      createdAt, updatedAt
+    }
+ConnectorListing = {
+  connectors: Connector[],
+  canManageConnectors: boolean,
+  requiresAdminToken: boolean,
+  stdioConnectorsAllowed: boolean
 }
 Bot   = { id, name, instructions, provider, model, createdAt, updatedAt }
 Chat  = { id, botId, title, createdAt, updatedAt }
@@ -308,16 +355,179 @@ refusal. Disabling a provider that is in use is allowed; its next turns fail
 with the fixed `This provider is turned off.` message. Managed provider writes
 take effect from the next model call.
 
-Provider changes are open when `TAPS_ADMIN_TOKEN` is unset. When it is set,
-every `POST`, `PATCH` and `DELETE` on provider routes needs either
+Provider and connector changes are open when `TAPS_ADMIN_TOKEN` is unset. When
+it is set, every `POST`, `PATCH` and `DELETE` on provider routes and every
+`POST`, `PATCH`, `DELETE` and refresh on connector routes needs either
 `Authorization: Bearer <token>` (scheme case-insensitive) or
 `X-Taps-Admin-Token: <token>`; reads never need it. A missing token header gets
-401 `admin_token_required`; a wrong one gets 401 `admin_token_invalid`, both
-with `WWW-Authenticate: Bearer`. The token protects only provider changes, not
-chats or memories, and travels in clear over plain `http`, so keep the server
-on a trusted network. `TAPS_CONFIG_READONLY=1` makes all provider writes return
-403 `config_readonly` even with the right token, and hides command-line
-providers from the listing.
+401 `admin_token_required` (the message says providers or connectors); a wrong
+one gets 401 `admin_token_invalid`, both with `WWW-Authenticate: Bearer`. The
+token protects only provider and connector changes, not chats or memories, and
+travels in clear over plain `http`, so keep the server on a trusted network.
+`TAPS_CONFIG_READONLY=1` makes all provider and connector writes, including
+connector refreshes, return 403 `config_readonly` even with the right token,
+and hides command-line providers from the listing.
+
+## Connectors
+
+MCP connectors give the assistant tools from Model Context Protocol servers,
+either over Streamable HTTP or from a local stdio program. Each connector's
+tools are offered to the model as `mcp__<id>__<tool>` and their description
+starts with `[<connector name>] `. Names are sanitised; when characters change
+or the name would exceed 64 characters, the tool part is cut and suffixed with
+a hash of the original tool name. Calls are mapped back through a table, never
+by parsing the offered name.
+
+Sources are `config` (from `TAPS_MCP_CONNECTORS_FILE`, read-only over HTTP and
+winning on an id clash; an ignored stored row with the same id logs one warning)
+and `managed` (stored in the `mcp_connectors` table). Config connectors never
+expose their URL, command, arguments, header names or environment names.
+Managed connectors expose `url` and `args` in full — these are not secret —
+plus header or env names with `preview` values made like `apiKeyPreview`
+(first 3 and last 4 characters when at least 16 characters, otherwise `...`).
+Header and env values are stored as plain text in the SQLite file (`0600`, like
+provider keys) and are never returned or logged. Secrets belong in headers or
+env, never in URLs or arguments.
+
+An enabled connector's tools can be called by the assistant without asking
+first, with whatever rights its credentials have. Tool output is untrusted
+text. Local stdio programs run as the server's user without a sandbox; they are
+refused unless `TAPS_ALLOW_STDIO_MCP=1` is set. `TAPS_*` variables are never
+inherited by stdio children; only the allowlisted environment, `passEnv` names
+from the config file and the connector's own `env` are passed.
+
+Statuses are `connected`, `error`, `disabled` and `disconnected`. `disabled`
+means `enabled` is false, or the connector uses stdio while the gate is off
+(then `lastError` is `Local command connectors are turned off on this server.`);
+a disabled connector has no tools and is never started. `disconnected` means
+not tried yet or its first attempt is in progress. `error` has a safe
+`lastError` sentence and keeps any cached tools for display. After a failed
+connection attempt, automatic attempts wait 30 seconds before retrying, while
+tool calls and refresh retry at once; a connection lost during use is opened
+again at the start of the next turn or task.
+Connecting initializes, lists tools and sends `notifications/initialized`, with
+a 15-second connect limit; tool calls default to 60 seconds
+(`TAPS_MCP_CALL_TIMEOUT_SECONDS`, 1–600). A tool call that times out or is
+aborted sends `notifications/cancelled` best effort; `initialize` is never
+cancelled that way.
+
+Limits: connector ids are 1–24 characters matching
+`^[a-z0-9]+(?:[-_][a-z0-9]+)*$`; names 1–100 characters; URLs are http or
+https without user info, query or fragment, 1–2000 characters (loopback and
+private addresses are allowed on purpose); headers are at most 32, token names
+up to 100 characters, duplicates ignoring case refused, the headers the client
+sets itself refused (`Host`, `Content-Length`, `Content-Type`, `Accept`,
+`Connection`, `Keep-Alive`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`,
+`Expect`, `Proxy-Connection`, `Mcp-Session-Id`, `Mcp-Protocol-Version`,
+`Last-Event-ID`), values trimmed to 1–4000 printable ASCII characters; env at
+most 32, names up to 100 characters, values 0–4000 characters without NUL;
+commands are a bare name or absolute path, 1–500 characters; args are at most
+64 strings of up to 4000 characters without NUL. At most 32 connectors may be
+configured and at most 32 stored. One model request carries at most 64
+connector tools and 128 KiB of definitions (name, description and parameters as
+JSON), taken in connector order then server order; anything over is left out
+with one warning naming only counts. Tool lists stop at 20 pages or 128 tools
+and a repeated cursor is a protocol error; tool schemas must be objects with
+`type: "object"` and at most 16 KiB as JSON; descriptions are cut to 1024
+characters. Responses are capped at 4 MiB, and tool output is made well-formed
+and cut to 50 000 characters with `… [cut]`.
+
+The config file named by `TAPS_MCP_CONNECTORS_FILE` is separate from the
+providers file and looks like:
+
+```json
+{
+  "connectors": [
+    {
+      "id": "notes",
+      "name": "Notes",
+      "transport": "streamable-http",
+      "url": "https://mcp.example.com/mcp",
+      "bearerTokenEnv": "NOTES_TOKEN",
+      "headersEnv": { "X-Workspace": "NOTES_WORKSPACE" }
+    },
+    {
+      "id": "files",
+      "transport": "stdio",
+      "command": "/usr/local/bin/files-mcp",
+      "args": ["--read-only"],
+      "passEnv": ["FILES_TOKEN"],
+      "enabled": true
+    }
+  ]
+}
+```
+
+`name` defaults to the id and `enabled` defaults to true; unknown fields are
+refused. `headers`, `env` and `apiKey` are refused with a message that secrets
+do not belong in the file. `bearerTokenEnv` sends `Authorization: Bearer
+<value>`; `headersEnv` maps header names to variables holding the whole value;
+both for `Authorization` is refused, and unset or blank variables are errors.
+`passEnv` names variables to pass to stdio children and must not start with
+`TAPS_`. Errors name only positions and fields, never values, the path or
+parser text.
+
+Transports. Streamable HTTP posts one JSON-RPC message per request with the
+connector's headers first and ours winning: `Content-Type: application/json`,
+`Accept: application/json, text/event-stream`, and after initialize
+`MCP-Protocol-Version` plus `Mcp-Session-Id` when the server gave one (visible
+ASCII, at most 1000 characters). Redirects are never followed (any 3xx is a
+protocol error) so stored headers cannot travel to another address. 401/403
+are auth errors, 404 while a session id was sent is session expiry, 408/504
+are timeouts, a JSON-RPC error with our id is an RPC error, other 5xx/429 are
+unreachable and the rest are protocol errors. JSON bodies and Server-Sent
+Events (CRLF/LF/CR, multi-line data, comments, a BOM and events split across
+chunks) are supported; the body is cancelled once our response arrives.
+Closing aborts in-flight requests and sends `DELETE` best effort with a 2-second
+limit. Stdio runs the command in its own process group with no shell from the
+OS temp directory and newline-delimited JSON on stdin/stdout; non-JSON lines
+are ignored, stderr is drained and discarded, and a line or unfinished buffer
+over 4 MiB kills the child with `too_large`. Closing ends stdin, waits up to
+500 ms for exit, sends SIGTERM to the group and SIGKILL after 2 seconds, and
+resolves when the group is gone (bounded). Protocol revisions: we request
+`2025-11-25` and accept `2025-11-25`, `2025-06-18`, `2025-03-26` and
+`2024-11-05`. Servers that speak only the handshake-free `2026-07-28`
+revision, the old HTTP+SSE transport, OAuth sign-in, resuming broken SSE
+streams and `list_changed` notifications are not supported.
+
+`GET /v1/connectors` is open and never connects. `POST /v1/connectors` takes
+`name` (1–100), `transport` (`streamable-http` or `stdio`), optional `id`,
+`enabled` (default true), and either `url` plus optional `headers` (object of
+strings) or `command` plus optional `args` and `env`; fields of the other
+transport are unknown fields. Without `id` it is made from the name
+(lowercase, other runs turned into `-`, trimmed, cut to 20 characters,
+`connector` if empty, then `-2`, `-3`, and so on; the result must satisfy the
+id rule). An explicit id taken by a stored or config connector is 409
+`connector_exists`, and more than 32 stored connectors is 409
+`too_many_connectors`. When enabled the answer waits for the first connection
+attempt, so it includes the status and tools; a failed attempt is still 201
+with `status: "error"`.
+
+`PATCH /v1/connectors/:id` accepts any subset of `name`, `enabled`, `url` and
+`headers`, or `command`, `args` and `env`; at least one field is required,
+and `id` and `transport` cannot change. `headers` and `env` are merge patches:
+an omitted entry is kept, `null` removes it, a string sets it; header names
+match ignoring case and the new spelling wins. `headers: null` or `env: null`
+removes all entries. Limits are checked on the merged result. Changing `url`
+to a different origin while stored headers would be kept requires every
+stored header to be named in the patch (set or `null`) or all removed, else
+400 `headers_required` `Enter the headers again when you change the server of
+a connector.`. When the connector reconnects, the answer waits for the
+attempt like POST.
+
+`DELETE /v1/connectors/:id` returns 204 and closes the connection. `POST
+/v1/connectors/:id/refresh` needs no body (any body is ignored), works for
+config connectors too, counts as a write for the admin gate and read-only
+refusal, returns 409 `connector_disabled` when the connector is not enabled,
+and still answers 200 with `status: "error"` if connecting fails. Write check
+order is: admin gate; for PATCH/DELETE config ids get 403 `connector_read_only`
+(not for refresh); unknown ids 404; read the body (PATCH); re-read the row
+after the body arrived; the stdio gate; validation. While the stdio gate is
+off, creating a stdio connector, any PATCH of a stdio connector and refreshing
+a stdio connector get 403 `stdio_connectors_disabled` `Local command
+connectors are not allowed on this server.`; DELETE still works. Error
+messages never contain a header or env value. Unknown methods get 405 with
+`Allow`, and POST, PATCH and refresh raise the request timeout to 60 seconds.
 
 ## Memory
 
@@ -353,7 +563,10 @@ without a chat turn. `tasks` and `task_events` are stored in SQLite and the
 database is the queue. At most two tasks run at once by default (configurable
 with `TAPS_TASK_CONCURRENCY`, 2 to 4). A task sees only its own prompt, the
 bot's instructions and long-term memory; it gets no chat history and cannot
-create tasks.
+create tasks. Enabled MCP connector tools are prepared once when the run starts
+and appended after the task's own tools; connector output is returned to the
+model in the task conversation, tasks store no tool-call blocks, and canceling
+a task during a connector call leaves it canceled and stops the run promptly.
 
 Statuses are `queued`, `running`, `waiting_approval`, `completed`, `failed`
 and `canceled`. `waiting_approval` is reserved: tasks can be stored or moved to
@@ -536,3 +749,26 @@ internal blocks are hidden like memory calls, and bad arguments or a refused
 cancel go back to the model as a tool error. Aborting a turn does not cancel
 tasks it created. A result does not come back into the chat by itself: the
 model reads it with `get_task`. Background tasks themselves get no task tools.
+
+MCP connector tools are prepared once at the start of each turn and appended to
+the tool list after the built-in tools, so the list is stable for the turn.
+Calls are validated as they end; invalid arguments are recorded at once and
+fed back to the model, while valid calls run in order just before the reply's
+tool results are added to the conversation, after content-filter, truncation
+and unfinished-call checks. A connector call never ends the turn, even beside
+a valid `send_message` call; a content-filtered reply runs no connector call.
+Calls and results are stored in the same hidden internal message as memory and
+task calls and are never returned by the message API or the event stream.
+`isError` results come back with an `error: ` prefix. If a connector is deleted
+or disabled mid-turn the model gets a fixed safe error; timeout, aborted,
+unreachable and RPC errors are also tool errors and the turn continues. An
+expired HTTP session is reconnected once and the call repeated once; no other
+failure repeats a call because it may have had side effects. Aborting during a
+connector call records the attempt and ends the turn promptly as aborted.
+
+Background tasks get connector tools the same way: prepared once when the run
+starts and appended after their own tools. A connector result is returned to
+the model in the task conversation; tasks do not store tool-call blocks.
+Canceling a task during a connector call leaves it canceled and stops the run.
+Command-line providers are offered connector tools through the same JSON reply
+protocol as the built-in tools; their own MCP support stays off.

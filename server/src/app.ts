@@ -1,6 +1,8 @@
 import type { Server } from "bun";
 import type { Database } from "bun:sqlite";
 import { Router } from "./api/router.ts";
+import type { Connector } from "./domain/connectors.ts";
+import { ConnectorManager, type ConnectorLimits } from "./mcp/manager.ts";
 import { ProviderManager } from "./providers/manager.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
 import type { AttachmentFiles } from "./store/attachment-files.ts";
@@ -15,6 +17,12 @@ export interface ProviderManagementOptions {
   readonly allowCli?: boolean | undefined;
 }
 
+export interface ConnectorManagementOptions {
+  readonly config?: readonly Connector[] | undefined;
+  readonly allowStdio?: boolean | undefined;
+  readonly limits?: Partial<ConnectorLimits> | undefined;
+}
+
 export interface AppOptions {
   readonly db: Database;
   readonly providers: ProviderRegistry;
@@ -22,6 +30,7 @@ export interface AppOptions {
   readonly maxSteps?: number | undefined;
   readonly attachments?: AttachmentFiles | undefined;
   readonly providerManagement?: ProviderManagementOptions | undefined;
+  readonly connectors?: ConnectorManagementOptions | undefined;
   readonly taskConcurrency?: number | undefined;
   readonly maxTaskSteps?: number | undefined;
 }
@@ -31,9 +40,18 @@ export interface App {
   shutdown(): Promise<void>;
   recoverInterruptedTurns(): void;
   recoverTasks(): void;
+  startConnectors?(): void;
 }
 
-export function createApp(options: AppOptions): App {
+export function createApp(options: AppOptions): App & { startConnectors(): void } {
+  const connectorManager = new ConnectorManager({
+    db: options.db,
+    config: options.connectors?.config,
+    adminToken: options.providerManagement?.adminToken,
+    readonly: options.providerManagement?.readonly,
+    allowStdio: options.connectors?.allowStdio,
+    limits: options.connectors?.limits,
+  });
   const taskEvents = new TaskEvents();
   const taskRunner = new TaskRunner({
     db: options.db,
@@ -41,6 +59,7 @@ export function createApp(options: AppOptions): App {
     events: taskEvents,
     concurrency: options.taskConcurrency,
     maxSteps: options.maxTaskSteps,
+    connectors: connectorManager,
   });
   const runner = new TurnRunner({
     db: options.db,
@@ -48,6 +67,7 @@ export function createApp(options: AppOptions): App {
     maxSteps: options.maxSteps,
     attachments: options.attachments,
     tasks: taskRunner,
+    connectors: connectorManager,
   });
   const providerManager = new ProviderManager({
     db: options.db,
@@ -60,6 +80,7 @@ export function createApp(options: AppOptions): App {
     db: options.db,
     providers: options.providers,
     providerManager,
+    connectorManager,
     runner,
     tasks: taskRunner,
     taskEvents,
@@ -75,9 +96,14 @@ export function createApp(options: AppOptions): App {
       return handleRequest(request);
     },
     shutdown: async () => {
-      await Promise.all([runner.shutdown(), taskRunner.shutdown()]);
+      try {
+        await Promise.all([runner.shutdown(), taskRunner.shutdown()]);
+      } finally {
+        await connectorManager.shutdown();
+      }
     },
     recoverInterruptedTurns: () => runner.recoverInterruptedTurns(),
     recoverTasks: () => taskRunner.recover(),
+    startConnectors: () => connectorManager.start(),
   };
 }
