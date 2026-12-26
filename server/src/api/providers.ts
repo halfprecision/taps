@@ -40,7 +40,7 @@ interface DescribedProvider {
   readonly capabilities?: ProviderInfo["capabilities"];
 }
 
-function previewKey(key: string | null): string | null {
+export function previewKey(key: string | null): string | null {
   if (key === null) return null;
   if (key.length >= 16) return `${key.slice(0, 3)}...${key.slice(-4)}`;
   return "...";

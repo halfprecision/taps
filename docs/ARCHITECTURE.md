@@ -73,6 +73,72 @@ only allowed when the server enables them. Disabled providers stay registered
 behind a wrapper that reports them unavailable and fails calls with a fixed
 message.
 
+**Connectors.** MCP connectors give the assistant tools from Model Context
+Protocol servers over Streamable HTTP or a local stdio command. The
+`mcp_connectors` table (migration 8) stores managed connectors: `id`, `name`,
+`transport` (`streamable-http` or `stdio`), either `url` and `headers_json` or
+`command`, `args_json` and `env_json`, `enabled`, and timestamps, with SQLite
+`CHECK` constraints for transport-specific columns and JSON types. A JSON file
+named by `TAPS_MCP_CONNECTORS_FILE` (separate from the providers file) adds
+config connectors, which are read-only over HTTP and win on an id clash:
+
+```json
+{
+  "connectors": [
+    { "id": "notes", "name": "Notes", "transport": "streamable-http", "url": "https://mcp.example.com/mcp", "bearerTokenEnv": "NOTES_TOKEN", "headersEnv": { "X-Workspace": "NOTES_WORKSPACE" } },
+    { "id": "files", "transport": "stdio", "command": "/usr/local/bin/files-mcp", "args": ["--read-only"], "passEnv": ["FILES_TOKEN"] }
+  ]
+}
+```
+
+Config entries default `name` to the id and `enabled` to true; `headers`,
+`env` and `apiKey` are refused because secrets do not belong in the file.
+`bearerTokenEnv` builds an `Authorization: Bearer` header, `headersEnv` maps
+header names to variables holding the whole value, and `passEnv` names
+variables passed to stdio children (never `TAPS_` names). Header and env values
+of managed connectors are stored as plain text in the SQLite file (`0600`) like
+provider keys, never returned in full (only `previewKey` previews) and never
+logged. An enabled connector's tools can be called by the assistant without
+asking first, with whatever rights its credentials have, and tool output is
+untrusted text. Local stdio programs run as the server's user without a
+sandbox and are refused unless `TAPS_ALLOW_STDIO_MCP=1` is set.
+
+The MCP client is dependency-free JSON-RPC over a small transport interface.
+It requests protocol revision `2025-11-25` and accepts `2025-11-25`,
+`2025-06-18`, `2025-03-26` and `2024-11-05`; it uses only `initialize`,
+`tools/list` and `tools/call`, answers server `ping` with `{}` and other
+server requests with JSON-RPC error -32601, and sends
+`notifications/cancelled` best effort when a tool call times out or is
+aborted. Streamable HTTP posts one JSON-RPC message per request, sends the
+connector's headers first then its own (including `MCP-Protocol-Version` and
+`Mcp-Session-Id` after initialize), refuses redirects, handles JSON and
+incremental SSE responses, caps responses at 4 MiB and sends `DELETE` on close
+with a 2-second limit. Stdio runs a detached child in its own process group
+from the temp directory with a filtered environment (`buildChildEnv`, no
+inherited `TAPS_*`), newline-delimited JSON across UTF-8 chunk borders, ignores
+non-JSON banners, rejects lines over 4 MiB, drains stderr, and on close ends
+stdin, waits 500 ms for exit, then sends SIGTERM to the group and SIGKILL after
+2 seconds. Unsupported parts are stated plainly: the handshake-free
+`2026-07-28` revision, the old HTTP+SSE transport, OAuth sign-in, resuming
+broken SSE streams and `list_changed` notifications.
+
+The `ConnectorManager` keeps a runtime entry per connector with status
+`connected`, `error`, `disabled` or `disconnected`, a safe `lastError`, cached
+tools, one shared connect attempt (15-second limit), a 30-second retry delay
+after a failed attempt, and a 60-second default tool-call timeout
+(`TAPS_MCP_CALL_TIMEOUT_SECONDS`, 1–600). Disabled entries (turned off, or
+stdio while the gate is off) have no tools and never start. At the start of a
+turn or task, preparation waits at most 5 seconds in total for connections and
+snapshots at most 64 tools and 128 KiB of definitions (offered as
+`mcp__<id>__<tool>`, with a `[<connector name>] ` description prefix; over the
+cap is left out with one count-only warning). Calls return fixed safe errors,
+never repeat except once after an expired HTTP session, and transport-level
+failures close the session so the next use reconnects. The dependency-free
+client keeps exact control of size caps, redirects, secret-free errors and
+process groups; the server has no runtime dependencies. Command-line providers
+get connector tools through the same JSON reply protocol as built-in tools;
+their own MCP support stays off.
+
 Capability differences:
 
 | Kind | Taps tools | Streaming | Own tools turned off |
@@ -277,9 +343,9 @@ that do not return the management fields. Setup can add a provider in place
 when the server has none, and a provider's default model prefills the model
 field; when the model is already known, setup finishes at once.
 
-The server has page routes now, but the app's Pages screen is not connected to
-them yet. Connectors are still a shell. The app's Tasks screen is not connected
-to the server's task routes yet. Their empty screens and the connector
-catalogue are in the app; they show no sample data as real. The connector
-logos belong to their owners and are used only to identify the listed
-services; connecting is not available yet.
+The server has page and connector routes now, but the app's Pages and
+Connectors screens are not connected to them yet. The app's Tasks screen is not
+connected to the server's task routes yet. Their empty screens and the
+connector catalogue are in the app; they show no sample data as real. The
+connector logos belong to their owners and are used only to identify the listed
+services; connecting from the app is not available yet.

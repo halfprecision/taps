@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import type { Connector } from "../domain/connectors.ts";
+import { parseConnectorsConfig } from "./connectors.ts";
 import { checkBaseUrl, ConfigError, parseProvidersConfig, type ProviderConfig, type ReadProvidersFile } from "./providers.ts";
 
 export { ConfigError } from "./providers.ts";
 export type { ProviderConfig } from "./providers.ts";
+export type { Connector } from "../domain/connectors.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -25,6 +28,9 @@ export interface Config {
   readonly adminToken?: string;
   readonly configReadonly?: true;
   readonly allowCliProviders?: true;
+  readonly connectors?: readonly Connector[];
+  readonly allowStdioMcp?: true;
+  readonly mcpCallTimeoutSeconds?: number;
 }
 
 const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
@@ -131,6 +137,19 @@ function readChatApi(env: Env): ChatApiConfig | undefined {
   return apiKey === "" ? { baseUrl } : { baseUrl, apiKey };
 }
 
+function readMcpCallTimeoutSeconds(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) {
+    throw new ConfigError(`TAPS_MCP_CALL_TIMEOUT_SECONDS must be a whole number from 1 to 600, got "${raw}"`);
+  }
+  const seconds = Number(value);
+  if (seconds < 1 || seconds > 600) {
+    throw new ConfigError(`TAPS_MCP_CALL_TIMEOUT_SECONDS must be between 1 and 600, got ${seconds}`);
+  }
+  return seconds;
+}
+
 function readAdminToken(env: Env): string | undefined {
   const token = (env["TAPS_ADMIN_TOKEN"] ?? "").trim();
   if (token === "") return undefined;
@@ -167,20 +186,28 @@ export function loadConfig(
     providersPath === ""
       ? undefined
       : parseProvidersConfig(providersPath, env, readFile, (env["TAPS_CHAT_API_URL"] ?? "").trim() !== "");
+  const connectorsPath = (env["TAPS_MCP_CONNECTORS_FILE"] ?? "").trim();
+  const connectors =
+    connectorsPath === "" ? undefined : parseConnectorsConfig(connectorsPath, env, readFile);
   const dataDir = readOptionalDataDir(env["TAPS_DATA_DIR"]);
   const maxAttachmentBytes = readMaxAttachmentBytes(env["TAPS_MAX_ATTACHMENT_BYTES"]);
   const adminToken = readAdminToken(env);
   const configReadonly = readFlag(env, "TAPS_CONFIG_READONLY");
   const allowCliProviders = readFlag(env, "TAPS_ALLOW_CLI_PROVIDERS");
+  const allowStdioMcp = readFlag(env, "TAPS_ALLOW_STDIO_MCP");
+  const mcpCallTimeoutSeconds = readMcpCallTimeoutSeconds(env["TAPS_MCP_CALL_TIMEOUT_SECONDS"]);
   return {
     ...base,
     ...(taskConcurrency === undefined ? {} : { taskConcurrency }),
     ...(chatApi === undefined ? {} : { chatApi }),
     ...(providers === undefined ? {} : { providers }),
+    ...(connectors === undefined ? {} : { connectors }),
     ...(dataDir === undefined ? {} : { dataDir }),
     ...(maxAttachmentBytes === undefined ? {} : { maxAttachmentBytes }),
     ...(adminToken === undefined ? {} : { adminToken }),
     ...(configReadonly === undefined ? {} : { configReadonly }),
     ...(allowCliProviders === undefined ? {} : { allowCliProviders }),
+    ...(allowStdioMcp === undefined ? {} : { allowStdioMcp }),
+    ...(mcpCallTimeoutSeconds === undefined ? {} : { mcpCallTimeoutSeconds }),
   };
 }
