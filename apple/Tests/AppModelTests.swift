@@ -656,4 +656,37 @@ struct AppModelTests {
         #expect(app.phase == .unavailable(.server(nil)))
         #expect(app.providerManager == nil)
     }
+
+    @Test func resumeReloadsTasksOnlyAfterTheyWereLoaded() async throws {
+        let address = try ServerAddress("http://ready.test:8787")
+        let store = InMemoryServerAddressStore(initial: address)
+        let (service, _, _) = readyService()
+        let firstTask = fixtureTask(id: "t1", status: .queued)
+        let secondTask = fixtureTask(id: "t2", status: .running, created: 1700000010)
+        service.setTasks([firstTask])
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        guard let session = app.session else {
+            Issue.record("Expected a session")
+            return
+        }
+        #expect(!session.tasks.hasLoaded)
+        await app.resume()
+        #expect(service.taskListCalls.isEmpty)
+        #expect(!session.tasks.hasLoaded)
+
+        await session.tasks.load()
+        #expect(session.tasks.hasLoaded)
+        #expect(session.tasks.tasks == [firstTask])
+        #expect(service.taskListCalls.count == 1)
+
+        service.setTasks([secondTask])
+        await app.resume()
+        #expect(service.taskListCalls.count == 2)
+        #expect(session.tasks.tasks == [secondTask])
+    }
 }

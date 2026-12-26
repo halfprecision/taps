@@ -10,18 +10,35 @@ struct TasksScreen: View {
     var body: some View {
         Group {
             if let openId = app.navigation.openTaskId,
-               let item = session.workItems.first(where: { $0.id == openId }) {
+               let item = session.tasks.workItem(id: openId) {
                 TaskDetailView(item: item, maxColumnWidth: maxColumnWidth) {
                     app.navigation.openTaskId = nil
                 }
-            } else if session.workItems.isEmpty {
-                EmptyNote(
-                    title: "No tasks yet",
-                    message: "Taps can't work in the background yet. When it can, its tasks will show here."
-                )
+                .task(id: openId) {
+                    await session.tasks.watchDetail(id: openId)
+                    if !Task.isCancelled,
+                       session.tasks.workItem(id: openId) == nil,
+                       app.navigation.openTaskId == openId {
+                        app.navigation.openTaskId = nil
+                    }
+                }
+            } else if session.tasks.workItems.isEmpty {
+                if let problem = session.tasks.problem {
+                    EmptyNote(title: problem.title, message: problem.advice)
+                } else if !session.tasks.hasLoaded {
+                    Color.clear
+                } else {
+                    EmptyNote(
+                        title: "No tasks yet",
+                        message: "When Taps works in the background, its tasks will show here."
+                    )
+                }
             } else {
                 taskList
             }
+        }
+        .task(id: ObjectIdentifier(session.tasks)) {
+            await session.tasks.watch()
         }
     }
 
@@ -73,7 +90,7 @@ struct TasksScreen: View {
             TaskSection(state: .done, title: "Done"),
         ].map { section in
             var copy = section
-            copy.items = session.workItems.filter { $0.state == section.state }
+            copy.items = session.tasks.workItems.filter { $0.state == section.state }
             return copy
         }
     }

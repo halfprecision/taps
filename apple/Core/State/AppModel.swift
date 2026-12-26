@@ -202,7 +202,12 @@ public final class AppModel {
     public func resume() async {
         switch phase {
         case .ready:
-            await session?.refresh()
+            if let session {
+                await session.refresh()
+                if session.tasks.hasLoaded {
+                    await session.tasks.load()
+                }
+            }
         case .unavailable:
             await retry()
         case .starting, .setup:

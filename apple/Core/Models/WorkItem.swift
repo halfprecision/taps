@@ -1,6 +1,5 @@
 import Foundation
 
-/// The server does not provide tasks yet; these will be filled when it does.
 public struct WorkItem: Identifiable, Equatable, Sendable {
     public enum State: String, Hashable, Sendable {
         case working
@@ -39,5 +38,73 @@ public struct WorkItem: Identifiable, Equatable, Sendable {
         self.state = state
         self.note = note
         self.steps = steps
+    }
+}
+
+extension WorkItem {
+    public init(task: TaskListItem, events: [TaskEventRecord] = []) {
+        self.init(
+            id: task.id,
+            title: task.title,
+            detail: task.summary ?? "",
+            state: Self.state(for: task.status),
+            note: Self.note(for: task),
+            steps: events.compactMap { event in
+                Self.step(for: event)
+            }
+        )
+    }
+
+    private static func state(for status: TaskStatus) -> State {
+        switch status {
+        case .running:
+            return .working
+        case .queued, .waitingApproval, .unknown:
+            return .waiting
+        case .completed, .failed, .canceled:
+            return .done
+        }
+    }
+
+    private static func note(for task: TaskListItem) -> String {
+        switch task.status {
+        case .queued:
+            return "Queued"
+        case .waitingApproval:
+            return "Waiting for approval"
+        case .failed:
+            guard let message = task.error?.message,
+                  !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return "Failed"
+            }
+            return "Failed. \(message)"
+        case .canceled:
+            return "Canceled"
+        case .running, .completed, .unknown:
+            return ""
+        }
+    }
+
+    private static func step(for event: TaskEventRecord) -> Step? {
+        switch event.kind {
+        case .created:
+            return Step(title: "Created")
+        case .started:
+            return Step(title: "Started")
+        case .completed:
+            return Step(title: "Completed")
+        case .failed:
+            return Step(title: "Failed")
+        case .canceled:
+            return Step(title: "Canceled")
+        case .progress:
+            let message = event.message
+            guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            return Step(title: message)
+        case .unknown:
+            return nil
+        }
     }
 }

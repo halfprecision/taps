@@ -176,6 +176,97 @@ public struct TapsClient: Sendable {
             accept: "text/event-stream",
             timeout: 60
         )
+        let streaming = try await openStream(request)
+        return TurnEventStream(streaming)
+    }
+
+    public func listTasks(
+        botId: String? = nil,
+        status: TaskStatus? = nil,
+        limit: Int? = nil
+    ) async throws -> [TaskListItem] {
+        var queryItems: [URLQueryItem] = []
+        if let botId {
+            queryItems.append(URLQueryItem(name: "botId", value: botId))
+        }
+        if let status {
+            queryItems.append(URLQueryItem(name: "status", value: status.rawValue))
+        }
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "tasks"),
+            queryItems: queryItems
+        )
+        return try await send(request, as: TaskListEnvelope.self).tasks
+    }
+
+    public func getTask(id: String) async throws -> TaskDetail {
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "tasks", id)
+        )
+        return try await send(request, as: TaskDetail.self)
+    }
+
+    public func createTask(
+        botId: String,
+        title: String,
+        prompt: String,
+        chatId: String? = nil
+    ) async throws -> TaskRecord {
+        let body = try encode(CreateTaskBody(
+            botId: botId,
+            title: title,
+            prompt: prompt,
+            chatId: chatId
+        ))
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "tasks"),
+            body: body
+        )
+        return try await send(request, as: TaskEnvelope.self).task
+    }
+
+    public func cancelTask(id: String) async throws -> TaskRecord {
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "tasks", id, "cancel")
+        )
+        return try await send(request, as: TaskEnvelope.self).task
+    }
+
+    public func streamTaskEvents(id: String) async throws -> TaskEventStream {
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "tasks", id, "events"),
+            accept: "text/event-stream",
+            timeout: 60
+        )
+        let streaming = try await openStream(request)
+        return TaskEventStream(streaming, endsAtFinalEvent: true)
+    }
+
+    public func streamAllTaskEvents(botId: String? = nil) async throws -> TaskEventStream {
+        var queryItems: [URLQueryItem] = []
+        if let botId {
+            queryItems.append(URLQueryItem(name: "botId", value: botId))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "tasks", "events"),
+            queryItems: queryItems,
+            accept: "text/event-stream",
+            timeout: 60
+        )
+        let streaming = try await openStream(request)
+        return TaskEventStream(streaming, endsAtFinalEvent: false)
+    }
+
+    private func openStream(_ request: URLRequest) async throws -> StreamingResponse {
         let streaming: StreamingResponse
         try Task.checkCancellation()
         do {
@@ -203,7 +294,7 @@ public struct TapsClient: Sendable {
             streaming.cancel()
             throw TapsClientError.invalidResponse("Expected an event stream response.")
         }
-        return TurnEventStream(streaming)
+        return streaming
     }
 
     private func makeRequest(
@@ -314,6 +405,21 @@ private struct RenameChatBody: Encodable {
 
 private struct SendMessageBody: Encodable {
     let text: String
+}
+
+private struct CreateTaskBody: Encodable {
+    let botId: String
+    let title: String
+    let prompt: String
+    let chatId: String?
+}
+
+private struct TaskEnvelope: Decodable {
+    let task: TaskRecord
+}
+
+private struct TaskListEnvelope: Decodable {
+    let tasks: [TaskListItem]
 }
 
 private struct ServerErrorBody: Decodable {
