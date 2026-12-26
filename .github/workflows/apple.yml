@@ -45,4 +45,18 @@ jobs:
         if: matrix.platform == 'iOS Simulator'
         run: |
           cd apple
-          xcodebuild build -project Taps.xcodeproj -scheme Taps -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+          xcodebuild build -project Taps.xcodeproj -scheme Taps -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO
+      - name: Check the marketing version
+        if: matrix.platform == 'iOS Simulator'
+        run: |
+          plist="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/Taps.app/Info.plist"
+          if [ ! -f "$plist" ]; then
+            echo "::error::Built Info.plist not found at $plist"
+            exit 1
+          fi
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null || true)
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Built CFBundleShortVersionString '$version' is not one to three period-separated integers"
+            exit 1
+          fi
+          echo "$version"
