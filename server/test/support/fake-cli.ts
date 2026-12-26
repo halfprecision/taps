@@ -104,3 +104,16 @@ export function captureExists(path: string): boolean {
 export function printLines(lines: readonly string[]): string {
   return lines.map((line) => `process.stdout.write(${JSON.stringify(`${line}\n`)});`).join("\n");
 }
+
+/** Script code that blocks until the given file exists, polling every 10 ms and failing after about 10 s. */
+export function waitForFileCode(path: string): string {
+  return `{
+  const { existsSync: __waitExists } = require("node:fs");
+  const __waitPath = ${JSON.stringify(path)};
+  const __waitDeadline = Date.now() + 10000;
+  while (!__waitExists(__waitPath)) {
+    if (Date.now() > __waitDeadline) process.exit(1);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+}`;
+}
