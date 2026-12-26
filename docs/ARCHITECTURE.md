@@ -350,11 +350,12 @@ that do not return the management fields. Setup can add a provider in place
 when the server has none, and a provider's default model prefills the model
 field; when the model is already known, setup finishes at once.
 
-The server has page and connector routes now, but the app's Pages and
-Connectors screens are not connected to them yet. Their empty screens and the
-connector catalogue are in the app; they show no sample data as real. The
-connector logos belong to their owners and are used only to identify the listed
-services; connecting from the app is not available yet.
+`ConnectorsModel` reads `GET /v1/connectors` when the Connectors tab appears
+and lists those connectors above the planned catalogue, with a catalogue logo
+when the name or id matches. It never refreshes connections by itself, since a
+refresh counts as a write. Adding, changing, deleting and refreshing are in the
+model with the same admin token as providers, without controls in the screen
+yet.
 
 `TasksModel` reads `/v1/tasks` for the assistant's bot. It follows
 `/v1/tasks/events` while the Tasks tab is open and one task's own stream while
@@ -362,3 +363,9 @@ its detail is open. It opens the stream before fetching and fetches again
 after a reconnect. Leaving a screen closes only the connection, not the task.
 The model can create, cancel and filter; the screens have no controls for that
 yet.
+
+The server has page routes now, but the app's Pages screen is not connected to
+them yet. Its empty screen and the connector catalogue are in the app; they
+show no sample data as real. The connector logos belong to their owners and are
+used only to identify the listed services; connecting from the app is not
+available yet.
