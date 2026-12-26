@@ -89,6 +89,7 @@ final class AsyncGate: Sendable {
 }
 
 final class FakeTapsService: TapsService {
+    let connectors = FakeConnectorStore()
     let assistant: FakeAssistantService
 
     private struct ExtraState: Sendable {

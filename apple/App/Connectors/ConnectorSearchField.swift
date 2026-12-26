@@ -28,13 +28,13 @@ struct ConnectorSearchField: View {
 }
 
 struct ConnectorLogoTile: View {
-    let imageName: String
+    let imageName: String?
     let size: CGFloat
     let imageSize: CGFloat
     let cornerRadius: CGFloat
 
     init(
-        imageName: String,
+        imageName: String?,
         size: CGFloat = 44,
         imageSize: CGFloat = 26,
         cornerRadius: CGFloat = 12
@@ -46,15 +46,24 @@ struct ConnectorLogoTile: View {
     }
 
     var body: some View {
-        Image(imageName)
-            .resizable()
-            .scaledToFit()
-            .frame(width: imageSize, height: imageSize)
-            .frame(width: size, height: size)
-            .background(
-                Palette.logoTile.color,
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-            .accessibilityHidden(true)
+        Group {
+            if let imageName {
+                Image(imageName)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Image(systemName: sectionSymbolName(for: .connectors, selected: true))
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Palette.surface.color)
+            }
+        }
+        .frame(width: imageSize, height: imageSize)
+        .frame(width: size, height: size)
+        .background(
+            Palette.logoTile.color,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
+        .accessibilityHidden(true)
     }
 }

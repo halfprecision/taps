@@ -601,6 +601,61 @@ struct AppModelTests {
         )))
     }
 
+    @Test func connectingToAnotherAddressReplacesTheConnectorManager() async throws {
+        let oldAddress = try ServerAddress("http://old.test:8787")
+        let newAddress = try ServerAddress("http://new.test:8787")
+        let store = InMemoryServerAddressStore(initial: oldAddress)
+        let tokenStore = MemoryAdminTokenStore()
+        tokenStore.save("new-token", for: newAddress)
+        let (oldService, _, _) = readyService(botId: "b1", chatId: "main")
+        let (newService, _, _) = readyService(botId: "b2", chatId: "main-2")
+        let listing = ConnectorListing(
+            connectors: [],
+            canManageConnectors: true,
+            requiresAdminToken: true,
+            stdioConnectorsAllowed: false
+        )
+        oldService.connectors.setListing(listing)
+        newService.connectors.setListing(listing)
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { address in
+                if address.url.host == "old.test" {
+                    return oldService
+                }
+                return newService
+            },
+            adminTokenStore: tokenStore
+        )
+        await app.launch()
+        let oldManager = try #require(app.connectorManager)
+        await oldManager.load()
+        #expect(oldManager.needsAdminToken)
+
+        let result = await app.connect(to: newAddress.url.absoluteString)
+        #expect(result == nil)
+        let newManager = try #require(app.connectorManager)
+        #expect(newManager !== oldManager)
+        await newManager.load()
+        #expect(!newManager.needsAdminToken)
+    }
+
+    @Test func startFailureClearsTheConnectorManager() async throws {
+        let address = try ServerAddress("http://down.test:8787")
+        let store = InMemoryServerAddressStore(initial: address)
+        let service = FakeTapsService()
+        service.assistant.setFailBots()
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        #expect(app.phase == .unavailable(.server(nil)))
+        #expect(app.connectorManager == nil)
+    }
+
     @Test func connectingToAnotherAddressReplacesTheProviderManager() async throws {
         let oldAddress = try ServerAddress("http://old.test:8787")
         let newAddress = try ServerAddress("http://new.test:8787")
