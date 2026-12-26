@@ -1,3 +1,9 @@
+import { readFileSync } from "node:fs";
+import { checkBaseUrl, ConfigError, parseProvidersConfig, type ProviderConfig, type ReadProvidersFile } from "./providers.ts";
+
+export { ConfigError } from "./providers.ts";
+export type { ProviderConfig } from "./providers.ts";
+
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface ChatApiConfig {
@@ -11,10 +17,7 @@ export interface Config {
   readonly databasePath: string;
   readonly logLevel: LogLevel;
   readonly chatApi?: ChatApiConfig;
-}
-
-export class ConfigError extends Error {
-  override readonly name = "ConfigError";
+  readonly providers?: readonly ProviderConfig[];
 }
 
 const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
@@ -67,26 +70,16 @@ function readChatApi(env: Env): ChatApiConfig | undefined {
   if (baseUrl === "") {
     throw new ConfigError("TAPS_CHAT_API_KEY requires TAPS_CHAT_API_URL to be set.");
   }
-  let url: URL;
-  try {
-    url = new URL(baseUrl);
-  } catch {
-    throw new ConfigError("TAPS_CHAT_API_URL must be a valid http or https URL.");
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ConfigError("TAPS_CHAT_API_URL must be an http or https URL.");
-  }
-  if (url.username !== "" || url.password !== "") {
-    throw new ConfigError("TAPS_CHAT_API_URL must not contain user info.");
-  }
-  if (url.search !== "" || url.hash !== "") {
-    throw new ConfigError("TAPS_CHAT_API_URL must not contain a query or fragment.");
-  }
+  const problem = checkBaseUrl(baseUrl);
+  if (problem !== null) throw new ConfigError(`TAPS_CHAT_API_URL ${problem}`);
   return apiKey === "" ? { baseUrl } : { baseUrl, apiKey };
 }
 
 /** Builds the server config from environment variables, applying defaults for anything unset. */
-export function loadConfig(env: Env = process.env): Config {
+export function loadConfig(
+  env: Env = process.env,
+  readFile: ReadProvidersFile = (path) => readFileSync(path, "utf8"),
+): Config {
   const base = {
     host: readText(env["TAPS_HOST"], DEFAULT_CONFIG.host, "TAPS_HOST"),
     port: readPort(env["TAPS_PORT"]),
@@ -94,5 +87,14 @@ export function loadConfig(env: Env = process.env): Config {
     logLevel: readLogLevel(env["TAPS_LOG_LEVEL"]),
   };
   const chatApi = readChatApi(env);
-  return chatApi === undefined ? base : { ...base, chatApi };
+  const providersPath = (env["TAPS_PROVIDERS_FILE"] ?? "").trim();
+  const providers =
+    providersPath === ""
+      ? undefined
+      : parseProvidersConfig(providersPath, env, readFile, (env["TAPS_CHAT_API_URL"] ?? "").trim() !== "");
+  return {
+    ...base,
+    ...(chatApi === undefined ? {} : { chatApi }),
+    ...(providers === undefined ? {} : { providers }),
+  };
 }

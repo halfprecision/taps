@@ -4,6 +4,7 @@ import {
   type FinishReason,
   type ProviderDriver,
   type ProviderEvent,
+  type ProviderInfo,
   type ProviderMessage,
   type ProviderRequest,
 } from "./types.ts";
@@ -12,6 +13,8 @@ export interface ChatCompletionsOptions {
   readonly baseUrl: string;
   readonly apiKey?: string;
   readonly idleTimeoutMs?: number;
+  readonly id?: string;
+  readonly name?: string;
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
@@ -224,16 +227,28 @@ function parseChunk(data: string, calls: Map<number, CallBuild>): ProviderEvent[
  * bytes; on expiry the request is aborted and `provider_timeout` is thrown.
  */
 export class ChatCompletionsDriver implements ProviderDriver {
-  readonly id = "chat-completions";
+  readonly id: string;
+  private readonly name: string;
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly idleTimeoutMs: number;
 
   constructor(options: ChatCompletionsOptions) {
+    this.id = options.id ?? "chat-completions";
+    this.name = options.name ?? "Chat completions";
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     const key = options.apiKey?.trim() ?? "";
     this.apiKey = key === "" ? undefined : key;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  }
+
+  describe(): ProviderInfo {
+    return {
+      name: this.name,
+      kind: "chat-completions",
+      available: true,
+      capabilities: { toolCalls: "native", streaming: true },
+    };
   }
 
   async *stream(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent> {

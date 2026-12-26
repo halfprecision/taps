@@ -80,7 +80,7 @@ export class Router {
     if (segments.length === 2) {
       if (resource === "providers") {
         if (method !== "GET") throw methodNotAllowed(["GET"]);
-        return Response.json({ providers: this.providers.ids().map((providerId) => ({ id: providerId })) });
+        return Response.json({ providers: this.providers.describe() });
       }
       if (resource === "bots") {
         if (method === "GET") return Response.json({ bots: bots.listBots(this.db) });
@@ -170,6 +170,9 @@ export class Router {
   private requireProvider(provider: string): void {
     if (this.providers.get(provider) === undefined) {
       throw new ApiError(400, "invalid_request", `Unknown provider "${provider}".`);
+    }
+    if (!this.providers.isAvailable(provider)) {
+      throw new ApiError(400, "invalid_request", `Provider "${provider}" is not available.`);
     }
   }
 
