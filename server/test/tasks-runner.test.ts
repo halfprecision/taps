@@ -9,6 +9,7 @@ import { ProviderError, type ProviderEvent } from "../src/providers/types.ts";
 import { insertBot } from "../src/store/bots.ts";
 import { insertChat } from "../src/store/chats.ts";
 import { insertMemoryNode } from "../src/store/memory.ts";
+import { getPage, getPageRevision } from "../src/store/pages.ts";
 import {
   claimNextQueuedTask,
   getTask,
@@ -184,6 +185,10 @@ describe("TaskRunner", () => {
       "finish_task",
       "recall_memory",
       "update_memory",
+      "write_page",
+      "edit_page",
+      "read_page",
+      "list_pages",
     ]);
     for (const forbidden of ["create_task", "list_tasks", "get_task", "cancel_task"]) {
       expect(first?.tools.some((tool) => tool.name === forbidden)).toBe(false);
@@ -884,6 +889,70 @@ describe("TaskRunner", () => {
     expect(getTask(h.db, first.id)?.status).toBe("failed");
     expect(getTask(h.db, second.id)?.status).toBe("queued");
     h.db.close();
+  });
+
+  test("a background task writes a page with the task's chat id and with null when it has no chat", async () => {
+    const h = harness([
+      { events: toolCall("write_page", { title: "Task page", content: "body" }) },
+      { events: toolCall("finish_task", { result: "done" }) },
+    ]);
+    const task = createTask(h);
+    const final = await h.waitFinal(task.id);
+    expect(final.type).toBe("task.completed");
+    expect(h.driver.requests).toHaveLength(2);
+    const toolResult = h.driver.requests[1]?.messages.at(-1);
+    expect(toolResult?.role).toBe("tool");
+    let pageId = "";
+    if (toolResult?.role === "tool") {
+      const parsed = JSON.parse(toolResult.output) as { saved: { id: string } };
+      pageId = parsed.saved.id;
+    }
+    const page = getPage(h.db, pageId);
+    expect(page).toMatchObject({
+      botId: h.bot.id,
+      chatId: h.chat.id,
+      title: "Task page",
+      content: "body",
+      version: 1,
+    });
+    expect(getPageRevision(h.db, pageId, 1)?.author).toBe("assistant");
+    await finish(h);
+
+    const noChat = harness([
+      { events: toolCall("write_page", { title: "No chat page", content: "body" }) },
+      { events: toolCall("finish_task", { result: "done" }) },
+    ]);
+    const noChatTask = noChat.runner.create({
+      botId: noChat.bot.id,
+      chatId: null,
+      title: "No chat task",
+      prompt: "P",
+    });
+    const noChatFinal = await noChat.waitFinal(noChatTask.id);
+    expect(noChatFinal.type).toBe("task.completed");
+    const noChatResult = noChat.driver.requests[1]?.messages.at(-1);
+    let noChatPageId = "";
+    if (noChatResult?.role === "tool") {
+      noChatPageId = (JSON.parse(noChatResult.output) as { saved: { id: string } }).saved.id;
+    }
+    expect(getPage(noChat.db, noChatPageId)?.chatId).toBeNull();
+    await finish(noChat);
+
+    const deletedChat = harness([
+      { events: toolCall("write_page", { title: "Deleted chat page", content: "body" }) },
+      { events: toolCall("finish_task", { result: "done" }) },
+    ]);
+    const deletedChatTask = createTask(deletedChat);
+    deletedChat.db.run("DELETE FROM chats WHERE id = ?", [deletedChat.chat.id]);
+    const deletedFinal = await deletedChat.waitFinal(deletedChatTask.id);
+    expect(deletedFinal.type).toBe("task.completed");
+    const deletedResult = deletedChat.driver.requests[1]?.messages.at(-1);
+    let deletedPageId = "";
+    if (deletedResult?.role === "tool") {
+      deletedPageId = (JSON.parse(deletedResult.output) as { saved: { id: string } }).saved.id;
+    }
+    expect(getPage(deletedChat.db, deletedPageId)?.chatId).toBeNull();
+    await finish(deletedChat);
   });
 });
 

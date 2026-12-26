@@ -88,6 +88,10 @@ describe("memory tools in turns", () => {
       "send_message",
       "recall_memory",
       "update_memory",
+      "write_page",
+      "edit_page",
+      "read_page",
+      "list_pages",
     ]);
     const secondMessages = h.driver.requests[1]?.messages ?? [];
     const toolResult = secondMessages[secondMessages.length - 1];

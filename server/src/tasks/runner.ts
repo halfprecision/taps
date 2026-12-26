@@ -21,6 +21,7 @@ import * as bots from "../store/bots.ts";
 import * as taskStore from "../store/tasks.ts";
 import { memoryPrompt } from "../turns/memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool } from "../turns/memory-tools.ts";
+import { isPageTool, PAGE_TOOLS, runPageTool } from "../turns/page-tools.ts";
 import { raceWithSignal } from "../turns/runner.ts";
 import type { TaskEvents } from "./events.ts";
 import {
@@ -256,7 +257,7 @@ export class TaskRunner {
           // Rebuilt every step so a memory written in an earlier step reaches the next prompt.
           system: `${taskSystemPrompt(bot)}\n\n${memoryPrompt(this.db, bot.id)}`,
           messages: [...transcript],
-          tools: [REPORT_PROGRESS_TOOL, FINISH_TASK_TOOL, ...MEMORY_TOOLS],
+          tools: [REPORT_PROGRESS_TOOL, FINISH_TASK_TOOL, ...MEMORY_TOOLS, ...PAGE_TOOLS],
         };
         const outcome = await this.readReply(provider, request, signal);
         if (outcome.kind === "aborted") return;
@@ -357,6 +358,17 @@ export class TaskRunner {
       } catch (error) {
         console.error(error);
         return "error: the memory could not be used right now";
+      }
+    }
+    if (isPageTool(call.name)) {
+      try {
+        return this.db.transaction(() => {
+          const current = taskStore.getTask(this.db, task.id);
+          return runPageTool(this.db, { botId, chatId: current?.chatId ?? null }, call.name, call.arguments);
+        })().output;
+      } catch (error) {
+        console.error(error);
+        return "error: pages could not be used right now";
       }
     }
     return `error: unknown tool "${call.name}"`;

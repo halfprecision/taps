@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -279,7 +279,56 @@ const VERSION_6: Migration = {
   },
 };
 
-export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6];
+const SCHEMA_V7: readonly string[] = [
+  `CREATE TABLE pages (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    -- SET NULL: a page outlives the chat it was written in.
+    chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL CHECK (content_type IN ('markdown', 'json-blocks', 'html-sandbox')),
+    content TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX pages_updated ON pages (updated_at)`,
+  `CREATE INDEX pages_bot_updated ON pages (bot_id, updated_at)`,
+  `CREATE INDEX pages_chat_updated ON pages (chat_id, updated_at)`,
+  `CREATE TABLE page_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL CHECK (version >= 1),
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('markdown', 'json-blocks', 'html-sandbox')),
+    content TEXT NOT NULL,
+    author TEXT NOT NULL CHECK (author IN ('user', 'assistant')),
+    created_at TEXT NOT NULL,
+    UNIQUE (page_id, version)
+  ) STRICT`,
+  `CREATE TRIGGER page_revisions_no_update BEFORE UPDATE ON page_revisions BEGIN
+    SELECT RAISE(ABORT, 'page_revisions is append-only');
+  END`,
+  // A cascade deletes the page row first, so this guard lets page and bot
+  // deletes clean up revisions while never dropping one revision directly.
+  `CREATE TRIGGER page_revisions_no_delete BEFORE DELETE ON page_revisions
+  WHEN EXISTS (SELECT 1 FROM pages WHERE id = old.page_id) BEGIN
+    SELECT RAISE(ABORT, 'page_revisions is append-only');
+  END`,
+];
+
+const VERSION_7: Migration = {
+  version: 7,
+  up(db) {
+    for (const statement of SCHEMA_V7) {
+      db.run(statement);
+    }
+  },
+};
+
+export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7];
 
 function currentVersion(db: Database): number {
   const table = db
