@@ -27,6 +27,7 @@ public final class SessionModel {
     public private(set) var pages: [PageDocument] = []
 
     let service: any TapsService
+    public let pageLibrary: PagesModel
     @ObservationIgnored var onChatCreated: (@MainActor (Chat) -> Void)?
 
     @ObservationIgnored private var cache: [String: ChatModel] = [:]
@@ -35,6 +36,7 @@ public final class SessionModel {
     public init(assistant: Assistant, service: any TapsService) {
         self.assistant = assistant
         self.service = service
+        self.pageLibrary = PagesModel(botId: assistant.bot.id, service: service)
         self.mainChat = ChatModel(
             chat: assistant.mainChat,
             service: service,
@@ -77,6 +79,9 @@ public final class SessionModel {
         let models = Array(cache.values)
         for model in models where model !== mainChat {
             await model.reload()
+        }
+        if pageLibrary.hasLoaded {
+            await pageLibrary.load()
         }
     }
 

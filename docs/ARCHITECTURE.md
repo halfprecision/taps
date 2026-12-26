@@ -350,6 +350,12 @@ that do not return the management fields. Setup can add a provider in place
 when the server has none, and a provider's default model prefills the model
 field; when the model is already known, setup finishes at once.
 
+`PagesModel` reads `/v1/pages` for the assistant's bot when the Pages tab
+opens and fetches the content when a page is opened; JSON and HTML pages are
+shown as plain text and never run; the model can search, create, update with a
+version check, delete and read revisions, but the screens have no controls for
+that yet.
+
 `ConnectorsModel` reads `GET /v1/connectors` when the Connectors tab appears
 and lists those connectors above the planned catalogue, with a catalogue logo
 when the name or id matches. It never refreshes connections by itself, since a
@@ -364,8 +370,6 @@ after a reconnect. Leaving a screen closes only the connection, not the task.
 The model can create, cancel and filter; the screens have no controls for that
 yet.
 
-The server has page routes now, but the app's Pages screen is not connected to
-them yet. Its empty screen and the connector catalogue are in the app; they
-show no sample data as real. The connector logos belong to their owners and are
-used only to identify the listed services; connecting from the app is not
-available yet.
+The connector catalogue is in the app; it shows no sample data as real. The
+connector logos belong to their owners and are used only to identify the listed
+services; connecting from the app is not available yet.

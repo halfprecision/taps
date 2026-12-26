@@ -4,6 +4,7 @@ import SwiftUI
 
 struct PageReaderView: View {
     let page: PageDocument
+    let problem: ConnectionProblem?
     let maxColumnWidth: CGFloat
     let onClose: () -> Void
 
@@ -28,7 +29,17 @@ struct PageReaderView: View {
                 Text("Edited \(page.edited.formatted(date: .abbreviated, time: .omitted))")
                     .font(TypeToken.secondary.font)
                     .foregroundStyle(Palette.textSecondary.color)
-                AnswerView(text: page.body)
+                if let problem {
+                    EmptyNote(title: problem.title, message: problem.advice)
+                } else if page.isPlainText {
+                    Text(verbatim: page.body)
+                        .font(TypeToken.body.font)
+                        .foregroundStyle(Palette.textPrimary.color)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    AnswerView(text: page.body)
+                }
             }
             .frame(maxWidth: maxColumnWidth, alignment: .leading)
             .padding(.horizontal, Metrics.textMargin)

@@ -127,6 +127,7 @@ final class AsyncGate: Sendable {
 final class FakeTapsService: TapsService {
     let connectors = FakeConnectorStore()
     let assistant: FakeAssistantService
+    let pageStore = FakePageStore()
 
     private struct ExtraState: Sendable {
         var health = ServerHealth(status: "ok", version: "0.1.0", uptimeSeconds: 1)

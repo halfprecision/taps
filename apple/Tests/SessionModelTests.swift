@@ -229,4 +229,36 @@ struct SessionModelTests {
         await waitUntil { draft.activity == .idle }
         #expect(draft.activity == .idle)
     }
+
+    @Test func refreshReloadsPagesOnlyAfterTheFirstLoad() async {
+        let bot = fixtureBot(id: "b1")
+        let main = fixtureChat(id: "main", botId: "b1", title: "Main chat")
+        let service = FakeTapsService(
+            providers: [Provider(id: "local")],
+            bots: [bot],
+            chats: ["b1": [main]]
+        )
+        let session = makeSession(service: service, bot: bot, main: main)
+        #expect(!session.pageLibrary.hasLoaded)
+
+        await session.refresh()
+        #expect(!service.pageStore.calls.contains { call in
+            if case .listPages = call {
+                return true
+            }
+            return false
+        })
+
+        await session.pageLibrary.load()
+        #expect(session.pageLibrary.hasLoaded)
+        #expect(service.pageStore.calls == [
+            .listPages(botId: "b1", chatId: nil, query: nil, limit: 200),
+        ])
+
+        await session.refresh()
+        #expect(service.pageStore.calls == [
+            .listPages(botId: "b1", chatId: nil, query: nil, limit: 200),
+            .listPages(botId: "b1", chatId: nil, query: nil, limit: 200),
+        ])
+    }
 }

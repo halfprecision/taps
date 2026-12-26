@@ -78,6 +78,117 @@ public struct TapsClient: Sendable {
         _ = try await perform(request)
     }
 
+    public func listPages(
+        botId: String? = nil,
+        chatId: String? = nil,
+        query: String? = nil,
+        limit: Int? = nil
+    ) async throws -> [PageListItem] {
+        var queryItems: [URLQueryItem] = []
+        if let botId {
+            queryItems.append(URLQueryItem(name: "botId", value: botId))
+        }
+        if let chatId {
+            queryItems.append(URLQueryItem(name: "chatId", value: chatId))
+        }
+        if let query {
+            queryItems.append(URLQueryItem(name: "q", value: query))
+        }
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let url = Self.pageURL(
+            address.url.appending(components: "v1", "pages"),
+            queryItems: queryItems
+        )
+        let request = makeRequest(method: "GET", url: url)
+        return try await send(request, as: PageListEnvelope.self).pages
+    }
+
+    public func getPage(id: String) async throws -> PageRecord {
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "pages", id)
+        )
+        return try await send(request, as: PageEnvelope.self).page
+    }
+
+    public func createPage(_ page: PageCreate) async throws -> PageRecord {
+        let body = try encode(page)
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "pages"),
+            body: body
+        )
+        return try await send(request, as: PageEnvelope.self).page
+    }
+
+    public func updatePage(id: String, _ patch: PageUpdate) async throws -> PageRecord {
+        let body = try encode(patch)
+        let request = makeRequest(
+            method: "PATCH",
+            url: address.url.appending(components: "v1", "pages", id),
+            body: body
+        )
+        return try await send(request, as: PageEnvelope.self).page
+    }
+
+    public func deletePage(id: String) async throws {
+        let request = makeRequest(
+            method: "DELETE",
+            url: address.url.appending(components: "v1", "pages", id)
+        )
+        _ = try await perform(request)
+    }
+
+    public func listPageRevisions(
+        pageId: String,
+        limit: Int? = nil,
+        before: Int? = nil
+    ) async throws -> [PageRevisionListItem] {
+        var queryItems: [URLQueryItem] = []
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        if let before {
+            queryItems.append(URLQueryItem(name: "before", value: String(before)))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "pages", pageId, "revisions"),
+            queryItems: queryItems
+        )
+        return try await send(request, as: PageRevisionListEnvelope.self).revisions
+    }
+
+    public func getPageRevision(pageId: String, version: Int) async throws -> PageRevision {
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(
+                components: "v1",
+                "pages",
+                pageId,
+                "revisions",
+                String(version)
+            )
+        )
+        return try await send(request, as: PageRevisionEnvelope.self).revision
+    }
+
+    private static func pageURL(_ base: URL, queryItems: [URLQueryItem]) -> URL {
+        guard !queryItems.isEmpty else {
+            return base
+        }
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return base
+        }
+        components.queryItems = queryItems
+        if let query = components.percentEncodedQuery {
+            components.percentEncodedQuery = query.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return components.url ?? base
+    }
+
     // The server answers after its connection attempt and allows 60 seconds.
     private static let connectorTimeout: TimeInterval = 75
 
@@ -553,6 +664,22 @@ private struct BotEnvelope: Decodable {
 
 private struct BotListEnvelope: Decodable {
     let bots: [Bot]
+}
+
+private struct PageEnvelope: Decodable {
+    let page: PageRecord
+}
+
+private struct PageListEnvelope: Decodable {
+    let pages: [PageListItem]
+}
+
+private struct PageRevisionListEnvelope: Decodable {
+    let revisions: [PageRevisionListItem]
+}
+
+private struct PageRevisionEnvelope: Decodable {
+    let revision: PageRevision
 }
 
 private struct ProviderListEnvelope: Decodable {

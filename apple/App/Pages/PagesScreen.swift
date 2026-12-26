@@ -21,7 +21,10 @@ private enum PageFilter: Hashable, CaseIterable {
         }
     }
 
-    func matches(_ kind: PageDocument.Kind) -> Bool {
+    func matches(_ kind: PageDocument.Kind?) -> Bool {
+        guard let kind else {
+            return self == .all
+        }
         switch self {
         case .all:
             return true
@@ -42,27 +45,64 @@ struct PagesScreen: View {
 
     @State private var filter: PageFilter = .all
 
+    private var library: PagesModel {
+        session.pageLibrary
+    }
+
     var body: some View {
         Group {
             if let openId = app.navigation.openPageId,
-               let page = session.pages.first(where: { $0.id == openId }) {
-                PageReaderView(page: page, maxColumnWidth: maxColumnWidth) {
+               let page = library.document(id: openId) {
+                PageReaderView(
+                    page: page,
+                    problem: library.detail?.id == openId ? nil : library.detailProblem,
+                    maxColumnWidth: maxColumnWidth
+                ) {
                     app.navigation.openPageId = nil
                 }
-            } else if session.pages.isEmpty {
-                EmptyNote(
-                    title: "No pages yet",
-                    message: "Plans, reports and trackers that Taps writes will show here. It can't write them yet."
-                )
+                .task(id: openId) {
+                    await library.loadDetail(id: openId)
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    if library.document(id: openId) == nil,
+                       app.navigation.openPageId == openId {
+                        app.navigation.openPageId = nil
+                    }
+                }
+            } else if library.items.isEmpty {
+                if let problem = library.problem {
+                    EmptyNote(title: problem.title, message: problem.advice)
+                } else if !library.hasLoaded {
+                    Color.clear
+                } else {
+                    EmptyNote(
+                        title: "No pages yet",
+                        message: "Plans, reports and trackers that Taps writes will show here."
+                    )
+                }
             } else {
                 pageList
             }
+        }
+        .task(id: ObjectIdentifier(library)) {
+            await library.load()
         }
     }
 
     private var pageList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let problem = library.problem {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(problem.title)
+                            .font(TypeToken.secondary.font)
+                            .foregroundStyle(Palette.textPrimary.color)
+                        Text(problem.advice)
+                            .font(TypeToken.secondary.font)
+                            .foregroundStyle(Palette.textSecondary.color)
+                    }
+                }
                 FilterPills(options: PageFilter.allCases, selection: $filter) { option in
                     option.title
                 }
@@ -91,7 +131,7 @@ struct PagesScreen: View {
     }
 
     private var filteredPages: [PageDocument] {
-        session.pages
+        library.documents
             .filter { filter.matches($0.kind) }
             .sorted { lhs, rhs in
                 if lhs.edited != rhs.edited {
