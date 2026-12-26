@@ -396,3 +396,40 @@ describe("chat-completions driver", () => {
     expect(() => new ProviderRegistry([driver, driver])).toThrow(/Duplicate/);
   });
 });
+
+describe("chat-completions user parts", () => {
+  test("sends parts as a content array with text and image data URIs", async () => {
+    const provider = await startProvider(() => sseResponse([chunk({}, "stop"), "data: [DONE]\n\n"]));
+    const driver = new ChatCompletionsDriver({ baseUrl: provider.url });
+    await collect(driver, {
+      model: "m",
+      system: "",
+      tools: [],
+      messages: [
+        {
+          role: "user",
+          text: "see\n\n[Image \"cat.png\" (image/png, 3 bytes); the picture itself is not included]",
+          parts: [
+            { type: "text", text: "see" },
+            { type: "image", mimeType: "image/png", data: "aGVsbG8=" },
+          ],
+        },
+        { role: "user", text: "plain" },
+      ],
+    });
+    expect(provider.requests[0]?.body).toEqual({
+      model: "m",
+      stream: true,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "see" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } },
+          ],
+        },
+        { role: "user", content: "plain" },
+      ],
+    });
+  });
+});

@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -245,7 +245,41 @@ const VERSION_5: Migration = {
   },
 };
 
-export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5];
+const VERSION_6: Migration = {
+  version: 6,
+  up(db) {
+    // Nothing references message_blocks, so rebuilding it inside this transaction is safe with foreign keys on.
+    db.run(`CREATE TABLE message_blocks_new (
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('text', 'tool_call', 'tool_result', 'status', 'approval', 'image', 'file')),
+      data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object'),
+      PRIMARY KEY (message_id, position)
+    ) STRICT`);
+    db.run(
+      "INSERT INTO message_blocks_new (message_id, position, type, data) SELECT message_id, position, type, data FROM message_blocks",
+    );
+    db.run("DROP TABLE message_blocks");
+    db.run("ALTER TABLE message_blocks_new RENAME TO message_blocks");
+    db.run(`CREATE TABLE attachments (
+      id TEXT PRIMARY KEY,
+      -- SET NULL, not CASCADE: the row is the only record of the file on disk, so it must outlive its chat
+      -- or a file would be orphaned. There is no chat delete route today.
+      chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+      message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      sha256 TEXT NOT NULL,
+      storage_path TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL
+    ) STRICT`);
+    db.run("CREATE INDEX attachments_chat ON attachments (chat_id)");
+    db.run("CREATE INDEX attachments_message ON attachments (message_id)");
+  },
+};
+
+export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6];
 
 function currentVersion(db: Database): number {
   const table = db

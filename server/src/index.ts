@@ -1,9 +1,10 @@
 import { createApp } from "./app.ts";
-import { ConfigError, loadConfig } from "./config/config.ts";
+import { ConfigError, attachmentsDirectory, loadConfig, maxAttachmentBytes } from "./config/config.ts";
 import { openDatabase, schemaVersion } from "./db/database.ts";
 import { stopAllCommands } from "./providers/cli/process.ts";
 import { createDrivers } from "./providers/create.ts";
 import { ProviderRegistry } from "./providers/registry.ts";
+import { AttachmentFiles } from "./store/attachment-files.ts";
 import { startServer } from "./server.ts";
 
 function main(): void {
@@ -19,9 +20,11 @@ function main(): void {
   }
 
   const db = openDatabase(config.databasePath);
+  const attachments = new AttachmentFiles(attachmentsDirectory(config), maxAttachmentBytes(config));
   const app = createApp({
     db,
     providers: new ProviderRegistry(createDrivers(config)),
+    attachments,
     providerManagement: {
       adminToken: config.adminToken,
       readonly: config.configReadonly === true,

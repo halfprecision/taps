@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { ConfigError, DEFAULT_CONFIG, loadConfig } from "../src/config/config.ts";
+import { resolve } from "node:path";
+import {
+  attachmentsDirectory,
+  ConfigError,
+  DEFAULT_CONFIG,
+  DEFAULT_MAX_ATTACHMENT_BYTES,
+  loadConfig,
+  maxAttachmentBytes,
+} from "../src/config/config.ts";
 
 describe("loadConfig", () => {
   test("uses defaults when nothing is set", () => {
@@ -95,5 +103,46 @@ describe("loadConfig", () => {
     for (const value of ["1", "5", "0", "-2", "2.5", "two", "3x"]) {
       expect(() => loadConfig({ TAPS_TASK_CONCURRENCY: value })).toThrow(ConfigError);
     }
+  });
+});
+
+describe("attachment config", () => {
+  test("TAPS_DATA_DIR is trimmed and blank counts as unset", () => {
+    expect(loadConfig({ TAPS_DATA_DIR: "  /srv/taps  " }).dataDir).toBe("/srv/taps");
+    expect("dataDir" in loadConfig({ TAPS_DATA_DIR: "   " })).toBe(false);
+    expect(loadConfig({ TAPS_DATA_DIR: "   " })).toEqual(DEFAULT_CONFIG);
+  });
+
+  test("TAPS_MAX_ATTACHMENT_BYTES accepts whole numbers in range and defaults when unset", () => {
+    expect(DEFAULT_MAX_ATTACHMENT_BYTES).toBe(20 * 1024 * 1024);
+    expect(maxAttachmentBytes(DEFAULT_CONFIG)).toBe(DEFAULT_MAX_ATTACHMENT_BYTES);
+    expect(loadConfig({ TAPS_MAX_ATTACHMENT_BYTES: "1" }).maxAttachmentBytes).toBe(1);
+    expect(loadConfig({ TAPS_MAX_ATTACHMENT_BYTES: "104857600" }).maxAttachmentBytes).toBe(104857600);
+    expect(loadConfig({ TAPS_MAX_ATTACHMENT_BYTES: " 1234 " }).maxAttachmentBytes).toBe(1234);
+    expect("maxAttachmentBytes" in loadConfig({ TAPS_MAX_ATTACHMENT_BYTES: "  " })).toBe(false);
+    expect(maxAttachmentBytes({ ...DEFAULT_CONFIG, maxAttachmentBytes: 777 })).toBe(777);
+  });
+
+  test("TAPS_MAX_ATTACHMENT_BYTES rejects bad values", () => {
+    for (const raw of ["0", "-1", "1.5", "abc", "104857601"]) {
+      expect(() => loadConfig({ TAPS_MAX_ATTACHMENT_BYTES: raw })).toThrow(ConfigError);
+    }
+  });
+
+  test("attachmentsDirectory is absolute and follows dataDir or the database directory", () => {
+    expect(attachmentsDirectory(DEFAULT_CONFIG)).toBe(resolve("data", "attachments"));
+    expect(attachmentsDirectory({ ...DEFAULT_CONFIG, databasePath: "/srv/taps.sqlite" })).toBe(
+      resolve("/srv", "attachments"),
+    );
+    expect(
+      attachmentsDirectory({
+        ...DEFAULT_CONFIG,
+        databasePath: "/srv/taps.sqlite",
+        dataDir: "/mnt/taps-data",
+      }),
+    ).toBe(resolve("/mnt/taps-data", "attachments"));
+    expect(attachmentsDirectory({ ...DEFAULT_CONFIG, databasePath: ":memory:" })).toBe(
+      resolve("data", "attachments"),
+    );
   });
 });

@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import { Router } from "./api/router.ts";
 import { ProviderManager } from "./providers/manager.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
+import type { AttachmentFiles } from "./store/attachment-files.ts";
 import { handleRequest } from "./server.ts";
 import { TaskEvents } from "./tasks/events.ts";
 import { TaskRunner } from "./tasks/runner.ts";
@@ -19,6 +20,7 @@ export interface AppOptions {
   readonly providers: ProviderRegistry;
   readonly pingIntervalMs?: number | undefined;
   readonly maxSteps?: number | undefined;
+  readonly attachments?: AttachmentFiles | undefined;
   readonly providerManagement?: ProviderManagementOptions | undefined;
   readonly taskConcurrency?: number | undefined;
   readonly maxTaskSteps?: number | undefined;
@@ -44,6 +46,7 @@ export function createApp(options: AppOptions): App {
     db: options.db,
     providers: options.providers,
     maxSteps: options.maxSteps,
+    attachments: options.attachments,
     tasks: taskRunner,
   });
   const providerManager = new ProviderManager({
@@ -61,6 +64,7 @@ export function createApp(options: AppOptions): App {
     tasks: taskRunner,
     taskEvents,
     pingIntervalMs: options.pingIntervalMs,
+    attachments: options.attachments,
   });
   return {
     fetch(request, server) {

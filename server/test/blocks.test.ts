@@ -57,3 +57,47 @@ describe("blocks", () => {
     db.close();
   });
 });
+
+describe("attachment blocks", () => {
+  test("image and file blocks round trip through storage encoding", () => {
+    const attachmentBlocks: readonly MessageBlock[] = [
+      {
+        type: "image",
+        attachmentId: "a1",
+        mimeType: "image/png",
+        filename: "cat.png",
+        sizeBytes: 12,
+      },
+      {
+        type: "file",
+        attachmentId: "a2",
+        mimeType: "application/pdf",
+        filename: "doc.pdf",
+        sizeBytes: 0,
+      },
+    ];
+    for (const block of attachmentBlocks) {
+      const data = encodeBlock(block);
+      expect(JSON.parse(data)).not.toHaveProperty("type");
+      expect(decodeBlock(block.type, data)).toEqual(block);
+    }
+  });
+
+  test("parseBlock rejects malformed attachment blocks", () => {
+    const base = { attachmentId: "a1", mimeType: "image/png", filename: "cat.png", sizeBytes: 1 };
+    expect(parseBlock({ type: "image", ...base })).toEqual({ type: "image", ...base });
+    expect(parseBlock({ ...base, type: "file", mimeType: "text/plain" })).toEqual({
+      type: "file",
+      ...base,
+      mimeType: "text/plain",
+    });
+    expect(() => parseBlock({ type: "image", ...base, attachmentId: 1 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "image", ...base, mimeType: 1 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "image", ...base, filename: 1 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "image", ...base, sizeBytes: -1 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "image", ...base, sizeBytes: 1.5 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "image", ...base, sizeBytes: Number.MAX_SAFE_INTEGER + 1 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "image", ...base, mimeType: "text/plain" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "file", ...base, mimeType: "image/png" })).toThrow(BlockError);
+  });
+});

@@ -23,13 +23,13 @@ function tableExists(db: Database, name: string): boolean {
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(5);
-    expect(migrationRows(db)).toEqual([5]);
+    expect(schemaVersion(db)).toBe(6);
+    expect(migrationRows(db)).toEqual([6]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
 
-  test("a hand-made version 1 file upgrades and keeps rows 1 and 5", () => {
+  test("a hand-made version 1 file upgrades and keeps rows 1 and 6", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -42,8 +42,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(5);
-      expect(migrationRows(db)).toEqual([1, 5]);
+      expect(schemaVersion(db)).toBe(6);
+      expect(migrationRows(db)).toEqual([1, 6]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -58,7 +58,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([5]);
+      expect(migrationRows(second)).toEqual([6]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -217,7 +217,7 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(5);
+      expect(schemaVersion(db)).toBe(6);
       expect(tableExists(db, "tasks")).toBe(true);
       expect(tableExists(db, "task_events")).toBe(true);
       expect(db.query("SELECT * FROM bots").all()).toEqual([
@@ -323,7 +323,7 @@ describe("migrate", () => {
     }
   });
 
-  test("a version 4 file upgrades to 5, keeps its tasks and gets the managed providers table", () => {
+  test("a version 4 file upgrades, keeps its tasks and gets the managed providers table", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -358,8 +358,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(5);
-      expect(migrationRows(db)).toEqual([4, 5]);
+      expect(schemaVersion(db)).toBe(6);
+      expect(migrationRows(db)).toEqual([4, 6]);
       expect(tableExists(db, "managed_providers")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -424,5 +424,158 @@ describe("migrate", () => {
     expect(tableExists(db, "marker")).toBe(false);
     expect(tableExists(db, "schema_migrations")).toBe(false);
     db.close();
+  });
+});
+
+describe("migration version 6", () => {
+  test.each([4, 5])("upgrades a version %d file: keeps tasks and providers, copies every old block row, adds image and file, keeps cascades and SET NULL", (from) => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.filter((item) => item.version <= from)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (?)", [from]);
+
+      const now = "2024-01-02T03:04:05.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot1", "Bot", "Be brief.", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat1", "bot1", "chat", now, now],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn1", "chat1", "completed", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["m1", "chat1", "turn1", 1, "user", "visible", "complete", now, now],
+      );
+      const oldBlocks: Array<[string, string]> = [
+        ["text", JSON.stringify({ text: "hello" })],
+        ["tool_call", JSON.stringify({ callId: "c1", name: "send_message", arguments: { text: "hi" } })],
+        ["tool_result", JSON.stringify({ callId: "c1", name: "send_message", ok: true, output: "sent" })],
+        ["status", JSON.stringify({ state: "working", text: "thinking" })],
+        ["approval", JSON.stringify({ approvalId: "a1", title: "Allow?", state: "pending" })],
+      ];
+      oldBlocks.forEach(([type, data], position) => {
+        hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+          "m1",
+          position,
+          type,
+          data,
+        ]);
+      });
+      hand.run(
+        "INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ["task1", "bot1", "chat1", "Task", "Do it.", "queued", now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, created_at) VALUES (?, ?, ?)", ["task1", "created", now]);
+      if (from >= 5) {
+        const insertProvider =
+          "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        hand.run(insertProvider, ["api", "chat-completions", "API", "https://example.com/v1", "placeholder", "m1", 1, now, now]);
+        hand.run(insertProvider, ["cli", "codex-cli", "CLI", null, null, null, 0, now, now]);
+      }
+      const providersBefore = from >= 5 ? hand.query("SELECT * FROM managed_providers ORDER BY id").all() : [];
+      expect(providersBefore).toHaveLength(from >= 5 ? 2 : 0);
+      const tasksBefore = hand.query("SELECT * FROM tasks").all();
+      const eventsBefore = hand.query("SELECT * FROM task_events").all();
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(6);
+      expect(migrationRows(db)).toEqual([from, 6]);
+      expect(db.query("SELECT * FROM managed_providers ORDER BY id").all()).toEqual(providersBefore);
+      expect(db.query("SELECT * FROM tasks").all()).toEqual(tasksBefore);
+      expect(db.query("SELECT * FROM task_events").all()).toEqual(eventsBefore);
+      const rows = db
+        .query<{ message_id: string; position: number; type: string; data: string }, []>(
+          "SELECT message_id, position, type, data FROM message_blocks ORDER BY position",
+        )
+        .all();
+      expect(rows).toEqual(
+        oldBlocks.map(([type, data], position) => ({
+          message_id: "m1",
+          position,
+          type,
+          data,
+        })),
+      );
+      expect(
+        db.query<{ id: string; name: string }, []>("SELECT id, name FROM bots").all(),
+      ).toEqual([{ id: "bot1", name: "Bot" }]);
+      expect(
+        db.query<{ id: string; bot_id: string }, []>("SELECT id, bot_id FROM chats").all(),
+      ).toEqual([{ id: "chat1", bot_id: "bot1" }]);
+      expect(
+        db.query<{ id: string; status: string }, []>("SELECT id, status FROM turns").all(),
+      ).toEqual([{ id: "turn1", status: "completed" }]);
+      expect(
+        db.query<{ id: string; role: string; seq: number }, []>("SELECT id, role, seq FROM messages").all(),
+      ).toEqual([{ id: "m1", role: "user", seq: 1 }]);
+
+      const insertBlock = (messageId: string, position: number, type: string, data: string): void => {
+        db.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+          messageId,
+          position,
+          type,
+          data,
+        ]);
+      };
+      const imageData = JSON.stringify({
+        attachmentId: "a1",
+        mimeType: "image/png",
+        filename: "cat.png",
+        sizeBytes: 12,
+      });
+      insertBlock("m1", 5, "image", imageData);
+      insertBlock("m1", 6, "file", JSON.stringify({
+        attachmentId: "a2",
+        mimeType: "application/pdf",
+        filename: "doc.pdf",
+        sizeBytes: 20,
+      }));
+      expect(() => insertBlock("m1", 7, "bogus", "{}")).toThrow();
+      expect(
+        db
+          .query<{ type: string }, []>("SELECT type FROM message_blocks WHERE message_id = 'm1' ORDER BY position")
+          .all()
+          .map((row) => row.type),
+      ).toEqual(["text", "tool_call", "tool_result", "status", "approval", "image", "file"]);
+
+      db.run(
+        "INSERT INTO attachments (id, chat_id, message_id, filename, mime_type, size_bytes, sha256, storage_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["att1", "chat1", "m1", "cat.png", "image/png", 12, "aa", "file-name", now],
+      );
+      expect(db.query<{ ok: number }, []>("PRAGMA foreign_key_check").all()).toEqual([]);
+
+      db.run("DELETE FROM messages WHERE id = 'm1'");
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM message_blocks").get()?.n).toBe(0);
+      const afterMessageDelete = db
+        .query<{ chat_id: string | null; message_id: string | null }, []>(
+          "SELECT chat_id, message_id FROM attachments WHERE id = 'att1'",
+        )
+        .get();
+      expect(afterMessageDelete).toEqual({ chat_id: "chat1", message_id: null });
+
+      db.run("DELETE FROM chats WHERE id = 'chat1'");
+      const afterChatDelete = db
+        .query<{ id: string; chat_id: string | null; message_id: string | null }, []>(
+          "SELECT id, chat_id, message_id FROM attachments WHERE id = 'att1'",
+        )
+        .get();
+      expect(afterChatDelete).toEqual({ id: "att1", chat_id: null, message_id: null });
+      expect(db.query<{ ok: number }, []>("PRAGMA foreign_key_check").all()).toEqual([]);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

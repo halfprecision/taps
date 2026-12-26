@@ -64,8 +64,18 @@ function protocolError(): ProviderError {
 
 function buildMessage(message: ProviderMessage): JsonObject {
   switch (message.role) {
-    case "user":
-      return { role: "user", content: message.text };
+    case "user": {
+      if (message.parts === undefined) return { role: "user", content: message.text };
+      const content: JsonValue[] = message.parts.map((part) =>
+        part.type === "text"
+          ? { type: "text", text: part.text }
+          : {
+              type: "image_url",
+              image_url: { url: `data:${part.mimeType};base64,${part.data}` },
+            },
+      );
+      return { role: "user", content };
+    }
     case "assistant": {
       const out: Record<string, JsonValue> = {
         role: "assistant",

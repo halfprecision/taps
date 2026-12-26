@@ -122,6 +122,46 @@ operating-system sandbox. Codex keeps its patch tool, though it runs read-only
 with approvals off. Vibe has no schema option, so its calls are enforced only
 by the prompt. `model` must be a name the program knows.
 
+**Attachments.** Uploaded files and image attachments live outside SQLite. The
+attachments directory is `<data dir>/attachments`, where the data directory is
+`TAPS_DATA_DIR` if set, otherwise the directory holding the database file
+(`./data` for a `:memory:` database). Files are created lazily in that
+directory (mode `0700`) under lowercase UUID names with no extension (mode
+`0600`); `attachments.storage_path` stores only that file name, so moving the
+data directory does not break rows. Migration 6 rebuilds `message_blocks` to
+allow `image` and `file` blocks and creates `attachments` with `chat_id` and
+`message_id` foreign keys using `ON DELETE SET NULL`: the row is the only
+record of the file on disk, so it must outlive a chat or message deletion or
+the file would be orphaned. There is no chat delete route today. Deleting an
+attachment removes the file first and then the row, with no await between the
+check and the delete, so a failed file removal leaves a retryable row; an
+already missing file still deletes the row. Backups need both the SQLite
+database and the attachments directory.
+
+The server never serves a client-chosen content type. Uploads are bounded by
+`TAPS_MAX_ATTACHMENT_BYTES` (default 20 MiB, multipart bodies add 64 KiB);
+type detection trusts image magic bytes first, then allowlisted text or PDF
+types verified against the bytes, and stores everything else as
+`application/octet-stream`. Names are sanitized (no path components, controls
+or bidi marks, capped at 200 code points with a short extension). Unsent
+uploads remain until deleted.
+
+Provider history renders attachment blocks with budgets spent newest message
+first and inside a message in block order, output oldest first: text previews
+are at most 64 KiB per file and 256 KiB per request, cut at a UTF-8 boundary
+with BOM and control characters removed; other files get a short note;
+pictures get up to 20 MiB of raw image bytes per request, except that the
+newest image in the history is always included whatever its size. Missing or
+unreadable files become missing notes and the turn still runs. Every user
+message has a complete plain-text `text` form (previews and a note per image).
+`chat-completions` providers also receive `parts` as a content array with
+image data URIs when attachments exist; command-line providers read only the
+plain text, so the model sees file previews and image notes but not image
+pixels. If a provider rejects image or array content (`provider_rejected`),
+the turn drops `parts` from the history for the rest of the turn and repeats
+the same call once with the plain-text forms; the repeat does not count as a
+step, and a turn without `parts` is never repeated.
+
 **Memory.** `memory_nodes` holds long-term memories in a path tree. Paths are
 1–8 lowercase slash-separated segments (`[a-z0-9][a-z0-9_-]{0,63}`), at most
 200 characters, with no leading, trailing or double slash; several nodes may

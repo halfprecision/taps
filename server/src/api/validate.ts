@@ -8,6 +8,49 @@ export function invalidRequest(message: string): ApiError {
 }
 
 /**
+ * Reads a request body up to `limit` bytes. The declared length is checked
+ * first, then the stream is read chunk by chunk and stopped as soon as it passes
+ * the limit. A read failure also counts as 413.
+ */
+export async function readBodyBytes(request: Request, limit: number, message: string): Promise<Uint8Array> {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > limit) {
+    throw new ApiError(413, "payload_too_large", message);
+  }
+  if (request.body === null) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const value = chunk.value;
+      total += value.byteLength;
+      if (total > limit) {
+        try {
+          await reader.cancel();
+        } catch {
+          // The body is already being discarded.
+        }
+        throw new ApiError(413, "payload_too_large", message);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(413, "payload_too_large", message);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/**
  * Reads and validates a JSON request body: application/json content type
  * (parameters allowed), at most 1 MiB, valid JSON. The size is checked against
  * the actual body as well, not only the declared length.
@@ -18,19 +61,8 @@ export async function readJsonBody(request: Request): Promise<unknown> {
   if (mime !== "application/json") {
     throw new ApiError(415, "unsupported_media_type", "Content-Type must be application/json.");
   }
-  const declared = Number(request.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    throw new ApiError(413, "payload_too_large", "Request body is too large.");
-  }
-  let text: string;
-  try {
-    text = await request.text();
-  } catch {
-    throw new ApiError(413, "payload_too_large", "Request body is too large.");
-  }
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
-    throw new ApiError(413, "payload_too_large", "Request body is too large.");
-  }
+  const bytes = await readBodyBytes(request, MAX_BODY_BYTES, "Request body is too large.");
+  const text = new TextDecoder().decode(bytes);
   try {
     return JSON.parse(text);
   } catch {

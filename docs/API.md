@@ -9,8 +9,9 @@ the port can also add, change and delete managed providers. The admin token
 protects only provider changes, not chats or memories, and it travels in clear
 text over plain `http`.
 
-All `/v1` bodies are JSON (`Content-Type: application/json`) and all shapes are
-camelCase. Errors are always:
+Most `/v1` bodies are JSON (`Content-Type: application/json`); uploads to
+`/v1/attachments` are raw or `multipart/form-data` instead (see Attachments).
+All shapes are camelCase. Errors are always:
 
 ```json
 { "error": "<code>", "message": "<sentence>" }
@@ -27,6 +28,7 @@ camelCase. Errors are always:
 | 403 | `config_readonly` | Provider settings are read-only on this server. |
 | 404 | `not_found` | Unknown id or unknown `/v1` path (any method). |
 | 405 | `method_not_allowed` | Known path, wrong method; see the `Allow` header. |
+| 409 | `attachment_in_use` | The attachment is linked to a message and cannot be deleted. |
 | 409 | `turn_in_progress` | The chat already has a running turn. |
 | 409 | `provider_in_use` | A provider is used by a bot or answering a turn, or a background task is using it. |
 | 409 | `provider_read_only` | A provider is set in the server's configuration file. |
@@ -34,8 +36,8 @@ camelCase. Errors are always:
 | 409 | `too_many_providers` | The server already stores the maximum number of managed providers. |
 | 409 | `task_finished` | The task has already finished and cannot be canceled. |
 | 409 | `task_active` | The task has not finished yet and cannot be deleted. |
-| 413 | `payload_too_large` | Body over 1 MiB. The response body may be empty, so rely on the status. |
-| 415 | `unsupported_media_type` | Body routes need `application/json`. |
+| 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
+| 415 | `unsupported_media_type` | JSON body routes need `application/json`. Upload routes accept any media type. |
 | 500 | `internal_error` | Unexpected failure; details are logged server-side only. |
 | 503 | `shutting_down` | The server is shutting down and refuses new turns and tasks. |
 
@@ -57,7 +59,10 @@ camelCase. Errors are always:
 | `GET /v1/chats/:id` | `{chat}`. |
 | `PATCH /v1/chats/:id` `{title}` | `{chat}`. A new title does not change `updatedAt`, which is the last activity. |
 | `GET /v1/chats/:id/messages?limit=&before=` | `{messages, nextBefore}` — see below. |
-| `POST /v1/chats/:id/messages` `{text}` | 200 `text/event-stream` — runs a turn, see below. |
+| `POST /v1/chats/:id/messages` `{text?, attachmentIds?}` | 200 `text/event-stream` — runs a turn, see below. |
+| `POST /v1/attachments?chatId=` | 201 `{attachment}` — raw or multipart upload, see Attachments. |
+| `GET /v1/attachments/:id` | The file bytes with `Content-Type`, `Content-Length`, `X-Content-Type-Options: nosniff` and `Content-Disposition`. |
+| `DELETE /v1/attachments/:id` | 204, empty body. 409 `attachment_in_use` when linked to a message. |
 | `GET /v1/memories?botId=&path=&q=&limit=` | `{memories}` — see Memory below. |
 | `POST /v1/memories` `{botId, path, title, body}` | 201 `{memory}`; `botId` is a bot id or `null` for a shared memory. Unknown bot → 404. |
 | `GET /v1/memories/:id` | `{memory}`. |
@@ -73,10 +78,12 @@ camelCase. Errors are always:
 
 Field limits (checked after trimming): name 1–100, title 0–200, provider/model
 1–200, instructions 0–50000, message text 1–32000 and not blank (stored
-untrimmed). Memory path 1–8 segments (each `[a-z0-9][a-z0-9_-]{0,63}`),
-at most 200 characters; memory title 1–200, body 1–4000, search query `q`
-1–500. Task title 1–200, prompt 1–32000, summary 1–500. Unknown body fields
-are rejected.
+untrimmed). With attachments, message text may be absent, empty or blank and
+is at most 32000 characters when present. `attachmentIds` is 1–10 distinct
+non-blank strings; `[]` counts as absent. Memory path 1–8 segments (each
+`[a-z0-9][a-z0-9_-]{0,63}`), at most 200 characters; memory title 1–200,
+body 1–4000, search query `q` 1–500. Task title 1–200, prompt 1–32000,
+summary 1–500. Unknown body fields are rejected.
 
 ## Shapes
 
@@ -112,6 +119,10 @@ ProviderListing = {
 Bot   = { id, name, instructions, provider, model, createdAt, updatedAt }
 Chat  = { id, botId, title, createdAt, updatedAt }
 Memory = { id, botId: string | null, path, title, body, createdAt, updatedAt }
+Attachment = {
+  id, chatId: string | null, messageId: string | null,
+  filename, mimeType, sizeBytes, sha256, createdAt
+}
 Message = {
   id, chatId, turnId, seq, role: "user" | "assistant",
   status: "streaming" | "complete" | "failed" | "aborted",
@@ -124,6 +135,8 @@ Block =
   | { type: "tool_result", callId, name, ok, output }
   | { type: "status", state: "info" | "working" | "done" | "error", text }
   | { type: "approval", approvalId, title, state: "pending" | "approved" | "denied" }
+  | { type: "image", attachmentId, mimeType, filename, sizeBytes }
+  | { type: "file", attachmentId, mimeType, filename, sizeBytes }
 TaskListItem = {
   id, botId, chatId: string | null, title,
   status: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "canceled",
@@ -138,8 +151,64 @@ TaskEventRecord = {
 }
 ```
 
-`status` and `approval` blocks are validated and storable but nothing produces
-them yet. Internal messages (tool bookkeeping) are never exposed.
+`image` is used when the stored MIME type is one of the four image types
+(`image/jpeg`, `image/png`, `image/webp`, `image/gif`), otherwise `file`.
+`sizeBytes` is a non-negative safe integer. `status` and `approval` blocks are
+validated and storable but nothing produces them yet. Internal messages (tool
+bookkeeping) are never exposed.
+
+## Attachments
+
+Uploads are not JSON. `POST /v1/attachments` accepts either:
+
+- `multipart/form-data` with exactly one file field named `file` (must be a
+  file), an optional single string field `chatId`, and no other fields. The
+  multipart body is limited to `TAPS_MAX_ATTACHMENT_BYTES + 64 KiB`.
+- any other body as raw bytes limited to `TAPS_MAX_ATTACHMENT_BYTES` (default
+  20 MiB, 20971520; `TAPS_MAX_ATTACHMENT_BYTES` is 1 to 104857600). The
+  declared `Content-Type` is optional. The name comes from `X-Filename`, which
+  is percent-decoded as UTF-8 and falls back to the raw header if decoding
+  fails; without the header the name is `file`.
+
+`?chatId=` works for both forms and blank counts as absent. If both the query
+parameter and the multipart field are given and differ, the request is 400
+`invalid_request`; an unknown chat is 404 `not_found`. A query `chatId` is
+checked before the body is read. An empty file is 400 `invalid_request` "The
+file is empty.". A file over the limit is 413 `payload_too_large` with a
+message naming the limit in bytes. Uploads are accepted for slow connections
+(the request timeout is raised to 120 seconds).
+
+Names are reduced to a plain file name: path separators, `%2F`/`%5C`,
+controls, line separators and bidi marks are removed, `..` and blanks become
+`file`, and long names are capped at 200 code points while keeping a short
+extension. The stored MIME type is chosen from the bytes, not from the client:
+JPEG, PNG, GIF and WebP magic bytes win; otherwise an allowlisted type
+(`text/plain`, `text/markdown`, `text/csv`, `application/json`,
+`application/pdf`) is taken from the declared type or a known extension
+(`.txt`, `.md`, `.markdown`, `.csv`, `.json`, `.pdf`), but text must have no
+NUL and be valid UTF-8 and PDF must start with `%PDF-`. Everything else,
+including HTML, SVG and a mislabelled image, is stored as
+`application/octet-stream`. A client-chosen type is never served.
+
+`attachment` in the response has no storage path. Files are stored under a
+UUID name inside the attachments directory (`<data dir>/attachments`), so
+unsent uploads stay on disk and in the database until deleted.
+`GET /v1/attachments/:id` returns the stored bytes with the exact stored
+`Content-Type`, the correct `Content-Length`, `X-Content-Type-Options:
+nosniff`, and `Content-Disposition`: `inline` for the four image types and
+`attachment` otherwise, with an ASCII fallback `filename` plus RFC 5987
+`filename*=UTF-8''...`. A missing row or missing file on disk is 404.
+`DELETE /v1/attachments/:id` returns 204 and removes the file and row; a file
+already missing still succeeds, an unknown id is 404, and an attachment linked
+to a message is 409 `attachment_in_use` ("The attachment belongs to a
+message."). Wrong methods get 405 with `Allow` (`POST` on the collection;
+`GET, DELETE` on an item).
+
+The server-wide request body guard is `2 * TAPS_MAX_ATTACHMENT_BYTES + 1 MiB`;
+handlers enforce the real limit so oversized requests get a JSON
+`payload_too_large` error. JSON routes still enforce 1 MiB themselves and
+return the same 413 JSON error over HTTP, including for chunked bodies without
+`Content-Length`.
 
 ## Providers
 
@@ -362,9 +431,21 @@ older page, or `null` when the page is the oldest. User messages carry their
 
 ## Sending a message (SSE)
 
-`POST /v1/chats/:id/messages` with `{ "text": "..." }` validates everything
-first (bad requests get JSON errors, not a stream), then runs a turn and
-streams it as Server-Sent Events:
+`POST /v1/chats/:id/messages` takes `{ "text": "...", "attachmentIds": ["..."] }`.
+Without `attachmentIds` (or with `[]`), `text` follows the old rules: a
+non-blank string of 1–32000 characters. With attachments, `text` may be absent,
+empty or blank, and when present must be a string whose trimmed length is at
+most 32000 characters. `attachmentIds` must be 1–10 distinct non-blank strings;
+an unknown id is 404 `not_found` (`Unknown attachment "<id>".`), an attachment
+uploaded for another chat is 400 `invalid_request` ("An attachment belongs to
+another chat."), and one already linked to a message is 400 `invalid_request`
+("An attachment is already used in a message."). `chatId` passed at upload time
+may be the same chat; attachments uploaded without a chat can be linked to any.
+Each attachment can be used once. The stored user message has a text block
+first only when `text` is not blank, then one `image` or `file` block per
+attachment in the given order; linking sets both `chatId` and `messageId`.
+Validation happens before a turn or message is created. The request then
+streams the turn as Server-Sent Events:
 
 - Headers: `Content-Type: text/event-stream; charset=utf-8`,
   `Cache-Control: no-store`, `X-Accel-Buffering: no`.
