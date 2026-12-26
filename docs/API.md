@@ -4,7 +4,10 @@ The server listens on `TAPS_HOST` / `TAPS_PORT` (default `127.0.0.1:8787`).
 
 **There is no sign-in yet.** Anyone who can reach the port can read and write
 everything. Keep the server on a loopback address or a trusted private network
-until authentication lands.
+until authentication lands. Without `TAPS_ADMIN_TOKEN`, anyone who can reach
+the port can also add, change and delete managed providers. The admin token
+protects only provider changes, not chats or memories, and it travels in clear
+text over plain `http`.
 
 All `/v1` bodies are JSON (`Content-Type: application/json`) and all shapes are
 camelCase. Errors are always:
@@ -17,9 +20,18 @@ camelCase. Errors are always:
 | --- | --- | --- |
 | 400 | `invalid_json` | The body is not valid JSON. |
 | 400 | `invalid_request` | A field is missing, mistyped, out of range, or unknown. |
+| 400 | `api_key_required` | A provider with a saved key was pointed at a new server without a key. |
+| 401 | `admin_token_required` | The server needs an admin token for provider changes; carries `WWW-Authenticate: Bearer`. |
+| 401 | `admin_token_invalid` | The presented admin token is wrong; carries `WWW-Authenticate: Bearer`. |
+| 403 | `cli_providers_disabled` | Command-line providers are not allowed on this server. |
+| 403 | `config_readonly` | Provider settings are read-only on this server. |
 | 404 | `not_found` | Unknown id or unknown `/v1` path (any method). |
 | 405 | `method_not_allowed` | Known path, wrong method; see the `Allow` header. |
 | 409 | `turn_in_progress` | The chat already has a running turn. |
+| 409 | `provider_in_use` | A provider is used by a bot or answering a turn. |
+| 409 | `provider_read_only` | A provider is set in the server's configuration file. |
+| 409 | `provider_exists` | That command-line provider is already added. |
+| 409 | `too_many_providers` | The server already stores the maximum number of managed providers. |
 | 413 | `payload_too_large` | Body over 1 MiB. The response body may be empty, so rely on the status. |
 | 415 | `unsupported_media_type` | Body routes need `application/json`. |
 | 500 | `internal_error` | Unexpected failure; details are logged server-side only. |
@@ -30,7 +42,10 @@ camelCase. Errors are always:
 | Route | Result |
 | --- | --- |
 | `GET /health` | `{status, version, uptimeSeconds}` (also `HEAD`). |
-| `GET /v1/providers` | `{providers: [Provider]}` — the registered provider drivers with name, kind, availability and capabilities. |
+| `GET /v1/providers` | `{providers, canManageProviders, requiresAdminToken, cliProviders}` — configured and managed providers, see Providers below. |
+| `POST /v1/providers` | 201 `{provider}` — add a managed provider. |
+| `PATCH /v1/providers/:id` | `{provider}` — change a managed provider; at least one field. |
+| `DELETE /v1/providers/:id` | 204, empty body. Refused while a bot or a running turn uses the provider. |
 | `GET /v1/bots` | `{bots}` — oldest first. |
 | `POST /v1/bots` `{name, instructions?, provider, model}` | 201 `{bot}`. `provider` must be registered and available. |
 | `GET /v1/bots/:id` | `{bot}`. |
@@ -56,11 +71,33 @@ at most 200 characters; memory title 1–200, body 1–4000, search query `q`
 ## Shapes
 
 ```ts
-Provider = {
-  id, name,
-  kind: "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli",
-  available: boolean,
-  capabilities: { toolCalls: "native" | "structured" | "prompt", streaming: boolean }
+Provider =
+  | {
+      id, name,
+      kind: "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli",
+      available: boolean,
+      capabilities: { toolCalls: "native" | "structured" | "prompt", streaming: boolean },
+      source: "config"
+    }
+  | {
+      id, name,
+      kind: "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli",
+      available: boolean,
+      capabilities: { toolCalls: "native" | "structured" | "prompt", streaming: boolean },
+      source: "managed",
+      enabled: boolean,
+      defaultModel: string | null,
+      // chat-completions only:
+      baseUrl: string,
+      hasApiKey: boolean,
+      apiKeyPreview: string | null
+    }
+CommandProvider = { kind: "codex-cli" | "claude-cli" | "vibe-cli", name: string, available: boolean }
+ProviderListing = {
+  providers: Provider[],
+  canManageProviders: boolean,
+  requiresAdminToken: boolean,
+  cliProviders: CommandProvider[]
 }
 Bot   = { id, name, instructions, provider, model, createdAt, updatedAt }
 Chat  = { id, botId, title, createdAt, updatedAt }
@@ -84,13 +121,33 @@ them yet. Internal messages (tool bookkeeping) are never exposed.
 
 ## Providers
 
-`GET /v1/providers` never includes URLs, commands, paths, arguments,
-environment variable names or keys. A provider entry is available when the
-server can use it: chat-completions providers are always available, while a
-command-line provider is available only when its configured command resolves
-to an executable regular file (an absolute path, or a bare name found on the
-server's `PATH`). Availability is checked on every `GET /v1/providers` and
-when a bot is created or changed, so it can change while the server runs.
+`GET /v1/providers` returns every registered provider with `id`, `name`,
+`kind`, `available`, `capabilities` and `source`. Providers from environment
+variables or `TAPS_PROVIDERS_FILE` have `source: "config"` and never include
+URLs, commands, paths, arguments, environment variable names or keys. Managed
+providers have `source: "managed"` and add `enabled`, `defaultModel`, and for
+`chat-completions` only `baseUrl`, `hasApiKey` and `apiKeyPreview` (`null`
+without a key; for keys of at least 16 characters the first 3 and last 4
+characters, otherwise just `...`). Managed command-line providers do not carry
+`baseUrl`, `hasApiKey` or `apiKeyPreview`. Drivers without `describe` return
+just `{ id, source: "config" }`. Config entries come first, then managed ones
+in insertion order.
+
+The listing also has `canManageProviders` (false only when the server is
+read-only), `requiresAdminToken` (a token is set and the server is not
+read-only) and `cliProviders`, which lists the three command-line kinds with
+their default names and whether their command is on the server's `PATH`;
+`cliProviders` is empty unless command-line providers are allowed and the
+server is not read-only.
+
+A provider entry is available when the server can use it: enabled
+chat-completions providers are always available, while a command-line provider
+is available only when its command resolves to an executable regular file (an
+absolute path, or a bare name found on the server's `PATH`). A disabled
+provider, and a command-line provider while command-line providers are not
+allowed, is unavailable and fails any turn with `provider_rejected` `This
+provider is turned off.` Availability is checked on every `GET /v1/providers`
+and when a bot is created or changed, so it can change while the server runs.
 
 `POST /v1/bots` requires a registered, available `provider`; an unknown one
 gets 400 `invalid_request` `Unknown provider "<id>".`, an unavailable one gets
@@ -101,6 +158,73 @@ whose configured provider is currently unavailable still works.
 To switch a bot's provider, send `PATCH /v1/bots/:id` with the new `provider`
 and, if the new program needs one, the matching `model`. The next turn uses the
 new provider; existing chats and messages are kept.
+
+### Managing providers
+
+Providers have two sources. `config` providers come from `TAPS_CHAT_API_URL` /
+`TAPS_CHAT_API_KEY` and `TAPS_PROVIDERS_FILE`, are read-only over HTTP, and
+win on an id clash (a stored row with the same id is ignored until the config
+entry goes away). `managed` providers are stored in SQLite and set up from an
+app or the API. `POST /v1/providers` makes one; `PATCH /v1/providers/:id`
+changes one; `DELETE /v1/providers/:id` removes one. PATCH or DELETE on a
+config id gets 409 `provider_read_only`; an unknown id gets 404. The server
+makes the id from the name for chat-completions (lowercase letters and digits
+with runs of other characters turned into `-`, at most 48 characters, `provider`
+if empty), or uses the kind itself for command-line kinds, adding `-2`, `-3`,
+and so on when taken or when the base is `chat-completions`.
+
+`POST /v1/providers` requires `kind`, one of `chat-completions`, `codex-cli`,
+`claude-cli` or `vibe-cli`. Chat-completions fields are `name` (required,
+1–100), `baseUrl` (required, 1–2000, an http or https URL without user info,
+query or fragment), optional `apiKey`, `defaultModel` (1–200) and `enabled`
+(default true). Command-line fields are `kind`, optional `name` (default from
+the server), `defaultModel` and `enabled`. Any other field is refused with 400
+`invalid_request`, including `command`, `args`, `extraArgs`, `passEnv`, `env`,
+`timeoutSeconds`, `id`, and `baseUrl` or `apiKey` on a command-line provider.
+`null` for `apiKey` or `defaultModel` counts as absent on POST. `apiKey` is
+trimmed, 1–2000 characters of visible ASCII only, and error messages never
+include it.
+
+`PATCH /v1/providers/:id` accepts any subset of `name`, `defaultModel` (a
+string, or `null` to clear), `enabled`, and for chat-completions `baseUrl` and
+`apiKey` (a string replaces, `null` removes, omitted keeps). At least one field
+is required. `kind` and `id` cannot change. A saved key is write-only: it never
+appears in a response. Changing `baseUrl` to a different origin (scheme, host
+and port) while `apiKey` is omitted gets 400 `api_key_required` `Enter the API
+key again when you change the server of a provider.` so a saved key cannot be
+sent to a new host; a path change on the same origin keeps the key. Adding an
+`apiKey` with the new `baseUrl`, or removing the key with `null`, is accepted.
+Changing `defaultModel` only changes what clients prefill; it changes no bot.
+
+Command-line providers are off unless `TAPS_ALLOW_CLI_PROVIDERS` is on. While
+off, creating one gets 403 `cli_providers_disabled` and turning one back on
+gets the same 403; renaming, disabling and deleting still work. Only the
+program's default command is used: nothing from the request or database
+reaches the command, its arguments or its environment, and it runs with the
+same fixed restrictions as a configured command-line provider. Creating one
+needs its command installed on the server (else 400 `invalid_request` `That
+command-line tool is not installed on the server.`), only one managed provider
+of each command-line kind is allowed (else 409 `provider_exists`), and at most
+32 managed providers can be stored (else 409 `too_many_providers`).
+
+`DELETE /v1/providers/:id` returns 204. If a bot uses the provider it gets 409
+`provider_in_use` with the number of bots and a request to switch them first;
+with only a running turn it gets 409 `provider_in_use` `This provider is
+answering right now. Try again in a moment.`. Nothing changes on refusal.
+Disabling a provider that is in use is allowed; its next turns fail with the
+fixed `This provider is turned off.` message. Managed provider writes take
+effect from the next model call.
+
+Provider changes are open when `TAPS_ADMIN_TOKEN` is unset. When it is set,
+every `POST`, `PATCH` and `DELETE` on provider routes needs either
+`Authorization: Bearer <token>` (scheme case-insensitive) or
+`X-Taps-Admin-Token: <token>`; reads never need it. A missing token header gets
+401 `admin_token_required`; a wrong one gets 401 `admin_token_invalid`, both
+with `WWW-Authenticate: Bearer`. The token protects only provider changes, not
+chats or memories, and travels in clear over plain `http`, so keep the server
+on a trusted network. `TAPS_CONFIG_READONLY=1` makes all provider writes return
+403 `config_readonly` even with the right token, and hides command-line
+providers from the listing.
 
 ## Memory
 

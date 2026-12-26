@@ -18,6 +18,9 @@ export interface Config {
   readonly logLevel: LogLevel;
   readonly chatApi?: ChatApiConfig;
   readonly providers?: readonly ProviderConfig[];
+  readonly adminToken?: string;
+  readonly configReadonly?: true;
+  readonly allowCliProviders?: true;
 }
 
 const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
@@ -75,6 +78,24 @@ function readChatApi(env: Env): ChatApiConfig | undefined {
   return apiKey === "" ? { baseUrl } : { baseUrl, apiKey };
 }
 
+function readAdminToken(env: Env): string | undefined {
+  const token = (env["TAPS_ADMIN_TOKEN"] ?? "").trim();
+  if (token === "") return undefined;
+  if (!/^[\x21-\x7e]+$/.test(token)) {
+    throw new ConfigError("TAPS_ADMIN_TOKEN must contain only visible ASCII characters.");
+  }
+  return token;
+}
+
+function readFlag(env: Env, name: string): true | undefined {
+  const raw = env[name];
+  if (raw === undefined) return undefined;
+  const value = raw.trim().toLowerCase();
+  if (value === "" || value === "0" || value === "false") return undefined;
+  if (value === "1" || value === "true") return true;
+  throw new ConfigError(`${name} must be 1 or 0.`);
+}
+
 /** Builds the server config from environment variables, applying defaults for anything unset. */
 export function loadConfig(
   env: Env = process.env,
@@ -92,9 +113,15 @@ export function loadConfig(
     providersPath === ""
       ? undefined
       : parseProvidersConfig(providersPath, env, readFile, (env["TAPS_CHAT_API_URL"] ?? "").trim() !== "");
+  const adminToken = readAdminToken(env);
+  const configReadonly = readFlag(env, "TAPS_CONFIG_READONLY");
+  const allowCliProviders = readFlag(env, "TAPS_ALLOW_CLI_PROVIDERS");
   return {
     ...base,
     ...(chatApi === undefined ? {} : { chatApi }),
     ...(providers === undefined ? {} : { providers }),
+    ...(adminToken === undefined ? {} : { adminToken }),
+    ...(configReadonly === undefined ? {} : { configReadonly }),
+    ...(allowCliProviders === undefined ? {} : { allowCliProviders }),
   };
 }

@@ -61,6 +61,18 @@ default 300). `passEnv` must not name a `TAPS_` variable.
 Flags that weaken a program's restrictions are refused. Configuration errors
 name only positions and fields, never values, the file path or parser text.
 
+**Managed providers.** Providers added from the app or API live in the
+`managed_providers` table and are registered in the same registry as config
+drivers; config drivers keep precedence on an id clash. Managed chat-completions
+providers store their API key in that table as plain text inside the SQLite
+file, which the server keeps readable only by its own user (`0600` on the
+database and its WAL side files), so back the file up accordingly. Keys are
+never returned by the API. Command-line providers added this way always use
+their default command with no extra arguments or passed environment, and are
+only allowed when the server enables them. Disabled providers stay registered
+behind a wrapper that reports them unavailable and fails calls with a fixed
+message.
+
 Capability differences:
 
 | Kind | Taps tools | Streaming | Own tools turned off |
@@ -164,6 +176,16 @@ The server address is kept on the device in `UserDefaults` under
 allowed for local networks through `NSAllowsLocalNetworking` and for private
 network names under `ts.net`, not for arbitrary hosts. There is no sign-in yet,
 so the app keeps the server on the owner's own network.
+
+`ProvidersModel` loads `GET /v1/providers` for the connected server and backs
+the provider screens in settings and setup. Managed providers can be added,
+edited and deleted from the app when the server allows it; config providers
+are read-only there. When the server asks for an admin token, the owner enters
+it in the provider form and the app keeps it in the keychain, per server
+address, never in `UserDefaults`. Listing providers works with older servers
+that do not return the management fields. Setup can add a provider in place
+when the server has none, and a provider's default model prefills the model
+field; when the model is already known, setup finishes at once.
 
 Tasks, Pages and Connectors are shells until the server has routes for them.
 Their empty screens and the connector catalogue are in the app; they show no

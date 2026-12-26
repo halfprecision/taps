@@ -1,9 +1,19 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { migrate } from "./migrations.ts";
 
 export { SCHEMA_VERSION } from "./migrations.ts";
+
+function makePrivate(path: string): void {
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+    try {
+      chmodSync(file, 0o600);
+    } catch {
+      // Ignore missing files and permission errors.
+    }
+  }
+}
 
 /**
  * Opens (or creates) the SQLite database and brings the schema up to date.
@@ -13,12 +23,14 @@ export { SCHEMA_VERSION } from "./migrations.ts";
 export function openDatabase(path: string): Database {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true, strict: true });
+  if (path !== ":memory:") makePrivate(path);
   try {
     db.run("PRAGMA journal_mode = WAL");
     db.run("PRAGMA foreign_keys = ON");
     db.run("PRAGMA busy_timeout = 5000");
     db.run("PRAGMA secure_delete = ON");
     migrate(db);
+    if (path !== ":memory:") makePrivate(path);
   } catch (error) {
     db.close();
     throw error;

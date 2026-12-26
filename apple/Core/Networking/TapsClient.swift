@@ -38,6 +38,46 @@ public struct TapsClient: Sendable {
         return try await send(request, as: ProviderListEnvelope.self).providers
     }
 
+    public func providerListing() async throws -> ProviderListing {
+        let request = makeRequest(method: "GET", url: address.url.appending(components: "v1", "providers"))
+        return try await send(request, as: ProviderListing.self)
+    }
+
+    public func createProvider(_ provider: ProviderCreate, adminToken: String? = nil) async throws -> Provider {
+        let body = try encode(provider)
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "providers"),
+            body: body,
+            adminToken: adminToken
+        )
+        return try await send(request, as: ProviderEnvelope.self).provider
+    }
+
+    public func updateProvider(
+        id: String,
+        _ patch: ProviderPatch,
+        adminToken: String? = nil
+    ) async throws -> Provider {
+        let body = try encode(patch)
+        let request = makeRequest(
+            method: "PATCH",
+            url: address.url.appending(components: "v1", "providers", id),
+            body: body,
+            adminToken: adminToken
+        )
+        return try await send(request, as: ProviderEnvelope.self).provider
+    }
+
+    public func deleteProvider(id: String, adminToken: String? = nil) async throws {
+        let request = makeRequest(
+            method: "DELETE",
+            url: address.url.appending(components: "v1", "providers", id),
+            adminToken: adminToken
+        )
+        _ = try await perform(request)
+    }
+
     public func bots() async throws -> [Bot] {
         let request = makeRequest(method: "GET", url: address.url.appending(components: "v1", "bots"))
         return try await send(request, as: BotListEnvelope.self).bots
@@ -172,7 +212,8 @@ public struct TapsClient: Sendable {
         queryItems: [URLQueryItem] = [],
         body: Data? = nil,
         accept: String = "application/json",
-        timeout: TimeInterval = 30
+        timeout: TimeInterval = 30,
+        adminToken: String? = nil
     ) -> URLRequest {
         let finalURL = queryItems.isEmpty ? url : url.appending(queryItems: queryItems)
         var request = URLRequest(url: finalURL)
@@ -182,6 +223,9 @@ public struct TapsClient: Sendable {
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
+        }
+        if let adminToken {
+            request.setValue(adminToken, forHTTPHeaderField: "X-Taps-Admin-Token")
         }
         return request
     }
@@ -287,6 +331,10 @@ private struct BotListEnvelope: Decodable {
 
 private struct ProviderListEnvelope: Decodable {
     let providers: [Provider]
+}
+
+private struct ProviderEnvelope: Decodable {
+    let provider: Provider
 }
 
 private struct ChatEnvelope: Decodable {

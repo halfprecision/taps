@@ -197,6 +197,7 @@ describe("providers API", () => {
           kind: "chat-completions",
           available: true,
           capabilities: { toolCalls: "native", streaming: true },
+          source: "config",
         },
         {
           id: "example-api",
@@ -204,6 +205,7 @@ describe("providers API", () => {
           kind: "chat-completions",
           available: true,
           capabilities: { toolCalls: "native", streaming: true },
+          source: "config",
         },
         {
           id: "codex",
@@ -211,6 +213,7 @@ describe("providers API", () => {
           kind: "codex-cli",
           available: true,
           capabilities: { toolCalls: "structured", streaming: false },
+          source: "config",
         },
         {
           id: "claude",
@@ -218,6 +221,7 @@ describe("providers API", () => {
           kind: "claude-cli",
           available: false,
           capabilities: { toolCalls: "structured", streaming: false },
+          source: "config",
         },
         {
           id: "vibe",
@@ -225,8 +229,12 @@ describe("providers API", () => {
           kind: "vibe-cli",
           available: false,
           capabilities: { toolCalls: "prompt", streaming: false },
+          source: "config",
         },
       ],
+      canManageProviders: true,
+      requiresAdminToken: false,
+      cliProviders: [],
     });
     for (const forbidden of [plantedKey, envUrl, fileUrl, fakeCommand, missingClaude, missingVibe, "EXAMPLE_KEY", "https://"]) {
       expect(text).not.toContain(forbidden);

@@ -74,6 +74,27 @@ public final class SettingsModel {
         savedNote = false
     }
 
+    public func showProviders(_ list: [Provider]) {
+        var updated = list
+        if let botProvider = app?.session?.assistant.bot.provider,
+           !botProvider.isEmpty,
+           !updated.contains(where: { $0.id == botProvider }) {
+            updated.append(Provider(id: botProvider))
+        }
+        providers = updated
+    }
+
+    public func chooseProvider(_ id: String) {
+        guard let provider = providers.first(where: { $0.id == id }) else {
+            return
+        }
+        selectedProvider = id
+        if let model = provider.defaultModel,
+           !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            modelText = model
+        }
+    }
+
     public func load() async {
         problem = nil
         savedNote = false

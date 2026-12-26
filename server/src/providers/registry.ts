@@ -2,6 +2,7 @@ import type { ProviderDriver, ProviderInfo } from "./types.ts";
 
 export class ProviderRegistry {
   private readonly drivers = new Map<string, ProviderDriver>();
+  private readonly configIds = new Set<string>();
 
   constructor(drivers: readonly ProviderDriver[]) {
     for (const driver of drivers) {
@@ -9,7 +10,24 @@ export class ProviderRegistry {
         throw new Error(`Duplicate provider id "${driver.id}".`);
       }
       this.drivers.set(driver.id, driver);
+      this.configIds.add(driver.id);
     }
+  }
+
+  setManaged(driver: ProviderDriver): void {
+    if (this.configIds.has(driver.id)) {
+      throw new Error(`Provider "${driver.id}" is set in the server's configuration.`);
+    }
+    this.drivers.set(driver.id, driver);
+  }
+
+  removeManaged(id: string): void {
+    if (this.configIds.has(id)) return;
+    this.drivers.delete(id);
+  }
+
+  isConfig(id: string): boolean {
+    return this.configIds.has(id);
   }
 
   get(id: string): ProviderDriver | undefined {
