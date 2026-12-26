@@ -11,6 +11,7 @@ import { ChatCompletionsDriver } from "../src/providers/chat-completions.ts";
 import { codexAdapter } from "../src/providers/cli/codex.ts";
 import { CliDriver } from "../src/providers/cli/driver.ts";
 import { ProviderRegistry } from "../src/providers/registry.ts";
+import { listPresets } from "../src/providers/presets.ts";
 import { createDrivers } from "../src/providers/create.ts";
 import { startServer } from "../src/server.ts";
 import {
@@ -197,6 +198,7 @@ describe("providers API", () => {
           kind: "chat-completions",
           available: true,
           capabilities: { toolCalls: "native", streaming: true },
+          preset: null,
           source: "config",
         },
         {
@@ -205,6 +207,7 @@ describe("providers API", () => {
           kind: "chat-completions",
           available: true,
           capabilities: { toolCalls: "native", streaming: true },
+          preset: null,
           source: "config",
         },
         {
@@ -213,6 +216,7 @@ describe("providers API", () => {
           kind: "codex-cli",
           available: true,
           capabilities: { toolCalls: "structured", streaming: false },
+          preset: null,
           source: "config",
         },
         {
@@ -221,6 +225,7 @@ describe("providers API", () => {
           kind: "claude-cli",
           available: false,
           capabilities: { toolCalls: "structured", streaming: true },
+          preset: null,
           source: "config",
         },
         {
@@ -229,16 +234,20 @@ describe("providers API", () => {
           kind: "vibe-cli",
           available: false,
           capabilities: { toolCalls: "prompt", streaming: false },
+          preset: null,
           source: "config",
         },
       ],
+      presets: listPresets(),
       canManageProviders: true,
       requiresAdminToken: false,
       cliProviders: [],
     });
-    for (const forbidden of [plantedKey, envUrl, fileUrl, fakeCommand, missingClaude, missingVibe, "EXAMPLE_KEY", "https://"]) {
+    for (const forbidden of [plantedKey, envUrl, fileUrl, fakeCommand, missingClaude, missingVibe, "EXAMPLE_KEY"]) {
       expect(text).not.toContain(forbidden);
     }
+    const providersText = JSON.stringify((JSON.parse(text) as { providers: unknown }).providers);
+    expect(providersText).not.toContain("https://");
   });
 
   test("unknown versus unavailable providers on POST and PATCH, and availability changes live", async () => {

@@ -4,11 +4,13 @@ export type DescribedDriver = ProviderDriver & { describe(): ProviderInfo };
 
 export class DisabledDriver implements DescribedDriver {
   readonly id: string;
+  readonly preset?: string | null;
   private readonly inner: DescribedDriver;
 
   constructor(inner: DescribedDriver) {
     this.id = inner.id;
     this.inner = inner;
+    if (inner.preset !== undefined) this.preset = inner.preset;
   }
 
   describe(): ProviderInfo {

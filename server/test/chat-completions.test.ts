@@ -397,6 +397,199 @@ describe("chat-completions driver", () => {
   });
 });
 
+describe("chat-completions preset, extra data and wrong-key handling", () => {
+  test("derives the preset from the base URL and lets an explicit option override it", () => {
+    expect(new ChatCompletionsDriver({ baseUrl: "https://api.deepseek.com/v1" }).preset).toBe("deepseek");
+    expect(new ChatCompletionsDriver({ baseUrl: "https://api.anthropic.com/v1" }).preset).toBe("anthropic");
+    expect(new ChatCompletionsDriver({ baseUrl: "https://api.deepseek.com.evil.test/v1" }).preset).toBeNull();
+    expect(new ChatCompletionsDriver({ baseUrl: "http://api.deepseek.com/v1" }).preset).toBeNull();
+    expect(new ChatCompletionsDriver({ baseUrl: "https://api.deepseek.com/v1", preset: null }).preset).toBeNull();
+    expect(new ChatCompletionsDriver({ baseUrl: "http://127.0.0.1:1", preset: "custom" }).preset).toBe("custom");
+  });
+
+  test("sends thinking disabled only for deepseek", async () => {
+    const deepseekProvider = await startProvider(() => sseResponse([chunk({}, "stop"), "data: [DONE]\n\n"]));
+    const deepseek = new ChatCompletionsDriver({ baseUrl: deepseekProvider.url, preset: "deepseek" });
+    await collect(deepseek);
+    expect(deepseekProvider.requests[0]?.body).toMatchObject({ thinking: { type: "disabled" } });
+
+    for (const preset of ["anthropic", null, "custom"]) {
+      const provider = await startProvider(() => sseResponse([chunk({}, "stop"), "data: [DONE]\n\n"]));
+      const driver = new ChatCompletionsDriver({ baseUrl: provider.url, preset });
+      await collect(driver);
+      const body = provider.requests[0]?.body as Record<string, unknown>;
+      expect("thinking" in body).toBe(false);
+    }
+  });
+
+  test("collects extra_content split before, with and after the name and merges later keys", async () => {
+    const provider = await startProvider(() =>
+      sseResponse([
+        chunk({ tool_calls: [{ index: 0, extra_content: { a: 1, b: "first" } }] }),
+        chunk({ tool_calls: [{ index: 0, id: "c1", function: { name: "send_message" } }] }),
+        chunk({ tool_calls: [{ index: 0, extra_content: { b: "second", c: [1, 2] } }] }),
+        chunk({ tool_calls: [{ index: 0, function: { arguments: "{\"text\":\"hi\"}" } }] }),
+        chunk({
+          tool_calls: [{ index: 1, id: "c2", extra_content: { x: { y: 1 } }, function: { name: "other", arguments: "{}" } }],
+        }),
+        chunk({}, "tool_calls"),
+      ]),
+    );
+    const driver = new ChatCompletionsDriver({ baseUrl: provider.url });
+    const events = await collect(driver);
+    const ends = events.filter((event) => event.type === "tool_call_end");
+    expect(ends).toEqual([
+      { type: "tool_call_end", index: 0, extra: { a: 1, b: "second", c: [1, 2] } },
+      { type: "tool_call_end", index: 1, extra: { x: { y: 1 } } },
+    ]);
+    expect(events[0]).toEqual({ type: "tool_call_start", index: 0, id: "c1", name: "send_message" });
+  });
+
+  test("null or missing extra_content keeps the exact tool_call_end shape; wrong shapes and oversize are protocol errors", async () => {
+    const clean = await startProvider(() =>
+      sseResponse([
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "c1",
+              extra_content: null,
+              function: { name: "send_message", arguments: "{}" },
+            },
+          ],
+        }),
+        chunk({}, "tool_calls"),
+      ]),
+    );
+    const events = await collect(new ChatCompletionsDriver({ baseUrl: clean.url }));
+    const end = events.find((event) => event.type === "tool_call_end");
+    expect(end).toEqual({ type: "tool_call_end", index: 0 });
+    expect(Object.prototype.hasOwnProperty.call(end ?? {}, "extra")).toBe(false);
+
+    for (const bad of ["text", [], 42, true]) {
+      const provider = await startProvider(() =>
+        sseResponse([
+          chunk({ tool_calls: [{ index: 0, id: "c", extra_content: bad, function: { name: "x", arguments: "{}" } }] }),
+          chunk({}, "tool_calls"),
+        ]),
+      );
+      await expect(collect(new ChatCompletionsDriver({ baseUrl: provider.url }))).rejects.toMatchObject({
+        code: "provider_protocol",
+      });
+    }
+    const huge = await startProvider(() =>
+      sseResponse([
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "c",
+              extra_content: { data: "x".repeat(1024 * 1024) },
+              function: { name: "x", arguments: "{}" },
+            },
+          ],
+        }),
+        chunk({}, "tool_calls"),
+      ]),
+    );
+    await expect(collect(new ChatCompletionsDriver({ baseUrl: huge.url }))).rejects.toMatchObject({
+      code: "provider_protocol",
+    });
+  });
+
+  test("writes extra_content back on the matching assistant tool call only", async () => {
+    const provider = await startProvider(() => sseResponse([chunk({}, "stop")]));
+    const driver = new ChatCompletionsDriver({ baseUrl: provider.url });
+    const extra = { google: { thought_signature: "sig-123" } };
+    await collect(driver, {
+      model: "m",
+      system: "",
+      tools: [],
+      messages: [
+        { role: "user", text: "hi" },
+        {
+          role: "assistant",
+          text: "",
+          toolCalls: [
+            { id: "c1", name: "send_message", arguments: "{\"text\":\"a\"}", extra },
+            { id: "c2", name: "send_message", arguments: "{\"text\":\"b\"}" },
+          ],
+        },
+        { role: "tool", callId: "c1", output: "sent" },
+        { role: "tool", callId: "c2", output: "sent" },
+      ],
+    });
+    const body = provider.requests[0]?.body as {
+      messages: Array<{ role: string; tool_calls?: Array<Record<string, unknown>> }>;
+    };
+    const assistant = body.messages.find((message) => message.role === "assistant");
+    expect(assistant?.tool_calls?.[0]?.["extra_content"]).toEqual(extra);
+    expect(assistant?.tool_calls?.[1] && "extra_content" in assistant.tool_calls[1]!).toBe(false);
+  });
+
+  test("an HTTP 400 with a wrong-key body is provider_auth and keeps upstream text out", async () => {
+    const key = "sk-" + "test-".repeat(4) + "9f2a";
+    for (const text of [
+      "Incorrect API key provided.",
+      '[{"error":{"message":"Please pass a valid API key"}}]',
+      "API_KEY_INVALID",
+      "api key not valid",
+    ]) {
+      const provider = await startProvider(() => new Response(text, { status: 400 }));
+      const driver = new ChatCompletionsDriver({ baseUrl: provider.url, apiKey: key });
+      const promise = collect(driver);
+      await expect(promise).rejects.toMatchObject({
+        code: "provider_auth",
+        status: 400,
+        message: "The provider rejected the credentials (HTTP 400).",
+      });
+      const error = await promise.catch((e: unknown) => e);
+      expect((error as Error).message).not.toContain(text);
+      expect((error as Error).message).not.toContain(key);
+      expect((error as Error).message).not.toContain(provider.url);
+    }
+
+    for (const text of ["a different bad request", "a different bad request ".repeat(3000)]) {
+      const provider = await startProvider(() => new Response(text, { status: 400 }));
+      await expect(
+        collect(new ChatCompletionsDriver({ baseUrl: provider.url, apiKey: key })),
+      ).rejects.toMatchObject({
+        code: "provider_rejected",
+        status: 400,
+        message: "The provider rejected the request (HTTP 400).",
+      });
+    }
+
+    const prefixMatch = await startProvider(
+      () => new Response(`Incorrect API key provided.${"x".repeat(70 * 1024)}`, { status: 400 }),
+    );
+    await expect(
+      collect(new ChatCompletionsDriver({ baseUrl: prefixMatch.url, apiKey: key })),
+    ).rejects.toMatchObject({ code: "provider_auth", status: 400, message: "The provider rejected the credentials (HTTP 400)." });
+
+    const plain = new ProviderError("provider_timeout", "later");
+    expect(plain.status).toBeUndefined();
+    expect(new ProviderError("provider_auth", "later", 401).status).toBe(401);
+  });
+
+  test("the driver can fetch its own model list", async () => {
+    const key = "sk-" + "test-".repeat(4) + "9f2a";
+    let seenPath = "";
+    let seenAuth = "";
+    const provider = await startProvider((request) => {
+      seenPath = new URL(request.url).pathname;
+      seenAuth = request.headers.get("authorization") ?? "";
+      return Response.json({ data: [{ id: "only-model", name: "Only" }] });
+    });
+    const driver = new ChatCompletionsDriver({ baseUrl: `${provider.url}/v1/`, apiKey: key });
+    const list = await driver.fetchModels(new AbortController().signal);
+    expect(seenPath).toBe("/v1/models");
+    expect(seenAuth).toBe(`Bearer ${key}`);
+    expect(list.models).toEqual([{ id: "only-model", name: "Only" }]);
+    expect(list.suggestedModel).toBe("only-model");
+  });
+});
+
 describe("chat-completions user parts", () => {
   test("sends parts as a content array with text and image data URIs", async () => {
     const provider = await startProvider(() => sseResponse([chunk({}, "stop"), "data: [DONE]\n\n"]));

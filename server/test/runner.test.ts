@@ -604,4 +604,38 @@ describe("TurnRunner", () => {
     }
     h.db.close();
   });
+
+  test("tool call extra data stays on the running transcript only", async () => {
+    const extra = { sig: "turn-extra-marker" };
+    const h = harness([
+      {
+        events: [
+          { type: "tool_call_start", index: 0, id: "a", name: "unknown_one" },
+          { type: "tool_call_delta", index: 0, argumentsDelta: "{}" },
+          { type: "tool_call_end", index: 0, extra },
+          { type: "tool_call_start", index: 1, id: "b", name: "unknown_two" },
+          { type: "tool_call_delta", index: 1, argumentsDelta: "{}" },
+          { type: "tool_call_end", index: 1 },
+          { type: "finish", reason: "tool_calls" },
+        ],
+      },
+      { events: sendMessageCall("done") },
+    ]);
+    const c = collector();
+    startTurn(h, c);
+    await c.finished;
+    expect(c.events.at(-1)?.type).toBe("turn.completed");
+
+    const transcript = h.driver.requests[1]?.messages ?? [];
+    const assistant = transcript.find((message) => message.role === "assistant");
+    expect(assistant?.role).toBe("assistant");
+    if (assistant?.role === "assistant") {
+      expect(assistant.toolCalls[0]?.extra).toEqual(extra);
+      expect(assistant.toolCalls[1] && "extra" in assistant.toolCalls[1]!).toBe(false);
+    }
+    expect(JSON.stringify(c.events)).not.toContain("turn-extra-marker");
+    const rows = h.db.query<{ data: string }, []>("SELECT data FROM message_blocks").all();
+    for (const row of rows) expect(row.data).not.toContain("turn-extra-marker");
+    h.db.close();
+  });
 });

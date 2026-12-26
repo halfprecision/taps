@@ -1,4 +1,7 @@
-import { isRecord, type JsonObject, type JsonValue } from "../domain/blocks.ts";
+import { isRecord, parseJsonObject, type JsonObject, type JsonValue } from "../domain/blocks.ts";
+import { ERROR_BODY_LIMIT_BYTES, protocolError, readBodyPrefix, statusError } from "./http.ts";
+import { fetchModels, type ModelList } from "./models.ts";
+import { presetIdFor } from "./presets.ts";
 import {
   ProviderError,
   type FinishReason,
@@ -15,15 +18,19 @@ export interface ChatCompletionsOptions {
   readonly idleTimeoutMs?: number;
   readonly id?: string;
   readonly name?: string;
+  readonly preset?: string | null | undefined;
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+const MAX_TOOL_EXTRA_BYTES = 1024 * 1024;
 
 interface CallBuild {
   id: string | undefined;
   name: string | undefined;
   started: boolean;
   bufferedArguments: string;
+  extra: JsonObject | undefined;
+  extraBytes: number;
 }
 
 function mapFinishReason(reason: string): FinishReason {
@@ -40,26 +47,6 @@ function mapFinishReason(reason: string): FinishReason {
     default:
       return "other";
   }
-}
-
-function statusError(status: number): ProviderError {
-  if (status === 401 || status === 403) {
-    return new ProviderError("provider_auth", `The provider rejected the credentials (HTTP ${status}).`);
-  }
-  if (status === 429) {
-    return new ProviderError("provider_rate_limited", `The provider rate limit was exceeded (HTTP ${status}).`);
-  }
-  if (status >= 400 && status < 500) {
-    return new ProviderError("provider_rejected", `The provider rejected the request (HTTP ${status}).`);
-  }
-  if (status >= 500 && status < 600) {
-    return new ProviderError("provider_unavailable", `The provider is unavailable (HTTP ${status}).`);
-  }
-  return new ProviderError("provider_unreachable", `The provider returned an unexpected status (HTTP ${status}).`);
-}
-
-function protocolError(): ProviderError {
-  return new ProviderError("provider_protocol", "The provider sent malformed data.");
 }
 
 function buildMessage(message: ProviderMessage): JsonObject {
@@ -82,11 +69,15 @@ function buildMessage(message: ProviderMessage): JsonObject {
         content: message.text === "" ? null : message.text,
       };
       if (message.toolCalls.length > 0) {
-        out["tool_calls"] = message.toolCalls.map((call) => ({
-          id: call.id,
-          type: "function",
-          function: { name: call.name, arguments: call.arguments },
-        }));
+        out["tool_calls"] = message.toolCalls.map((call) => {
+          const entry: JsonObject = {
+            id: call.id,
+            type: "function",
+            function: { name: call.name, arguments: call.arguments },
+          };
+          if (call.extra !== undefined) entry["extra_content"] = call.extra;
+          return entry;
+        });
       }
       return out;
     }
@@ -95,7 +86,7 @@ function buildMessage(message: ProviderMessage): JsonObject {
   }
 }
 
-function buildRequestBody(request: ProviderRequest): JsonObject {
+function buildRequestBody(request: ProviderRequest, preset: string | null): JsonObject {
   const messages: JsonValue[] = [];
   if (request.system !== "") {
     messages.push({ role: "system", content: request.system });
@@ -104,6 +95,10 @@ function buildRequestBody(request: ProviderRequest): JsonObject {
     messages.push(buildMessage(message));
   }
   const body: Record<string, JsonValue> = { model: request.model, stream: true, messages };
+  if (preset === "deepseek") {
+    // With thinking on, DeepSeek rejects requests with tools unless earlier reasoning is sent back.
+    body["thinking"] = { type: "disabled" };
+  }
   if (request.tools.length > 0) {
     body["tools"] = request.tools.map((tool) => ({
       type: "function",
@@ -123,7 +118,11 @@ function finishEvents(calls: Map<number, CallBuild>, reason: string | null): Pro
     if (call === undefined) continue;
     if (call.started) {
       hadStartedCalls = true;
-      events.push({ type: "tool_call_end", index });
+      events.push(
+        call.extra === undefined
+          ? { type: "tool_call_end", index }
+          : { type: "tool_call_end", index, extra: call.extra },
+      );
     } else if (call.id !== undefined || call.name !== undefined || call.bufferedArguments !== "") {
       throw new ProviderError("provider_protocol", "The provider sent an incomplete tool call.");
     }
@@ -134,6 +133,31 @@ function finishEvents(calls: Map<number, CallBuild>, reason: string | null): Pro
     events.push({ type: "finish", reason: mapFinishReason(reason) });
   }
   return events;
+}
+
+function mergeExtra(call: CallBuild, rawExtra: unknown): void {
+  if (rawExtra === undefined || rawExtra === null) return;
+  if (!isRecord(rawExtra)) throw protocolError();
+  let extra: JsonObject;
+  let chunkJson: string;
+  try {
+    extra = parseJsonObject(rawExtra);
+    chunkJson = JSON.stringify(extra);
+  } catch {
+    throw protocolError();
+  }
+  call.extraBytes += Buffer.byteLength(chunkJson, "utf8");
+  if (call.extraBytes > MAX_TOOL_EXTRA_BYTES) throw protocolError();
+  if (call.extra === undefined) call.extra = {};
+  for (const [key, value] of Object.entries(extra)) {
+    call.extra[key] = value;
+  }
+  try {
+    if (Buffer.byteLength(JSON.stringify(call.extra), "utf8") > MAX_TOOL_EXTRA_BYTES) throw protocolError();
+  } catch (error) {
+    if (error instanceof ProviderError) throw error;
+    throw protocolError();
+  }
 }
 
 function parseDelta(delta: Record<string, unknown>, calls: Map<number, CallBuild>): ProviderEvent[] {
@@ -171,11 +195,19 @@ function parseDelta(delta: Record<string, unknown>, calls: Map<number, CallBuild
     }
     let call = calls.get(index);
     if (call === undefined) {
-      call = { id: undefined, name: undefined, started: false, bufferedArguments: "" };
+      call = {
+        id: undefined,
+        name: undefined,
+        started: false,
+        bufferedArguments: "",
+        extra: undefined,
+        extraBytes: 0,
+      };
       calls.set(index, call);
     }
     if (typeof rawId === "string") call.id = rawId;
     if (name !== undefined) call.name = name;
+    mergeExtra(call, raw["extra_content"]);
     if (argsDelta !== undefined) {
       if (call.started) {
         events.push({ type: "tool_call_delta", index, argumentsDelta: argsDelta });
@@ -238,6 +270,7 @@ function parseChunk(data: string, calls: Map<number, CallBuild>): ProviderEvent[
  */
 export class ChatCompletionsDriver implements ProviderDriver {
   readonly id: string;
+  readonly preset: string | null;
   private readonly name: string;
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
@@ -245,6 +278,7 @@ export class ChatCompletionsDriver implements ProviderDriver {
 
   constructor(options: ChatCompletionsOptions) {
     this.id = options.id ?? "chat-completions";
+    this.preset = options.preset === undefined ? presetIdFor(options.baseUrl) : options.preset;
     this.name = options.name ?? "Chat completions";
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     const key = options.apiKey?.trim() ?? "";
@@ -259,6 +293,17 @@ export class ChatCompletionsDriver implements ProviderDriver {
       available: true,
       capabilities: { toolCalls: "native", streaming: true },
     };
+  }
+
+  fetchModels(signal: AbortSignal): Promise<ModelList> {
+    return fetchModels(
+      {
+        baseUrl: this.baseUrl,
+        ...(this.apiKey === undefined ? {} : { apiKey: this.apiKey }),
+        preset: this.preset,
+      },
+      signal,
+    );
   }
 
   async *stream(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent> {
@@ -297,7 +342,7 @@ export class ChatCompletionsDriver implements ProviderDriver {
         response = await fetch(`${this.baseUrl}/chat/completions`, {
           method: "POST",
           headers,
-          body: JSON.stringify(buildRequestBody(request)),
+          body: JSON.stringify(buildRequestBody(request, this.preset)),
           signal: controller.signal,
           redirect: "error",
         });
@@ -306,7 +351,19 @@ export class ChatCompletionsDriver implements ProviderDriver {
         if (timedOut) throw new ProviderError("provider_timeout", "The provider took too long to respond.");
         throw new ProviderError("provider_unreachable", "Could not reach the provider.");
       }
-      if (!response.ok) throw statusError(response.status);
+      if (!response.ok) {
+        let bodyText: string | undefined;
+        if (response.status === 400) {
+          try {
+            bodyText = await readBodyPrefix(response, ERROR_BODY_LIMIT_BYTES);
+          } catch {
+            if (signal.aborted) throw signal.reason;
+            if (timedOut) throw new ProviderError("provider_timeout", "The provider took too long to respond.");
+            bodyText = undefined;
+          }
+        }
+        throw statusError(response.status, bodyText);
+      }
       if (response.body === null) {
         throw new ProviderError("provider_protocol", "The provider sent an empty response.");
       }

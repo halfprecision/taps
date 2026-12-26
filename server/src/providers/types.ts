@@ -11,6 +11,8 @@ export interface ProviderToolCall {
   readonly name: string;
   /** Raw JSON text of the arguments, exactly as the provider sent it. */
   readonly arguments: string;
+  /** Provider-specific extra data for this call, kept only for the running turn or task. */
+  readonly extra?: JsonObject;
 }
 
 export type UserContentPart =
@@ -43,7 +45,7 @@ export type ProviderEvent =
   | { readonly type: "text_delta"; readonly text: string }
   | { readonly type: "tool_call_start"; readonly index: number; readonly id: string; readonly name: string }
   | { readonly type: "tool_call_delta"; readonly index: number; readonly argumentsDelta: string }
-  | { readonly type: "tool_call_end"; readonly index: number }
+  | { readonly type: "tool_call_end"; readonly index: number; readonly extra?: JsonObject }
   | { readonly type: "finish"; readonly reason: FinishReason };
 
 export type ProviderKind = "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli";
@@ -85,11 +87,13 @@ export class ProviderError extends Error {
   override readonly name = "ProviderError";
   readonly code: ProviderErrorCode;
   readonly retryable: boolean;
+  readonly status: number | undefined;
 
-  constructor(code: ProviderErrorCode, message: string) {
+  constructor(code: ProviderErrorCode, message: string, status?: number) {
     super(message);
     this.code = code;
     this.retryable = RETRYABLE_CODES.has(code);
+    this.status = status;
   }
 }
 
@@ -105,6 +109,7 @@ export class ProviderError extends Error {
  */
 export interface ProviderDriver {
   readonly id: string;
+  readonly preset?: string | null;
   describe?(): ProviderInfo;
   stream(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent>;
 }

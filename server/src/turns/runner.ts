@@ -65,6 +65,7 @@ interface StreamingCall {
   valid: boolean | null;
   resultOutput: string | null;
   terminal: boolean;
+  extra?: JsonObject | undefined;
 }
 
 interface TurnState {
@@ -620,6 +621,7 @@ export class TurnRunner {
           throw new ProviderError("provider_protocol", "The provider ended an unknown tool call.");
         }
         call.ended = true;
+        if (event.extra !== undefined) call.extra = event.extra;
         if (call.name === SEND_MESSAGE_TOOL_NAME) {
           this.endSendMessageCall(ctx, state, call);
         } else if (isMemoryTool(call.name)) {
@@ -907,7 +909,12 @@ export class TurnRunner {
       {
         role: "assistant",
         text: privateText,
-        toolCalls: calls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments })),
+        toolCalls: calls.map((call) => ({
+          id: call.id,
+          name: call.name,
+          arguments: call.arguments,
+          ...(call.extra === undefined ? {} : { extra: call.extra }),
+        })),
       },
       ...calls.map(
         (call): ProviderMessage => ({
