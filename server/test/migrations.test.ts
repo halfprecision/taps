@@ -23,13 +23,13 @@ function tableExists(db: Database, name: string): boolean {
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(4);
-    expect(migrationRows(db)).toEqual([4]);
+    expect(schemaVersion(db)).toBe(5);
+    expect(migrationRows(db)).toEqual([5]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
 
-  test("a hand-made version 1 file upgrades and keeps rows 1 and 3", () => {
+  test("a hand-made version 1 file upgrades and keeps rows 1 and 5", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -42,8 +42,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(4);
-      expect(migrationRows(db)).toEqual([1, 4]);
+      expect(schemaVersion(db)).toBe(5);
+      expect(migrationRows(db)).toEqual([1, 5]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -58,7 +58,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([4]);
+      expect(migrationRows(second)).toEqual([5]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -152,7 +152,7 @@ describe("migrate", () => {
     }
   });
 
-  test("a version 3 file upgrades and gets the managed providers table", () => {
+  test("a version 3 file upgrades without changing rows, with task constraints and triggers", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -165,15 +165,207 @@ describe("migrate", () => {
       hand.run("INSERT INTO schema_migrations (version) VALUES (3)");
       hand.run(
         "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ["bot_old", "Legacy", "", "mock", "m", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+        ["bot_old", "Legacy", "Be kind.", "mock", "m", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_old", "bot_old", "Old chat", "2024-01-02T00:00:00.000Z", "2024-01-02T00:00:00.000Z"],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+          "turn_old",
+          "chat_old",
+          "completed",
+          "mock",
+          "m",
+          "2024-01-03T00:00:00.000Z",
+          "2024-01-03T00:00:05.000Z",
+        ],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "msg_old",
+          "chat_old",
+          "turn_old",
+          1,
+          "user",
+          "visible",
+          "complete",
+          "2024-01-03T00:00:00.000Z",
+          "2024-01-03T00:00:00.000Z",
+        ],
+      );
+      hand.run(
+        "INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)",
+        ["msg_old", 0, "text", '{"text":"hello"}'],
+      );
+      hand.run(
+        "INSERT INTO memory_nodes (id, bot_id, path, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+          "mem_old",
+          "bot_old",
+          "rules",
+          "Old rule",
+          "Keep this.",
+          "2024-01-04T00:00:00.000Z",
+          "2024-01-04T00:00:00.000Z",
+        ],
       );
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(4);
-      expect(migrationRows(db)).toEqual([3, 4]);
+      expect(schemaVersion(db)).toBe(5);
+      expect(tableExists(db, "tasks")).toBe(true);
+      expect(tableExists(db, "task_events")).toBe(true);
+      expect(db.query("SELECT * FROM bots").all()).toEqual([
+        {
+          id: "bot_old",
+          name: "Legacy",
+          instructions: "Be kind.",
+          provider: "mock",
+          model: "m",
+          created_at: "2024-01-01T00:00:00.000Z",
+          updated_at: "2024-01-01T00:00:00.000Z",
+        },
+      ]);
+      expect(db.query("SELECT * FROM chats").all()).toEqual([
+        {
+          id: "chat_old",
+          bot_id: "bot_old",
+          title: "Old chat",
+          created_at: "2024-01-02T00:00:00.000Z",
+          updated_at: "2024-01-02T00:00:00.000Z",
+        },
+      ]);
+      expect(db.query("SELECT * FROM turns").all()).toEqual([
+        {
+          id: "turn_old",
+          chat_id: "chat_old",
+          status: "completed",
+          provider: "mock",
+          model: "m",
+          error_code: null,
+          error_message: null,
+          started_at: "2024-01-03T00:00:00.000Z",
+          finished_at: "2024-01-03T00:00:05.000Z",
+        },
+      ]);
+      expect(db.query("SELECT * FROM messages").all()).toEqual([
+        {
+          id: "msg_old",
+          chat_id: "chat_old",
+          turn_id: "turn_old",
+          seq: 1,
+          role: "user",
+          visibility: "visible",
+          status: "complete",
+          created_at: "2024-01-03T00:00:00.000Z",
+          completed_at: "2024-01-03T00:00:00.000Z",
+        },
+      ]);
+      expect(db.query("SELECT * FROM message_blocks").all()).toEqual([
+        { message_id: "msg_old", position: 0, type: "text", data: '{"text":"hello"}' },
+      ]);
+      expect(
+        db.query("SELECT id, bot_id, path, title, body, created_at, updated_at FROM memory_nodes").all(),
+      ).toEqual([
+        {
+          id: "mem_old",
+          bot_id: "bot_old",
+          path: "rules",
+          title: "Old rule",
+          body: "Keep this.",
+          created_at: "2024-01-04T00:00:00.000Z",
+          updated_at: "2024-01-04T00:00:00.000Z",
+        },
+      ]);
+
+      const now = "2024-02-01T00:00:00.000Z";
+      db.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["task_old", "bot_old", "chat_old", "Task", "Do it.", "completed", now, now],
+      );
+      db.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_old",
+        "completed",
+        "Done.",
+        now,
+      ]);
+      expect(() => db.run("UPDATE task_events SET message = 'changed' WHERE task_id = 'task_old'")).toThrow(
+        /task_events is append-only/,
+      );
+
+      db.run("DELETE FROM chats WHERE id = ?", ["chat_old"]);
+      const kept = db.query<{ chat_id: string | null }, []>("SELECT chat_id FROM tasks WHERE id = 'task_old'").get();
+      expect(kept?.chat_id).toBeNull();
+
+      db.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["task_more", "bot_old", null, "Another", "Do more.", "queued", now, now],
+      );
+      db.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_more",
+        "created",
+        "",
+        now,
+      ]);
+      db.run("DELETE FROM bots WHERE id = ?", ["bot_old"]);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM tasks").get()?.n).toBe(0);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM task_events").get()?.n).toBe(0);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a version 4 file upgrades to 5, keeps its tasks and gets the managed providers table", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.slice(0, 4)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (4)");
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_old", "Legacy", "", "mock", "m", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+      );
+      const now = "2024-02-01T00:00:00.000Z";
+      hand.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["task_old", "bot_old", null, "Task", "Do it.", "queued", now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_old",
+        "created",
+        "Kept.",
+        now,
+      ]);
+      const before = {
+        bots: hand.query("SELECT * FROM bots").all(),
+        tasks: hand.query("SELECT * FROM tasks").all(),
+        events: hand.query("SELECT * FROM task_events").all(),
+      };
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(5);
+      expect(migrationRows(db)).toEqual([4, 5]);
       expect(tableExists(db, "managed_providers")).toBe(true);
-      expect(db.query<{ id: string }, []>("SELECT id FROM bots").all()).toEqual([{ id: "bot_old" }]);
+      expect({
+        bots: db.query("SELECT * FROM bots").all(),
+        tasks: db.query("SELECT * FROM tasks").all(),
+        events: db.query("SELECT * FROM task_events").all(),
+      }).toEqual(before);
       db.run(
         "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ["managed", "chat-completions", "Managed", "https://example.com/v1", "key", "model", 1, "t", "t"],

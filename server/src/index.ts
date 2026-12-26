@@ -27,8 +27,10 @@ function main(): void {
       readonly: config.configReadonly === true,
       allowCli: config.allowCliProviders === true,
     },
+    taskConcurrency: config.taskConcurrency,
   });
   app.recoverInterruptedTurns();
+  app.recoverTasks();
   const server = startServer(config, config.port, app);
   console.log(`Taps server listening on http://${config.host}:${server.port} (schema v${schemaVersion(db)})`);
 

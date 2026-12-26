@@ -4,6 +4,8 @@ import { Router } from "./api/router.ts";
 import { ProviderManager } from "./providers/manager.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
 import { handleRequest } from "./server.ts";
+import { TaskEvents } from "./tasks/events.ts";
+import { TaskRunner } from "./tasks/runner.ts";
 import { TurnRunner } from "./turns/runner.ts";
 
 export interface ProviderManagementOptions {
@@ -18,19 +20,31 @@ export interface AppOptions {
   readonly pingIntervalMs?: number | undefined;
   readonly maxSteps?: number | undefined;
   readonly providerManagement?: ProviderManagementOptions | undefined;
+  readonly taskConcurrency?: number | undefined;
+  readonly maxTaskSteps?: number | undefined;
 }
 
 export interface App {
   fetch(request: Request, server?: Server<undefined>): Response | Promise<Response>;
   shutdown(): Promise<void>;
   recoverInterruptedTurns(): void;
+  recoverTasks(): void;
 }
 
 export function createApp(options: AppOptions): App {
+  const taskEvents = new TaskEvents();
+  const taskRunner = new TaskRunner({
+    db: options.db,
+    providers: options.providers,
+    events: taskEvents,
+    concurrency: options.taskConcurrency,
+    maxSteps: options.maxTaskSteps,
+  });
   const runner = new TurnRunner({
     db: options.db,
     providers: options.providers,
     maxSteps: options.maxSteps,
+    tasks: taskRunner,
   });
   const providerManager = new ProviderManager({
     db: options.db,
@@ -44,6 +58,8 @@ export function createApp(options: AppOptions): App {
     providers: options.providers,
     providerManager,
     runner,
+    tasks: taskRunner,
+    taskEvents,
     pingIntervalMs: options.pingIntervalMs,
   });
   return {
@@ -54,7 +70,10 @@ export function createApp(options: AppOptions): App {
       }
       return handleRequest(request);
     },
-    shutdown: () => runner.shutdown(),
+    shutdown: async () => {
+      await Promise.all([runner.shutdown(), taskRunner.shutdown()]);
+    },
     recoverInterruptedTurns: () => runner.recoverInterruptedTurns(),
+    recoverTasks: () => taskRunner.recover(),
   };
 }

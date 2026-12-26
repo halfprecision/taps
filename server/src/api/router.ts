@@ -9,6 +9,15 @@ import {
   type MemoryPathFilter,
   type ParseResult,
 } from "../domain/memory.ts";
+import {
+  isTaskStatus,
+  parseTaskPrompt,
+  parseTaskTitle,
+  TASK_STATUSES,
+  toTaskListItem,
+  type Task,
+  type TaskStatus,
+} from "../domain/tasks.ts";
 import type { ApiMessage, MessageTurnInfo } from "../domain/types.ts";
 import { toApiMessage } from "../domain/types.ts";
 import type { ProviderManager } from "../providers/manager.ts";
@@ -17,7 +26,10 @@ import * as bots from "../store/bots.ts";
 import * as chats from "../store/chats.ts";
 import * as memory from "../store/memory.ts";
 import * as messages from "../store/messages.ts";
+import * as taskStore from "../store/tasks.ts";
 import * as turns from "../store/turns.ts";
+import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/events.ts";
+import type { TaskRunner } from "../tasks/runner.ts";
 import type { TurnRunner } from "../turns/runner.ts";
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
 import {
@@ -27,7 +39,7 @@ import {
   updateProvider,
   type ProviderRouteDeps,
 } from "./providers.ts";
-import { createTurnStream } from "./sse.ts";
+import { createEventStream, createTurnStream, type EventStream } from "./sse.ts";
 import {
   expectObject,
   invalidRequest,
@@ -46,11 +58,22 @@ export interface RouterDeps {
   readonly providers: ProviderRegistry;
   readonly providerManager: ProviderManager;
   readonly runner: TurnRunner;
+  readonly tasks: TaskRunner;
+  readonly taskEvents: TaskEvents;
   readonly pingIntervalMs?: number | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
 const MEMORY_FIELDS = ["botId", "path", "title", "body"] as const;
+const TASK_FIELDS = ["botId", "title", "prompt", "chatId"] as const;
+
+function taskStreamEvent(task: Task): TaskStreamEvent {
+  const item = toTaskListItem(task);
+  if (task.status === "completed") return { type: "task.completed", task: item };
+  if (task.status === "failed") return { type: "task.failed", task: item };
+  if (task.status === "canceled") return { type: "task.canceled", task: item };
+  return { type: "task.updated", task: item };
+}
 
 function parseOrInvalid<T>(result: ParseResult<T>): T {
   if (!result.ok) throw invalidRequest(result.reason);
@@ -62,6 +85,8 @@ export class Router {
   private readonly providers: ProviderRegistry;
   private readonly providerManager: ProviderManager;
   private readonly runner: TurnRunner;
+  private readonly tasks: TaskRunner;
+  private readonly taskEvents: TaskEvents;
   private readonly pingIntervalMs: number | undefined;
 
   constructor(deps: RouterDeps) {
@@ -69,6 +94,8 @@ export class Router {
     this.providers = deps.providers;
     this.providerManager = deps.providerManager;
     this.runner = deps.runner;
+    this.tasks = deps.tasks;
+    this.taskEvents = deps.taskEvents;
     this.pingIntervalMs = deps.pingIntervalMs;
   }
 
@@ -112,6 +139,11 @@ export class Router {
         if (method === "POST") return this.createChat(request);
         throw methodNotAllowed(["GET", "POST"]);
       }
+      if (resource === "tasks") {
+        if (method === "GET") return this.listTasks(url);
+        if (method === "POST") return this.createTask(request);
+        throw methodNotAllowed(["GET", "POST"]);
+      }
       throw notFound();
     }
 
@@ -120,6 +152,15 @@ export class Router {
         if (method === "PATCH") return updateProvider(request, id, this.providerRouteDeps());
         if (method === "DELETE") return deleteProvider(request, id, this.providerRouteDeps());
         throw methodNotAllowed(["PATCH", "DELETE"]);
+      }
+      if (resource === "tasks") {
+        if (id === "events") {
+          if (method !== "GET") throw methodNotAllowed(["GET"]);
+          return this.allTaskStream(url, request, server);
+        }
+        if (method === "GET") return this.getTask(id);
+        if (method === "DELETE") return this.deleteTask(id);
+        throw methodNotAllowed(["GET", "DELETE"]);
       }
       if (resource === "bots") {
         if (method === "GET") return this.getBot(id);
@@ -146,11 +187,23 @@ export class Router {
       throw methodNotAllowed(["GET", "POST"]);
     }
 
+    if (segments.length === 4 && resource === "tasks" && id !== undefined && sub !== undefined) {
+      if (sub === "cancel") {
+        if (method !== "POST") throw methodNotAllowed(["POST"]);
+        return this.cancelTask(id);
+      }
+      if (sub === "events") {
+        if (method !== "GET") throw methodNotAllowed(["GET"]);
+        return this.taskStream(id, request, server);
+      }
+      throw notFound();
+    }
+
     throw notFound();
   }
 
   private providerRouteDeps(): ProviderRouteDeps {
-    return { db: this.db, registry: this.providers, manager: this.providerManager };
+    return { db: this.db, registry: this.providers, manager: this.providerManager, tasks: this.tasks };
   }
 
   private getBot(id: string): Response {
@@ -292,6 +345,142 @@ export class Router {
   private deleteMemory(id: string): Response {
     if (!memory.removeMemoryNode(this.db, id)) throw notFound();
     return new Response(null, { status: 204 });
+  }
+
+  private listTasks(url: URL): Response {
+    const statusRaw = readQueryParam(url.searchParams, "status");
+    let status: TaskStatus | undefined;
+    if (statusRaw !== undefined) {
+      if (!isTaskStatus(statusRaw)) {
+        throw invalidRequest(`Query parameter "status" must be one of ${TASK_STATUSES.join(", ")}.`);
+      }
+      status = statusRaw;
+    }
+    const botId = readQueryParam(url.searchParams, "botId");
+    const chatId = readQueryParam(url.searchParams, "chatId");
+    const limit = readLimit(url.searchParams);
+    return Response.json({ tasks: taskStore.listTasks(this.db, { status, botId, chatId, limit }) });
+  }
+
+  private async createTask(request: Request): Promise<Response> {
+    const body = expectObject(await readJsonBody(request));
+    rejectUnknownFields(body, TASK_FIELDS);
+    const botId = readRequiredString(body, "botId", 1, 200);
+    const title = parseOrInvalid(parseTaskTitle(body["title"]));
+    const prompt = parseOrInvalid(parseTaskPrompt(body["prompt"]));
+    const rawChatId = body["chatId"];
+    let chatId: string | null = null;
+    if (rawChatId !== undefined && rawChatId !== null) {
+      if (typeof rawChatId !== "string") {
+        throw invalidRequest('Field "chatId" must be a string or null.');
+      }
+      const trimmed = rawChatId.trim();
+      if (trimmed.length < 1 || trimmed.length > 200) {
+        throw invalidRequest('Field "chatId" must be 1 to 200 characters or null.');
+      }
+      chatId = trimmed;
+    }
+    if (bots.getBot(this.db, botId) === null) throw notFound();
+    if (chatId !== null) {
+      const chat = chats.getChat(this.db, chatId);
+      if (chat === null) throw notFound();
+      if (chat.botId !== botId) throw invalidRequest("The chat belongs to another bot.");
+    }
+    const task = this.tasks.create({ botId, chatId, title, prompt });
+    return Response.json({ task }, { status: 201 });
+  }
+
+  private getTask(id: string): Response {
+    const task = taskStore.getTask(this.db, id);
+    if (task === null) throw notFound();
+    const events = taskStore.listTaskEvents(this.db, id, 200);
+    return Response.json({ task, events });
+  }
+
+  private deleteTask(id: string): Response {
+    if (!this.tasks.remove(id)) throw notFound();
+    return new Response(null, { status: 204 });
+  }
+
+  private cancelTask(id: string): Response {
+    const task = this.tasks.cancel(id);
+    if (task === null) throw notFound();
+    return Response.json({ task });
+  }
+
+  private allTaskStream(url: URL, request: Request, server?: Server<undefined>): Response {
+    const botId = readQueryParam(url.searchParams, "botId");
+    const chatId = readQueryParam(url.searchParams, "chatId");
+    const filter: TaskEventFilter = {
+      ...(botId === undefined ? {} : { botId }),
+      ...(chatId === undefined ? {} : { chatId }),
+    };
+    return this.openTaskEventStream(request, server, filter, false);
+  }
+
+  private taskStream(id: string, request: Request, server?: Server<undefined>): Response {
+    if (taskStore.getTask(this.db, id) === null) throw notFound();
+    return this.openTaskEventStream(request, server, { taskId: id }, true, () => {
+      const task = taskStore.getTask(this.db, id);
+      return task === null ? undefined : taskStreamEvent(task);
+    });
+  }
+
+  private openTaskEventStream(
+    request: Request,
+    server: Server<undefined> | undefined,
+    filter: TaskEventFilter,
+    closeOnFinal: boolean,
+    initial?: () => TaskStreamEvent | undefined,
+  ): Response {
+    let unsubscribe: (() => void) | null = null;
+    let cleaned = false;
+    let stream: EventStream<TaskStreamEvent> | null = null;
+
+    function cleanup(): void {
+      if (cleaned) return;
+      cleaned = true;
+      request.signal.removeEventListener("abort", onRequestAbort);
+      unsubscribe?.();
+      unsubscribe = null;
+    }
+
+    function onRequestAbort(): void {
+      stream?.dispose();
+      cleanup();
+    }
+
+    const created = createEventStream<TaskStreamEvent>({
+      pingIntervalMs: this.pingIntervalMs,
+      openComment: "connected",
+      isLast: (event) =>
+        closeOnFinal &&
+        (event.type === "task.completed" || event.type === "task.failed" || event.type === "task.canceled"),
+      onCancel: cleanup,
+      onClose: cleanup,
+    });
+    stream = created;
+    if (!cleaned) {
+      unsubscribe = this.taskEvents.subscribe(filter, {
+        onEvent: (event) => {
+          created.emit(event);
+        },
+        onClose: () => {
+          created.dispose();
+          cleanup();
+        },
+      });
+    }
+    if (!cleaned) {
+      if (request.signal.aborted) onRequestAbort();
+      else request.signal.addEventListener("abort", onRequestAbort);
+      if (initial !== undefined) {
+        const event = initial();
+        if (event !== undefined) created.emit(event);
+      }
+    }
+    server?.timeout(request, 0);
+    return created.response;
   }
 
   private listMessages(url: URL, chatId: string): Response {

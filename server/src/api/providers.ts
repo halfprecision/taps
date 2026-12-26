@@ -5,6 +5,7 @@ import { isCliKind, type ProviderManager } from "../providers/manager.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
 import type { ProviderInfo } from "../providers/types.ts";
 import * as store from "../store/providers.ts";
+import type { TaskRunner } from "../tasks/runner.ts";
 import type { ManagedProvider, ManagedProviderKind } from "../store/providers.ts";
 import { ApiError, notFound } from "./errors.ts";
 import {
@@ -20,6 +21,7 @@ export interface ProviderRouteDeps {
   readonly db: Database;
   readonly registry: ProviderRegistry;
   readonly manager: ProviderManager;
+  readonly tasks: Pick<TaskRunner, "usesProvider">;
 }
 
 const KINDS: readonly ManagedProviderKind[] = ["chat-completions", "codex-cli", "claude-cli", "vibe-cli"];
@@ -275,6 +277,13 @@ export function deleteProvider(request: Request, id: string, deps: ProviderRoute
   }
   if (use.runningTurns > 0) {
     throw new ApiError(409, "provider_in_use", "This provider is answering right now. Try again in a moment.");
+  }
+  if (deps.tasks.usesProvider(id)) {
+    throw new ApiError(
+      409,
+      "provider_in_use",
+      "A background task is using this provider. Try again when it has finished.",
+    );
   }
   store.removeProvider(deps.db, id);
   deps.manager.drop(id);

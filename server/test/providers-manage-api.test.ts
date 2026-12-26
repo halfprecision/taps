@@ -200,10 +200,20 @@ async function startUpstream(options: UpstreamOptions): Promise<{ url: string; r
       });
       options.onRequest?.();
       if (options.gate !== undefined) await options.gate;
-      const args = JSON.stringify({ text: options.text });
+      const tools = body["tools"];
+      const isTask =
+        Array.isArray(tools) &&
+        tools.some((tool) => {
+          if (typeof tool !== "object" || tool === null) return false;
+          const fn = (tool as Record<string, unknown>)["function"];
+          if (typeof fn !== "object" || fn === null) return false;
+          return (fn as Record<string, unknown>)["name"] === "finish_task";
+        });
+      const name = isTask ? "finish_task" : "send_message";
+      const args = JSON.stringify(isTask ? { result: options.text } : { text: options.text });
       return sseResponse([
         sseChunk({
-          tool_calls: [{ index: 0, id: "call_0", function: { name: "send_message", arguments: args } }],
+          tool_calls: [{ index: 0, id: "call_0", function: { name, arguments: args } }],
         }),
         sseChunk({}, "tool_calls"),
         "data: [DONE]\n\n",
@@ -1005,5 +1015,72 @@ describe("managed providers API", () => {
     const del = await deleteReq(h.base, "/v1/providers/configed", { Authorization: `Bearer ${token}` });
     expect(del.status).toBe(403);
     expect(await del.json()).toEqual({ error: "config_readonly", message: "Provider settings are read-only on this server." });
+  });
+
+  test("delete refuses a provider used by a running background task", async () => {
+    let releaseGate: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    let requestSeen: () => void = () => {};
+    const seen = new Promise<void>((resolve) => {
+      requestSeen = resolve;
+    });
+    const upstream = await startUpstream({ text: "task done", gate, onRequest: () => requestSeen() });
+    const h = await startHarness({
+      providers: new ProviderRegistry([new MockDriver([{ events: sendMessageCall("mock") }])]),
+    });
+    const created = await postJson(h.base, "/v1/providers", {
+      kind: "chat-completions",
+      name: "Task API",
+      baseUrl: `${upstream.url}/v1`,
+    });
+    expect(created.status).toBe(201);
+    const botResponse = await postJson(h.base, "/v1/bots", {
+      name: "Task Bot",
+      provider: "task-api",
+      model: "m",
+    });
+    expect(botResponse.status).toBe(201);
+    const bot = ((await botResponse.json()) as { bot: Bot }).bot;
+    const taskResponse = await postJson(h.base, "/v1/tasks", {
+      botId: bot.id,
+      title: "Background task",
+      prompt: "Do the work.",
+    });
+    expect(taskResponse.status).toBe(201);
+    const task = ((await taskResponse.json()) as { task: { id: string; status: string } }).task;
+    expect(task.status).toBe("queued");
+
+    await seen;
+    expect((await patchJson(h.base, `/v1/bots/${bot.id}`, { provider: "mock" })).status).toBe(200);
+    const refused = await deleteReq(h.base, "/v1/providers/task-api");
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      error: "provider_in_use",
+      message: "A background task is using this provider. Try again when it has finished.",
+    });
+    expect(await providerEntry(h.base, "task-api")).toMatchObject({ id: "task-api", source: "managed" });
+
+    releaseGate();
+    const deadline = Date.now() + 5000;
+    let status = "";
+    while (Date.now() < deadline) {
+      const response = await fetch(`${h.base}/v1/tasks/${task.id}`);
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { task: { status: string; result: string | null } };
+      status = body.task.status;
+      if (status === "completed") {
+        expect(body.task.result).toBe("task done");
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(status).toBe("completed");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const deleted = await deleteReq(h.base, "/v1/providers/task-api");
+    expect(deleted.status).toBe(204);
+    expect(await providerEntry(h.base, "task-api")).toBeUndefined();
   });
 });

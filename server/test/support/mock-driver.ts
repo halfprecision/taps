@@ -12,6 +12,8 @@ export interface MockCall {
   readonly gate?: Promise<void>;
   readonly gateAfter?: boolean;
   readonly ignoreSignal?: boolean;
+  readonly onStart?: () => void;
+  readonly onEnd?: () => void;
 }
 
 function raceGate(gate: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -41,26 +43,31 @@ export class MockDriver implements ProviderDriver {
     const index = this.requests.length;
     this.requests.push(request);
     const call = this.calls[Math.min(index, this.calls.length - 1)] ?? {};
+    call.onStart?.();
     return this.run(call, signal);
   }
 
   private async *run(call: MockCall, signal: AbortSignal): AsyncIterable<ProviderEvent> {
-    const waitGate = async (): Promise<void> => {
-      if (call.gate === undefined) return;
-      if (call.ignoreSignal === true) {
-        await call.gate;
-      } else {
-        await raceGate(call.gate, signal);
+    try {
+      const waitGate = async (): Promise<void> => {
+        if (call.gate === undefined) return;
+        if (call.ignoreSignal === true) {
+          await call.gate;
+        } else {
+          await raceGate(call.gate, signal);
+          if (signal.aborted) throw signal.reason;
+        }
+      };
+      if (call.gateAfter !== true) await waitGate();
+      for (const event of call.events ?? []) {
         if (signal.aborted) throw signal.reason;
+        yield event;
       }
-    };
-    if (call.gateAfter !== true) await waitGate();
-    for (const event of call.events ?? []) {
-      if (signal.aborted) throw signal.reason;
-      yield event;
+      if (call.gateAfter === true) await waitGate();
+      if (call.error !== undefined) throw call.error;
+    } finally {
+      call.onEnd?.();
     }
-    if (call.gateAfter === true) await waitGate();
-    if (call.error !== undefined) throw call.error;
   }
 }
 

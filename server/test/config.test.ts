@@ -82,4 +82,18 @@ describe("loadConfig", () => {
       }
     }
   });
+
+  test("reads task concurrency and leaves it out when blank or unset", () => {
+    expect(loadConfig({ TAPS_TASK_CONCURRENCY: "3" }).taskConcurrency).toBe(3);
+    expect("taskConcurrency" in loadConfig({})).toBe(false);
+    expect("taskConcurrency" in loadConfig({ TAPS_TASK_CONCURRENCY: "" })).toBe(false);
+    expect("taskConcurrency" in loadConfig({ TAPS_TASK_CONCURRENCY: "   " })).toBe(false);
+    expect(loadConfig({ TAPS_TASK_CONCURRENCY: "" })).toEqual(DEFAULT_CONFIG);
+  });
+
+  test("rejects a task concurrency outside 2 to 4 or not a whole number", () => {
+    for (const value of ["1", "5", "0", "-2", "2.5", "two", "3x"]) {
+      expect(() => loadConfig({ TAPS_TASK_CONCURRENCY: value })).toThrow(ConfigError);
+    }
+  });
 });
