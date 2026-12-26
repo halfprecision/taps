@@ -345,3 +345,199 @@ func turnFailedSSE(
         fields: "\"turnId\":\"\(turnId)\",\"error\":{\"code\":\"provider_error\",\"message\":\"\(jsonEscape(errorMessage))\"}"
     )
 }
+
+func fixtureJSONString(_ value: String?) -> String {
+    guard let value else {
+        return "null"
+    }
+    return "\"\(jsonEscape(value))\""
+}
+
+func fixtureTask(
+    id: String = "t1",
+    botId: String = "b1",
+    chatId: String? = nil,
+    title: String = "Task",
+    status: TaskStatus = .queued,
+    summary: String? = nil,
+    error: TaskFailure? = nil,
+    created: TimeInterval = 1700000000,
+    updated: TimeInterval? = nil,
+    started: TimeInterval? = nil,
+    completed: TimeInterval? = nil
+) -> TaskListItem {
+    TaskListItem(
+        id: id,
+        botId: botId,
+        chatId: chatId,
+        title: title,
+        status: status,
+        summary: summary,
+        error: error,
+        createdAt: testDate(created),
+        updatedAt: testDate(updated ?? created),
+        startedAt: started.map(testDate),
+        completedAt: completed.map(testDate)
+    )
+}
+
+func fixtureTaskRecord(
+    id: String = "t1",
+    botId: String = "b1",
+    chatId: String? = nil,
+    title: String = "Task",
+    status: TaskStatus = .queued,
+    summary: String? = nil,
+    error: TaskFailure? = nil,
+    created: TimeInterval = 1700000000,
+    updated: TimeInterval? = nil,
+    started: TimeInterval? = nil,
+    completed: TimeInterval? = nil,
+    prompt: String = "Do the thing",
+    result: String? = nil
+) -> TaskRecord {
+    TaskRecord(
+        item: fixtureTask(
+            id: id,
+            botId: botId,
+            chatId: chatId,
+            title: title,
+            status: status,
+            summary: summary,
+            error: error,
+            created: created,
+            updated: updated,
+            started: started,
+            completed: completed
+        ),
+        prompt: prompt,
+        result: result
+    )
+}
+
+func fixtureTaskJSON(
+    id: String = "t1",
+    botId: String = "b1",
+    chatId: String? = nil,
+    title: String = "Task",
+    status: String = "queued",
+    summary: String? = nil,
+    error: TaskFailure? = nil,
+    createdAt: String = "2023-11-14T22:13:20Z",
+    updatedAt: String = "2023-11-14T22:13:20Z",
+    startedAt: String? = nil,
+    completedAt: String? = nil
+) -> String {
+    let errorJSON: String
+    if let error {
+        errorJSON = "{\"code\":\"\(jsonEscape(error.code))\",\"message\":\"\(jsonEscape(error.message))\"}"
+    } else {
+        errorJSON = "null"
+    }
+    return "{\"id\":\"\(jsonEscape(id))\",\"botId\":\"\(jsonEscape(botId))\",\"chatId\":\(fixtureJSONString(chatId)),\"title\":\"\(jsonEscape(title))\",\"status\":\"\(jsonEscape(status))\",\"summary\":\(fixtureJSONString(summary)),\"error\":\(errorJSON),\"createdAt\":\"\(createdAt)\",\"updatedAt\":\"\(updatedAt)\",\"startedAt\":\(fixtureJSONString(startedAt)),\"completedAt\":\(fixtureJSONString(completedAt))}"
+}
+
+func fixtureTaskRecordJSON(
+    id: String = "t1",
+    botId: String = "b1",
+    chatId: String? = nil,
+    title: String = "Task",
+    status: String = "queued",
+    summary: String? = nil,
+    error: TaskFailure? = nil,
+    createdAt: String = "2023-11-14T22:13:20Z",
+    updatedAt: String = "2023-11-14T22:13:20Z",
+    startedAt: String? = nil,
+    completedAt: String? = nil,
+    prompt: String = "Do the thing",
+    result: String? = nil
+) -> String {
+    let item = fixtureTaskJSON(
+        id: id,
+        botId: botId,
+        chatId: chatId,
+        title: title,
+        status: status,
+        summary: summary,
+        error: error,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        startedAt: startedAt,
+        completedAt: completedAt
+    )
+    return String(item.dropLast()) + ",\"prompt\":\"\(jsonEscape(prompt))\",\"result\":\(fixtureJSONString(result))}"
+}
+
+func fixtureTaskEvent(
+    id: Int = 1,
+    taskId: String = "t1",
+    kind: TaskEventRecord.Kind = .created,
+    message: String = "",
+    created: TimeInterval = 1700000000
+) -> TaskEventRecord {
+    TaskEventRecord(
+        id: id,
+        taskId: taskId,
+        kind: kind,
+        message: message,
+        createdAt: testDate(created)
+    )
+}
+
+func fixtureTaskEventJSON(
+    id: Int = 1,
+    taskId: String = "t1",
+    type: String = "created",
+    message: String = "",
+    createdAt: String = "2023-11-14T22:13:20Z"
+) -> String {
+    return "{\"id\":\(id),\"taskId\":\"\(jsonEscape(taskId))\",\"type\":\"\(jsonEscape(type))\",\"message\":\"\(jsonEscape(message))\",\"createdAt\":\"\(createdAt)\"}"
+}
+
+func taskSSE(id: Int = 1, type: String, fields: String) -> Data {
+    return fixtureSSE(id: id, type: type, fields: fields)
+}
+
+func taskCreatedSSE(id: Int = 1, taskJSON: String) -> Data {
+    return taskSSE(id: id, type: "task.created", fields: "\"task\":\(taskJSON)")
+}
+
+func taskUpdatedSSE(id: Int = 1, taskJSON: String) -> Data {
+    return taskSSE(id: id, type: "task.updated", fields: "\"task\":\(taskJSON)")
+}
+
+func taskCompletedSSE(id: Int = 1, taskJSON: String) -> Data {
+    return taskSSE(id: id, type: "task.completed", fields: "\"task\":\(taskJSON)")
+}
+
+func taskFailedSSE(id: Int = 1, taskJSON: String) -> Data {
+    return taskSSE(id: id, type: "task.failed", fields: "\"task\":\(taskJSON)")
+}
+
+func taskCanceledSSE(id: Int = 1, taskJSON: String) -> Data {
+    return taskSSE(id: id, type: "task.canceled", fields: "\"task\":\(taskJSON)")
+}
+
+func taskProgressSSE(
+    id: Int = 1,
+    taskId: String = "t1",
+    botId: String = "b1",
+    chatId: String? = nil,
+    eventId: Int = 1,
+    kind: String = "progress",
+    message: String = "Working",
+    createdAt: String = "2023-11-14T22:13:20Z"
+) -> Data {
+    let event = fixtureTaskEventJSON(
+        id: eventId,
+        taskId: taskId,
+        type: kind,
+        message: message,
+        createdAt: createdAt
+    )
+    return taskSSE(
+        id: id,
+        type: "task.progress",
+        fields: "\"taskId\":\"\(jsonEscape(taskId))\",\"botId\":\"\(jsonEscape(botId))\",\"chatId\":\(fixtureJSONString(chatId)),\"event\":\(event)"
+    )
+}

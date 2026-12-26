@@ -1108,4 +1108,332 @@ struct TapsClientTests {
             "attachmentIds": .array([.string("a1")]),
         ])
     }
+
+    @Test func taskModelsDecodeListItemsRecordsEventsAndUnknowns() throws {
+        let withValuesJSON = fixtureTaskJSON(
+            id: "t2",
+            botId: "b1",
+            chatId: "c1",
+            title: "Work",
+            status: "waiting_approval",
+            summary: "Summary",
+            error: TaskFailure(code: "provider_error", message: "Boom"),
+            createdAt: "2026-01-02T03:04:05.123Z",
+            updatedAt: "2026-01-02T03:04:06Z",
+            startedAt: "2026-01-02T03:04:05.500Z",
+            completedAt: "2026-01-02T03:04:07Z"
+        )
+        let created = try Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            .parse("2026-01-02T03:04:05.123Z")
+        let updated = try Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+            .parse("2026-01-02T03:04:06Z")
+        let started = try Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            .parse("2026-01-02T03:04:05.500Z")
+        let completed = try Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+            .parse("2026-01-02T03:04:07Z")
+        let withValues = try decodeModel(TaskListItem.self, from: withValuesJSON)
+        #expect(withValues == TaskListItem(
+            id: "t2",
+            botId: "b1",
+            chatId: "c1",
+            title: "Work",
+            status: .waitingApproval,
+            summary: "Summary",
+            error: TaskFailure(code: "provider_error", message: "Boom"),
+            createdAt: created,
+            updatedAt: updated,
+            startedAt: started,
+            completedAt: completed
+        ))
+
+        let withNulls = try decodeModel(TaskListItem.self, from: fixtureTaskJSON())
+        #expect(withNulls == fixtureTask())
+        #expect(withNulls.chatId == nil)
+        #expect(withNulls.summary == nil)
+        #expect(withNulls.error == nil)
+        #expect(withNulls.startedAt == nil)
+        #expect(withNulls.completedAt == nil)
+
+        let unknownStatus = try decodeModel(TaskStatus.self, from: #""paused""#)
+        #expect(unknownStatus == .unknown)
+        #expect(!unknownStatus.isFinished)
+        #expect(TaskStatus.completed.isFinished)
+        #expect(TaskStatus.failed.isFinished)
+        #expect(TaskStatus.canceled.isFinished)
+        #expect(!TaskStatus.queued.isFinished)
+        #expect(!TaskStatus.running.isFinished)
+        #expect(!TaskStatus.waitingApproval.isFinished)
+
+        let recordJSON = fixtureTaskRecordJSON(
+            id: "t1",
+            status: "completed",
+            prompt: "Do it",
+            result: "Done"
+        )
+        let record = try decodeModel(TaskRecord.self, from: recordJSON)
+        #expect(record.item == fixtureTask(id: "t1", status: .completed))
+        #expect(record.prompt == "Do it")
+        #expect(record.result == "Done")
+        #expect(record.id == "t1")
+
+        let nullResult = try decodeModel(TaskRecord.self, from: fixtureTaskRecordJSON(result: nil))
+        #expect(nullResult.result == nil)
+
+        let eventJSON = fixtureTaskEventJSON(
+            id: 3,
+            taskId: "t1",
+            type: "progress",
+            message: "Working"
+        )
+        let event = try decodeModel(TaskEventRecord.self, from: eventJSON)
+        #expect(event == fixtureTaskEvent(
+            id: 3,
+            taskId: "t1",
+            kind: .progress,
+            message: "Working"
+        ))
+        let unknownEvent = try decodeModel(
+            TaskEventRecord.self,
+            from: fixtureTaskEventJSON(id: 4, taskId: "t1", type: "future", message: "Hm")
+        )
+        #expect(unknownEvent.kind == .unknown)
+        #expect(unknownEvent.id == 4)
+
+        let detailJSON = "{\"task\":\(recordJSON),\"events\":[\(eventJSON)]}"
+        let detail = try decodeModel(TaskDetail.self, from: detailJSON)
+        #expect(detail.task == record)
+        #expect(detail.events == [event])
+    }
+
+    @Test func taskRequestsQueriesCreateCancelAndStreams() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let recordJSON = fixtureTaskRecordJSON(id: "t1", status: "queued")
+        let detailJSON = "{\"task\":\(recordJSON),\"events\":[]}"
+        let transport = ScriptedTransport(
+            data: { request in
+                switch (request.method, request.url.path) {
+                case ("GET", "/v1/tasks"):
+                    return (
+                        Data("{\"tasks\":[\(fixtureTaskJSON())]}".utf8),
+                        makeHTTPResponse(url: request.url)
+                    )
+                case ("GET", "/v1/tasks/t1"):
+                    return (Data(detailJSON.utf8), makeHTTPResponse(url: request.url))
+                case ("POST", "/v1/tasks"):
+                    return (
+                        Data("{\"task\":\(recordJSON)}".utf8),
+                        makeHTTPResponse(url: request.url, status: 201)
+                    )
+                case ("POST", "/v1/tasks/t1/cancel"):
+                    return (
+                        Data("{\"task\":\(recordJSON)}".utf8),
+                        makeHTTPResponse(url: request.url)
+                    )
+                default:
+                    return (Data("{}".utf8), makeHTTPResponse(url: request.url))
+                }
+            },
+            stream: { request in
+                return makeStreamingResponse(
+                    url: request.url,
+                    chunks: [taskCompletedSSE(taskJSON: fixtureTaskJSON(status: "completed"))]
+                )
+            }
+        )
+        let client = TapsClient(address: address, transport: transport)
+
+        let unfiltered = try await client.listTasks()
+        #expect(unfiltered == [fixtureTask()])
+        let filtered = try await client.listTasks(
+            botId: "b 1&2",
+            status: .waitingApproval,
+            limit: 200
+        )
+        #expect(filtered == [fixtureTask()])
+
+        let detail = try await client.getTask(id: "t1")
+        #expect(detail.task.item == fixtureTask())
+        #expect(detail.events.isEmpty)
+
+        let createdWithoutChat = try await client.createTask(
+            botId: "b1",
+            title: "Task",
+            prompt: "Do the thing"
+        )
+        #expect(createdWithoutChat.item == fixtureTask())
+        let createdWithChat = try await client.createTask(
+            botId: "b1",
+            title: "Task",
+            prompt: "Do the thing",
+            chatId: "c1"
+        )
+        #expect(createdWithChat.prompt == "Do the thing")
+
+        let cancelled = try await client.cancelTask(id: "t1")
+        #expect(cancelled.id == "t1")
+
+        let taskStream = try await client.streamTaskEvents(id: "t1")
+        var taskEvents: [TaskStreamEvent] = []
+        for try await event in taskStream {
+            taskEvents.append(event)
+        }
+        #expect(taskEvents == [.completed(fixtureTask(status: .completed))])
+
+        let allStream = try await client.streamAllTaskEvents(botId: "b 1")
+        allStream.stop()
+
+        let requests = transport.requests
+        #expect(requests.count == 8)
+
+        #expect(requests[0].method == "GET")
+        #expect(requests[0].url.path == "/v1/tasks")
+        #expect(requests[0].url.query == nil)
+
+        #expect(requests[1].method == "GET")
+        #expect(requests[1].url.path == "/v1/tasks")
+        let query = try #require(URLComponents(url: requests[1].url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(query.count == 3)
+        #expect(query[0].name == "botId")
+        #expect(query[0].value == "b 1&2")
+        #expect(query[1].name == "status")
+        #expect(query[1].value == "waiting_approval")
+        #expect(query[2].name == "limit")
+        #expect(query[2].value == "200")
+
+        #expect(requests[2].method == "GET")
+        #expect(requests[2].url.path == "/v1/tasks/t1")
+        #expect(requests[2].body.isEmpty)
+
+        #expect(requests[3].method == "POST")
+        #expect(requests[3].url.path == "/v1/tasks")
+        #expect(requests[3].headers["Content-Type"] == "application/json")
+        let firstBody = try decodeJSONObject(requests[3].body)
+        #expect(firstBody == [
+            "botId": .string("b1"),
+            "title": .string("Task"),
+            "prompt": .string("Do the thing"),
+        ])
+        #expect(firstBody["chatId"] == nil)
+
+        let secondBody = try decodeJSONObject(requests[4].body)
+        #expect(secondBody == [
+            "botId": .string("b1"),
+            "title": .string("Task"),
+            "prompt": .string("Do the thing"),
+            "chatId": .string("c1"),
+        ])
+
+        #expect(requests[5].method == "POST")
+        #expect(requests[5].url.path == "/v1/tasks/t1/cancel")
+        #expect(requests[5].body.isEmpty)
+        #expect(requests[5].headers["Content-Type"] == nil)
+
+        #expect(requests[6].method == "GET")
+        #expect(requests[6].url.path == "/v1/tasks/t1/events")
+        #expect(requests[6].url.query == nil)
+        #expect(requests[6].headers["Accept"] == "text/event-stream")
+        #expect(requests[6].timeoutInterval == 60)
+
+        #expect(requests[7].method == "GET")
+        #expect(requests[7].url.path == "/v1/tasks/events")
+        let streamQuery = try #require(URLComponents(url: requests[7].url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(streamQuery.count == 1)
+        #expect(streamQuery[0].name == "botId")
+        #expect(streamQuery[0].value == "b 1")
+        #expect(requests[7].headers["Accept"] == "text/event-stream")
+        #expect(requests[7].timeoutInterval == 60)
+    }
+
+    @Test func taskErrorsMapToTapsClientErrors() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+
+        let conflictTransport = ScriptedTransport(data: { request in
+            return (
+                Data(#"{"error":"task_finished","message":"The task has already finished."}"#.utf8),
+                makeHTTPResponse(url: request.url, status: 409)
+            )
+        })
+        let conflictClient = TapsClient(address: address, transport: conflictTransport)
+        do {
+            _ = try await conflictClient.cancelTask(id: "t1")
+            Issue.record("Expected task_finished")
+        } catch let error as TapsClientError {
+            #expect(error == .server(
+                status: 409,
+                code: "task_finished",
+                message: "The task has already finished."
+            ))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        let notFoundTransport = ScriptedTransport(data: { request in
+            return (
+                Data(#"{"error":"not_found","message":"Not found."}"#.utf8),
+                makeHTTPResponse(url: request.url, status: 404)
+            )
+        })
+        let notFoundClient = TapsClient(address: address, transport: notFoundTransport)
+        do {
+            _ = try await notFoundClient.getTask(id: "missing")
+            Issue.record("Expected not found")
+        } catch let error as TapsClientError {
+            #expect(error == .server(status: 404, code: "not_found", message: "Not found."))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        let badRequestTransport = ScriptedTransport(data: { request in
+            return (
+                Data(#"{"error":"invalid_request","message":"Bad."}"#.utf8),
+                makeHTTPResponse(url: request.url, status: 400)
+            )
+        })
+        let badRequestClient = TapsClient(address: address, transport: badRequestTransport)
+        do {
+            _ = try await badRequestClient.listTasks()
+            Issue.record("Expected bad request")
+        } catch let error as TapsClientError {
+            #expect(error == .server(status: 400, code: "invalid_request", message: "Bad."))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        let offlineTransport = ScriptedTransport(data: { _ in
+            throw URLError(.cannotConnectToHost)
+        })
+        let offlineClient = TapsClient(address: address, transport: offlineTransport)
+        do {
+            _ = try await offlineClient.listTasks()
+            Issue.record("Expected unreachable")
+        } catch let error as TapsClientError {
+            #expect(error == .unreachable(.cannotConnectToHost))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
+    @Test func taskStreamJSON404IsServerError() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let recorder = CancelRecorder()
+        let transport = ScriptedTransport(stream: { request in
+            return makeStreamingResponse(
+                url: request.url,
+                status: 404,
+                headers: ["Content-Type": "application/json"],
+                chunks: [Data(#"{"error":"not_found","message":"Not found."}"#.utf8)],
+                cancel: { recorder.cancel() }
+            )
+        })
+        let client = TapsClient(address: address, transport: transport)
+        do {
+            _ = try await client.streamTaskEvents(id: "missing")
+            Issue.record("Expected server error")
+        } catch let error as TapsClientError {
+            #expect(error == .server(status: 404, code: "not_found", message: "Not found."))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(recorder.wasCancelled)
+    }
 }

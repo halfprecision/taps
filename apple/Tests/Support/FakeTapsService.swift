@@ -53,6 +53,28 @@ struct ProviderDeleteCall: Equatable, Sendable {
     let adminToken: String?
 }
 
+struct TaskListCall: Equatable, Sendable {
+    let botId: String?
+    let status: TaskStatus?
+    let limit: Int?
+}
+
+struct TaskCreateCall: Equatable, Sendable {
+    let botId: String
+    let title: String
+    let prompt: String
+    let chatId: String?
+}
+
+enum TaskServiceCall: Equatable, Sendable {
+    case list(botId: String?, status: TaskStatus?, limit: Int?)
+    case get(id: String)
+    case create(botId: String, title: String, prompt: String, chatId: String?)
+    case cancel(id: String)
+    case streamTask(id: String)
+    case streamAll(botId: String?)
+}
+
 final class AsyncGate: Sendable {
     private struct State: Sendable {
         var isOpen = false
@@ -146,7 +168,33 @@ final class FakeTapsService: TapsService {
         var deleteProviderError: TapsClientError?
     }
 
+    private struct TaskState: Sendable {
+        var listValue: [TaskListItem] = []
+        var listError: TapsClientError?
+        var listHandler: (@Sendable (String?, TaskStatus?, Int?) async throws -> [TaskListItem])?
+        var listGate: AsyncGate?
+        var detailValue: TaskDetail?
+        var detailError: TapsClientError?
+        var detailHandler: (@Sendable (String) async throws -> TaskDetail)?
+        var detailGate: AsyncGate?
+        var createValue: TaskRecord?
+        var createError: TapsClientError?
+        var createHandler: (@Sendable (String, String, String, String?) async throws -> TaskRecord)?
+        var createGate: AsyncGate?
+        var cancelValue: TaskRecord?
+        var cancelError: TapsClientError?
+        var cancelHandler: (@Sendable (String) async throws -> TaskRecord)?
+        var cancelGate: AsyncGate?
+        var taskStreamPlans: [StreamPlan] = []
+        var taskStreamGate: AsyncGate?
+        var allTaskStreamPlans: [StreamPlan] = []
+        var allTaskStreamGate: AsyncGate?
+        var calls: [TaskServiceCall] = []
+        var cancelCalls: [String] = []
+    }
+
     private let extra = Mutex(ExtraState())
+    private let taskExtra = Mutex(TaskState())
 
     init(
         providers: [Provider] = [],
@@ -639,6 +687,311 @@ final class FakeTapsService: TapsService {
         }
     }
 
+    var taskCalls: [TaskServiceCall] {
+        taskExtra.withLock { $0.calls }
+    }
+
+    var cancelTaskCalls: [String] {
+        taskExtra.withLock { $0.cancelCalls }
+    }
+
+    var taskListCalls: [TaskListCall] {
+        taskExtra.withLock { state in
+            var calls: [TaskListCall] = []
+            for call in state.calls {
+                if case .list(let botId, let status, let limit) = call {
+                    calls.append(TaskListCall(botId: botId, status: status, limit: limit))
+                }
+            }
+            return calls
+        }
+    }
+
+    var taskGetCalls: [String] {
+        taskExtra.withLock { state in
+            var calls: [String] = []
+            for call in state.calls {
+                if case .get(let id) = call {
+                    calls.append(id)
+                }
+            }
+            return calls
+        }
+    }
+
+    var taskCreateCalls: [TaskCreateCall] {
+        taskExtra.withLock { state in
+            var calls: [TaskCreateCall] = []
+            for call in state.calls {
+                if case .create(let botId, let title, let prompt, let chatId) = call {
+                    calls.append(TaskCreateCall(botId: botId, title: title, prompt: prompt, chatId: chatId))
+                }
+            }
+            return calls
+        }
+    }
+
+    var taskStreamCalls: [String] {
+        taskExtra.withLock { state in
+            var calls: [String] = []
+            for call in state.calls {
+                if case .streamTask(let id) = call {
+                    calls.append(id)
+                }
+            }
+            return calls
+        }
+    }
+
+    var allTaskStreamCalls: [String?] {
+        taskExtra.withLock { state in
+            var calls: [String?] = []
+            for call in state.calls {
+                if case .streamAll(let botId) = call {
+                    calls.append(botId)
+                }
+            }
+            return calls
+        }
+    }
+
+    func setTasks(_ tasks: [TaskListItem]) {
+        taskExtra.withLock { $0.listValue = tasks }
+    }
+
+    func setTasksError(_ error: TapsClientError?) {
+        taskExtra.withLock { $0.listError = error }
+    }
+
+    func setTasksHandler(
+        _ handler: (@Sendable (String?, TaskStatus?, Int?) async throws -> [TaskListItem])?
+    ) {
+        taskExtra.withLock { $0.listHandler = handler }
+    }
+
+    func setTasksGate(_ gate: AsyncGate?) {
+        taskExtra.withLock { $0.listGate = gate }
+    }
+
+    func setTaskDetail(_ detail: TaskDetail?) {
+        taskExtra.withLock { $0.detailValue = detail }
+    }
+
+    func setTaskDetailError(_ error: TapsClientError?) {
+        taskExtra.withLock { $0.detailError = error }
+    }
+
+    func setTaskDetailHandler(_ handler: (@Sendable (String) async throws -> TaskDetail)?) {
+        taskExtra.withLock { $0.detailHandler = handler }
+    }
+
+    func setTaskDetailGate(_ gate: AsyncGate?) {
+        taskExtra.withLock { $0.detailGate = gate }
+    }
+
+    func setCreateTaskResult(_ record: TaskRecord?) {
+        taskExtra.withLock { $0.createValue = record }
+    }
+
+    func setCreateTaskError(_ error: TapsClientError?) {
+        taskExtra.withLock { $0.createError = error }
+    }
+
+    func setCreateTaskHandler(
+        _ handler: (@Sendable (String, String, String, String?) async throws -> TaskRecord)?
+    ) {
+        taskExtra.withLock { $0.createHandler = handler }
+    }
+
+    func setCreateTaskGate(_ gate: AsyncGate?) {
+        taskExtra.withLock { $0.createGate = gate }
+    }
+
+    func setCancelTaskResult(_ record: TaskRecord?) {
+        taskExtra.withLock { $0.cancelValue = record }
+    }
+
+    func setCancelTaskError(_ error: TapsClientError?) {
+        taskExtra.withLock { $0.cancelError = error }
+    }
+
+    func setCancelTaskHandler(_ handler: (@Sendable (String) async throws -> TaskRecord)?) {
+        taskExtra.withLock { $0.cancelHandler = handler }
+    }
+
+    func setCancelTaskGate(_ gate: AsyncGate?) {
+        taskExtra.withLock { $0.cancelGate = gate }
+    }
+
+    func enqueueTaskStream(_ plan: StreamPlan) {
+        taskExtra.withLock { $0.taskStreamPlans.append(plan) }
+    }
+
+    func enqueueAllTaskStream(_ plan: StreamPlan) {
+        taskExtra.withLock { $0.allTaskStreamPlans.append(plan) }
+    }
+
+    func setTaskStreamGate(_ gate: AsyncGate?) {
+        taskExtra.withLock { $0.taskStreamGate = gate }
+    }
+
+    func setAllTaskStreamGate(_ gate: AsyncGate?) {
+        taskExtra.withLock { $0.allTaskStreamGate = gate }
+    }
+
+    func listTasks(botId: String?, status: TaskStatus?, limit: Int?) async throws -> [TaskListItem] {
+        let gate = taskExtra.withLock { state -> AsyncGate? in
+            state.calls.append(.list(botId: botId, status: status, limit: limit))
+            return state.listGate
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        let handler = taskExtra.withLock { $0.listHandler }
+        if let handler {
+            return try await handler(botId, status, limit)
+        }
+        let error = taskExtra.withLock { $0.listError }
+        if let error {
+            throw error
+        }
+        return taskExtra.withLock { $0.listValue }
+    }
+
+    func getTask(id: String) async throws -> TaskDetail {
+        let gate = taskExtra.withLock { state -> AsyncGate? in
+            state.calls.append(.get(id: id))
+            return state.detailGate
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        let handler = taskExtra.withLock { $0.detailHandler }
+        if let handler {
+            return try await handler(id)
+        }
+        let error = taskExtra.withLock { $0.detailError }
+        if let error {
+            throw error
+        }
+        if let value = taskExtra.withLock({ $0.detailValue }) {
+            return value
+        }
+        throw TapsClientError.invalidResponse("No task detail scripted.")
+    }
+
+    func createTask(
+        botId: String,
+        title: String,
+        prompt: String,
+        chatId: String?
+    ) async throws -> TaskRecord {
+        let gate = taskExtra.withLock { state -> AsyncGate? in
+            state.calls.append(.create(botId: botId, title: title, prompt: prompt, chatId: chatId))
+            return state.createGate
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        let handler = taskExtra.withLock { $0.createHandler }
+        if let handler {
+            return try await handler(botId, title, prompt, chatId)
+        }
+        let error = taskExtra.withLock { $0.createError }
+        if let error {
+            throw error
+        }
+        if let value = taskExtra.withLock({ $0.createValue }) {
+            return value
+        }
+        throw TapsClientError.invalidResponse("No created task scripted.")
+    }
+
+    func cancelTask(id: String) async throws -> TaskRecord {
+        let gate = taskExtra.withLock { state -> AsyncGate? in
+            state.calls.append(.cancel(id: id))
+            state.cancelCalls.append(id)
+            return state.cancelGate
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        let handler = taskExtra.withLock { $0.cancelHandler }
+        if let handler {
+            return try await handler(id)
+        }
+        let error = taskExtra.withLock { $0.cancelError }
+        if let error {
+            throw error
+        }
+        if let value = taskExtra.withLock({ $0.cancelValue }) {
+            return value
+        }
+        throw TapsClientError.invalidResponse("No cancelled task scripted.")
+    }
+
+    func streamTaskEvents(id: String) async throws -> TaskEventStream {
+        let gate = taskExtra.withLock { state -> AsyncGate? in
+            state.calls.append(.streamTask(id: id))
+            return state.taskStreamGate
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        let plan = taskExtra.withLock { state -> StreamPlan in
+            if state.taskStreamPlans.isEmpty {
+                return .failure(.invalidResponse("No stream scripted."))
+            }
+            return state.taskStreamPlans.removeFirst()
+        }
+        switch plan {
+        case .stream(let response):
+            return TaskEventStream(response, endsAtFinalEvent: true)
+        case .failure(let error):
+            throw error
+        }
+    }
+
+    func streamAllTaskEvents(botId: String?) async throws -> TaskEventStream {
+        let gate = taskExtra.withLock { state -> AsyncGate? in
+            state.calls.append(.streamAll(botId: botId))
+            return state.allTaskStreamGate
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        let plan = taskExtra.withLock { state -> StreamPlan in
+            if state.allTaskStreamPlans.isEmpty {
+                return .failure(.invalidResponse("No stream scripted."))
+            }
+            return state.allTaskStreamPlans.removeFirst()
+        }
+        switch plan {
+        case .stream(let response):
+            return TaskEventStream(response, endsAtFinalEvent: false)
+        case .failure(let error):
+            throw error
+        }
+    }
+
     private static func makeCreatedProvider(_ create: ProviderCreate, existing: [Provider]) -> Provider {
         let base: String
         if create.kind == "chat-completions" {
@@ -785,6 +1138,41 @@ final class PageScript: Sendable {
 
     func handler() -> @Sendable (String, Int, Int?) async throws -> MessagePage {
         { [self] _, _, _ in
+            try self.next()
+        }
+    }
+}
+
+final class TaskDetailScript: Sendable {
+    private struct State: Sendable {
+        var results: [Result<TaskDetail, TapsClientError>]
+    }
+
+    private let state: Mutex<State>
+
+    init(_ results: [Result<TaskDetail, TapsClientError>]) {
+        self.state = Mutex(State(results: results))
+    }
+
+    convenience init(details: [TaskDetail]) {
+        self.init(details.map { Result<TaskDetail, TapsClientError>.success($0) })
+    }
+
+    func next() throws -> TaskDetail {
+        let result: Result<TaskDetail, TapsClientError>? = state.withLock { state in
+            guard !state.results.isEmpty else {
+                return nil
+            }
+            return state.results.removeFirst()
+        }
+        guard let result else {
+            throw TapsClientError.invalidResponse("No scripted task detail.")
+        }
+        return try result.get()
+    }
+
+    func handler() -> @Sendable (String) async throws -> TaskDetail {
+        { [self] _ in
             try self.next()
         }
     }

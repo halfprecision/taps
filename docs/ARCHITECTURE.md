@@ -363,7 +363,13 @@ refresh counts as a write. Adding, changing, deleting and refreshing are in the
 model with the same admin token as providers, without controls in the screen
 yet.
 
-The app's Tasks screen is not connected to the server's task routes yet. Its
-empty screen and the connector catalogue are in the app; they show no sample
-data as real. The connector logos belong to their owners and are used only to
-identify the listed services; connecting from the app is not available yet.
+`TasksModel` reads `/v1/tasks` for the assistant's bot. It follows
+`/v1/tasks/events` while the Tasks tab is open and one task's own stream while
+its detail is open. It opens the stream before fetching and fetches again
+after a reconnect. Leaving a screen closes only the connection, not the task.
+The model can create, cancel and filter; the screens have no controls for that
+yet.
+
+The connector catalogue is in the app; it shows no sample data as real. The
+connector logos belong to their owners and are used only to identify the listed
+services; connecting from the app is not available yet.

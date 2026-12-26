@@ -26,7 +26,7 @@ struct SessionModelTests {
             chats: ["b1": [first, main, second]]
         )
         let session = makeSession(service: service, bot: bot, main: main)
-        #expect(session.workItems.isEmpty)
+        #expect(session.tasks.workItems.isEmpty)
         #expect(session.pages.isEmpty)
         #expect(session.pendingDecision == nil)
 
