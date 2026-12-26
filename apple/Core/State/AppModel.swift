@@ -14,6 +14,7 @@ public final class AppModel {
     public private(set) var phase: Phase = .starting
     public private(set) var session: SessionModel?
     public private(set) var setup: SetupModel?
+    public private(set) var providerManager: ProvidersModel?
     public let navigation: NavigationModel
     public private(set) var serverAddress: ServerAddress?
 
@@ -21,6 +22,7 @@ public final class AppModel {
     private let addressStore: any ServerAddressStore
     private let mainChatStore: any MainChatStore
     private let makeService: @Sendable (ServerAddress) -> any TapsService
+    private let adminTokenStore: any AdminTokenStore
     @ObservationIgnored private var currentService: (any TapsService)?
     @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var generation = 0
@@ -28,11 +30,13 @@ public final class AppModel {
     public init(
         addressStore: any ServerAddressStore,
         mainChatStore: any MainChatStore,
-        makeService: @escaping @Sendable (ServerAddress) -> any TapsService
+        makeService: @escaping @Sendable (ServerAddress) -> any TapsService,
+        adminTokenStore: any AdminTokenStore = MemoryAdminTokenStore()
     ) {
         self.addressStore = addressStore
         self.mainChatStore = mainChatStore
         self.makeService = makeService
+        self.adminTokenStore = adminTokenStore
         self.navigation = NavigationModel()
     }
 
@@ -138,8 +142,7 @@ public final class AppModel {
             }
             addressStore.save(address)
             stopOldSession()
-            serverAddress = address
-            currentService = service
+            setService(service, for: address)
             switch result {
             case .ready(let assistant):
                 makeSession(assistant: assistant, service: service)
@@ -253,8 +256,7 @@ public final class AppModel {
             guard currentGeneration == generation else {
                 return .superseded
             }
-            serverAddress = address
-            currentService = service
+            setService(service, for: address)
             switch result {
             case .ready(let assistant):
                 makeSession(assistant: assistant, service: service)
@@ -280,10 +282,23 @@ public final class AppModel {
             guard currentGeneration == generation else {
                 return .superseded
             }
-            serverAddress = address
-            currentService = nil
+            setService(nil, for: address)
             phase = .unavailable(ConnectionProblem(error))
             return .finished
+        }
+    }
+
+    private func setService(_ service: (any TapsService)?, for address: ServerAddress) {
+        serverAddress = address
+        currentService = service
+        if let service {
+            providerManager = ProvidersModel(
+                address: address,
+                service: service,
+                tokenStore: adminTokenStore
+            )
+        } else {
+            providerManager = nil
         }
     }
 

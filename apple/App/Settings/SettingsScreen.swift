@@ -15,6 +15,7 @@ struct SettingsScreen: View {
     var onClose: (() -> Void)? = nil
 
     @State private var showsServerPage = false
+    @State private var showsProvidersSheet = false
 
     var body: some View {
         Group {
@@ -45,6 +46,21 @@ struct SettingsScreen: View {
         .preferredColorScheme(.dark)
         .task(id: app.session?.assistant.bot.id) {
             await model.load()
+        }
+        .task(id: app.providerManager.map { ObjectIdentifier($0) }) {
+            await app.providerManager?.load()
+        }
+        .onChange(of: app.providerManager?.listing) { _, listing in
+            if let listing {
+                model.showProviders(listing.providers)
+            }
+        }
+        .sheet(isPresented: $showsProvidersSheet) {
+            if let manager = app.providerManager {
+                ProvidersScreen(manager: manager)
+                    .preferredColorScheme(.dark)
+                    .providerSheetChrome()
+            }
         }
     }
 
@@ -174,12 +190,31 @@ struct SettingsScreen: View {
             } else {
                 Picker("Provider", selection: providerBinding) {
                     ForEach(model.providers) { provider in
-                        Text(provider.id).tag(provider.id)
+                        Text(provider.pickerLabel).tag(provider.id)
                     }
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if app.providerManager?.supportsManagement == true {
+                Button {
+                    showsProvidersSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Text("Providers")
+                            .font(TypeToken.body.font)
+                            .foregroundStyle(Palette.textPrimary.color)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Palette.textHint.color)
+                    }
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             CardSeparator()
             Text("Model")
@@ -291,7 +326,7 @@ struct SettingsScreen: View {
             get: { model.selectedProvider ?? model.providers.first?.id ?? "" },
             set: { newValue in
                 if !newValue.isEmpty {
-                    model.selectedProvider = newValue
+                    model.chooseProvider(newValue)
                 }
             }
         )

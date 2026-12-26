@@ -23,13 +23,13 @@ function tableExists(db: Database, name: string): boolean {
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(4);
-    expect(migrationRows(db)).toEqual([4]);
+    expect(schemaVersion(db)).toBe(5);
+    expect(migrationRows(db)).toEqual([5]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
 
-  test("a hand-made version 1 file upgrades and keeps rows 1 and 4", () => {
+  test("a hand-made version 1 file upgrades and keeps rows 1 and 5", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -42,8 +42,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(4);
-      expect(migrationRows(db)).toEqual([1, 4]);
+      expect(schemaVersion(db)).toBe(5);
+      expect(migrationRows(db)).toEqual([1, 5]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -58,7 +58,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([4]);
+      expect(migrationRows(second)).toEqual([5]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -152,7 +152,7 @@ describe("migrate", () => {
     }
   });
 
-  test("a version 3 file upgrades to 4 without changing rows, with task constraints and triggers", () => {
+  test("a version 3 file upgrades without changing rows, with task constraints and triggers", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -217,7 +217,7 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(4);
+      expect(schemaVersion(db)).toBe(5);
       expect(tableExists(db, "tasks")).toBe(true);
       expect(tableExists(db, "task_events")).toBe(true);
       expect(db.query("SELECT * FROM bots").all()).toEqual([
@@ -317,6 +317,71 @@ describe("migrate", () => {
       db.run("DELETE FROM bots WHERE id = ?", ["bot_old"]);
       expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM tasks").get()?.n).toBe(0);
       expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM task_events").get()?.n).toBe(0);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a version 4 file upgrades to 5, keeps its tasks and gets the managed providers table", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.slice(0, 4)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (4)");
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_old", "Legacy", "", "mock", "m", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+      );
+      const now = "2024-02-01T00:00:00.000Z";
+      hand.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["task_old", "bot_old", null, "Task", "Do it.", "queued", now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_old",
+        "created",
+        "Kept.",
+        now,
+      ]);
+      const before = {
+        bots: hand.query("SELECT * FROM bots").all(),
+        tasks: hand.query("SELECT * FROM tasks").all(),
+        events: hand.query("SELECT * FROM task_events").all(),
+      };
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(5);
+      expect(migrationRows(db)).toEqual([4, 5]);
+      expect(tableExists(db, "managed_providers")).toBe(true);
+      expect({
+        bots: db.query("SELECT * FROM bots").all(),
+        tasks: db.query("SELECT * FROM tasks").all(),
+        events: db.query("SELECT * FROM task_events").all(),
+      }).toEqual(before);
+      db.run(
+        "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["managed", "chat-completions", "Managed", "https://example.com/v1", "key", "model", 1, "t", "t"],
+      );
+      expect(() =>
+        db.run(
+          "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          ["bad-cli", "codex-cli", "Bad", null, "key", null, 1, "t", "t"],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          ["bad-chat", "chat-completions", "Bad", null, null, null, 1, "t", "t"],
+        ),
+      ).toThrow();
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

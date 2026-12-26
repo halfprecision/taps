@@ -5,6 +5,10 @@ public protocol TapsService: AssistantService {
     func messages(chatId: String, limit: Int, before: Int?) async throws -> MessagePage
     func sendMessage(chatId: String, text: String) async throws -> TurnEventStream
     func updateBot(id: String, _ patch: BotPatch) async throws -> Bot
+    func providerListing() async throws -> ProviderListing
+    func createProvider(_ provider: ProviderCreate, adminToken: String?) async throws -> Provider
+    func updateProvider(id: String, _ patch: ProviderPatch, adminToken: String?) async throws -> Provider
+    func deleteProvider(id: String, adminToken: String?) async throws
 }
 
 extension TapsClient: TapsService {}

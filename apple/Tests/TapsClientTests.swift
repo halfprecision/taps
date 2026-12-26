@@ -351,4 +351,103 @@ struct TapsClientTests {
             Issue.record("Unexpected error: \(error)")
         }
     }
+
+    @Test func providerManagementRequestsAndDecoding() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let providerJSON = """
+        {"id":"my-api","name":"My API","kind":"chat-completions","available":true,"source":"managed","enabled":true,"baseUrl":"https://api.example.com/v1","hasApiKey":true,"apiKeyPreview":"abc...wxyz","defaultModel":"m1"}
+        """
+        let listingJSON = """
+        {"providers":[\(providerJSON)],"canManageProviders":true,"requiresAdminToken":true,"cliProviders":[{"kind":"codex-cli","name":"Codex","available":true}]}
+        """
+        let transport = ScriptedTransport(data: { request in
+            switch (request.method, request.url.path) {
+            case ("GET", "/v1/providers"):
+                return (Data(listingJSON.utf8), makeHTTPResponse(url: request.url))
+            case ("POST", "/v1/providers"):
+                return (
+                    Data("{\"provider\":\(providerJSON)}".utf8),
+                    makeHTTPResponse(url: request.url, status: 201)
+                )
+            case ("PATCH", "/v1/providers/my-api"):
+                return (Data("{\"provider\":\(providerJSON)}".utf8), makeHTTPResponse(url: request.url))
+            case ("DELETE", "/v1/providers/my-api"):
+                return (Data(), makeHTTPResponse(url: request.url, status: 204))
+            default:
+                return (Data("{}".utf8), makeHTTPResponse(url: request.url))
+            }
+        })
+        let client = TapsClient(address: address, transport: transport)
+
+        let listing = try await client.providerListing()
+        #expect(listing.providers.map(\.id) == ["my-api"])
+        #expect(listing.canManageProviders)
+        #expect(listing.requiresAdminToken)
+        #expect(listing.supportsManagement)
+        #expect(listing.commandProviders == [
+            CommandProvider(kind: "codex-cli", name: "Codex", available: true),
+        ])
+
+        let created = try await client.createProvider(
+            ProviderCreate(
+                kind: "chat-completions",
+                name: "My API",
+                baseUrl: "https://api.example.com/v1",
+                apiKey: "key-value",
+                defaultModel: "m1"
+            ),
+            adminToken: "secret-token"
+        )
+        #expect(created.id == "my-api")
+        #expect(created.displayName == "My API")
+        #expect(created.isManaged)
+
+        let fakeKey = "sk-" + String(repeating: "test-", count: 4) + "9f2a"
+        let updated = try await client.updateProvider(
+            id: "my-api",
+            ProviderPatch(name: "New", apiKey: .set(fakeKey), defaultModel: .remove),
+            adminToken: nil
+        )
+        #expect(updated.id == "my-api")
+
+        try await client.deleteProvider(id: "my-api", adminToken: "delete-token")
+
+        let requests = transport.requests
+        #expect(requests.count == 4)
+
+        #expect(requests[0].method == "GET")
+        #expect(requests[0].url.path == "/v1/providers")
+        #expect(requests[0].headers["X-Taps-Admin-Token"] == nil)
+        #expect(requests[0].body.isEmpty)
+
+        #expect(requests[1].method == "POST")
+        #expect(requests[1].url.path == "/v1/providers")
+        #expect(requests[1].headers["X-Taps-Admin-Token"] == "secret-token")
+        #expect(requests[1].headers["Content-Type"] == "application/json")
+        let createBody = try decodeJSONObject(requests[1].body)
+        #expect(createBody == [
+            "kind": .string("chat-completions"),
+            "name": .string("My API"),
+            "baseUrl": .string("https://api.example.com/v1"),
+            "apiKey": .string("key-value"),
+            "defaultModel": .string("m1"),
+        ])
+
+        #expect(requests[2].method == "PATCH")
+        #expect(requests[2].url.path == "/v1/providers/my-api")
+        #expect(requests[2].headers["X-Taps-Admin-Token"] == nil)
+        #expect(requests[2].headers["Content-Type"] == "application/json")
+        let patchBody = try decodeJSONObject(requests[2].body)
+        #expect(patchBody == [
+            "name": .string("New"),
+            "apiKey": .string(fakeKey),
+            "defaultModel": .null,
+        ])
+
+        #expect(requests[3].method == "DELETE")
+        #expect(requests[3].url.path == "/v1/providers/my-api")
+        #expect(requests[3].headers["X-Taps-Admin-Token"] == "delete-token")
+        #expect(requests[3].body.isEmpty)
+        #expect(requests[3].headers["Content-Type"] == nil)
+    }
 }

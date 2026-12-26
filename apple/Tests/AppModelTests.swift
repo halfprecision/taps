@@ -552,4 +552,108 @@ struct AppModelTests {
         #expect(mainRecorder.wasCancelled)
         #expect(!app.canStopOpenAnswer)
     }
+
+    @Test func setupCanCreateAProviderThroughTheManagerAndUseIt() async throws {
+        let address = try ServerAddress("http://needs.test:8787")
+        let store = InMemoryServerAddressStore(initial: address)
+        let service = FakeTapsService(providers: [], bots: [])
+        service.setProviderListing(ProviderListing(
+            providers: [],
+            canManageProviders: true,
+            requiresAdminToken: false,
+            commandProviders: [],
+            supportsManagement: true
+        ))
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        #expect(app.phase == .setup)
+        #expect(app.setup?.step == .assistant)
+        #expect(app.setup?.providers.isEmpty == true)
+        guard let setup = app.setup else {
+            Issue.record("Expected assistant setup")
+            return
+        }
+        let manager = try #require(app.providerManager)
+        await manager.load()
+        #expect(manager.canManage)
+        var draft = ProviderDraft()
+        draft.name = "My API"
+        draft.baseUrl = "https://api.example.com/v1"
+        draft.apiKey = "key-value"
+        draft.defaultModel = "m-default"
+        let saved = await manager.save(draft, editing: nil)
+        let provider = try #require(saved)
+        #expect(provider.id == "my-api")
+        await setup.use(provider)
+        #expect(app.phase == .ready)
+        #expect(app.session?.assistant.bot.provider == "my-api")
+        #expect(app.session?.assistant.bot.model == "m-default")
+        #expect(service.createProviderCalls.count == 1)
+        #expect(service.assistant.calls.contains(.createBot(
+            name: "Taps",
+            instructions: "",
+            provider: "my-api",
+            model: "m-default"
+        )))
+    }
+
+    @Test func connectingToAnotherAddressReplacesTheProviderManager() async throws {
+        let oldAddress = try ServerAddress("http://old.test:8787")
+        let newAddress = try ServerAddress("http://new.test:8787")
+        let store = InMemoryServerAddressStore(initial: oldAddress)
+        let tokenStore = MemoryAdminTokenStore()
+        tokenStore.save("new-token", for: newAddress)
+        let (oldService, _, _) = readyService(botId: "b1", chatId: "main")
+        let (newService, _, _) = readyService(botId: "b2", chatId: "main-2")
+        let listing = ProviderListing(
+            providers: [],
+            canManageProviders: true,
+            requiresAdminToken: true,
+            commandProviders: [],
+            supportsManagement: true
+        )
+        oldService.setProviderListing(listing)
+        newService.setProviderListing(listing)
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { address in
+                if address.url.host == "old.test" {
+                    return oldService
+                }
+                return newService
+            },
+            adminTokenStore: tokenStore
+        )
+        await app.launch()
+        let oldManager = try #require(app.providerManager)
+        await oldManager.load()
+        #expect(oldManager.needsAdminToken)
+
+        let result = await app.connect(to: newAddress.url.absoluteString)
+        #expect(result == nil)
+        let newManager = try #require(app.providerManager)
+        #expect(newManager !== oldManager)
+        await newManager.load()
+        #expect(!newManager.needsAdminToken)
+    }
+
+    @Test func startFailureClearsTheProviderManager() async throws {
+        let address = try ServerAddress("http://down.test:8787")
+        let store = InMemoryServerAddressStore(initial: address)
+        let service = FakeTapsService()
+        service.assistant.setFailBots()
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        #expect(app.phase == .unavailable(.server(nil)))
+        #expect(app.providerManager == nil)
+    }
 }

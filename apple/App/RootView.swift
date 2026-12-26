@@ -39,7 +39,7 @@ struct RootView: View {
             }
         case .setup:
             if let setup = app.setup {
-                SetupScreen(model: setup)
+                SetupScreen(model: setup, manager: app.providerManager)
             } else {
                 ZStack {
                     Palette.background.color.ignoresSafeArea()

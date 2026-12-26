@@ -6,6 +6,7 @@ import { Router } from "../src/api/router.ts";
 import { DEFAULT_CONFIG } from "../src/config/config.ts";
 import { openDatabase } from "../src/db/database.ts";
 import type { Bot, Chat } from "../src/domain/types.ts";
+import { ProviderManager } from "../src/providers/manager.ts";
 import { ProviderRegistry } from "../src/providers/registry.ts";
 import { startServer } from "../src/server.ts";
 import { insertBot } from "../src/store/bots.ts";
@@ -686,7 +687,14 @@ describe("task stream lifecycle", () => {
     const events = new TrackingEvents();
     const tasks = new TaskRunner({ db, providers, events });
     const turns = new TurnRunner({ db, providers, tasks });
-    const router = new Router({ db, providers, runner: turns, tasks, taskEvents: events });
+    const router = new Router({
+      db,
+      providers,
+      providerManager: new ProviderManager({ db, registry: providers }),
+      runner: turns,
+      tasks,
+      taskEvents: events,
+    });
     const app: App = {
       fetch: (request, server) => router.handle(request, server),
       shutdown: async () => {

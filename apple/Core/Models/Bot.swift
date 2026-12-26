@@ -28,14 +28,6 @@ public struct Bot: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
-public struct Provider: Decodable, Equatable, Sendable, Identifiable {
-    public let id: String
-
-    public init(id: String) {
-        self.id = id
-    }
-}
-
 public struct ServerHealth: Decodable, Equatable, Sendable {
     public let status: String
     public let version: String
