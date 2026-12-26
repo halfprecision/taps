@@ -1,0 +1,165 @@
+import Foundation
+import Observation
+
+public struct PendingDecision: Equatable, Sendable, Identifiable {
+    public let approvalId: String
+    public let title: String
+
+    public var id: String {
+        approvalId
+    }
+
+    public init(approvalId: String, title: String) {
+        self.approvalId = approvalId
+        self.title = title
+    }
+}
+
+@MainActor
+@Observable
+public final class SessionModel {
+    public private(set) var assistant: Assistant
+    public let mainChat: ChatModel
+    public private(set) var sideChats: [Chat] = []
+    public private(set) var sideChatsProblem: ConnectionProblem?
+    public private(set) var workItems: [WorkItem] = []
+    /// Always empty now: the server has no routes for pages yet.
+    public private(set) var pages: [PageDocument] = []
+
+    let service: any TapsService
+    @ObservationIgnored var onChatCreated: (@MainActor (Chat) -> Void)?
+
+    @ObservationIgnored private var cache: [String: ChatModel] = [:]
+    @ObservationIgnored private var draft: ChatModel?
+
+    public init(assistant: Assistant, service: any TapsService) {
+        self.assistant = assistant
+        self.service = service
+        self.mainChat = ChatModel(
+            chat: assistant.mainChat,
+            service: service,
+            isMain: true
+        )
+    }
+
+    public var pendingDecision: PendingDecision? {
+        for message in mainChat.transcript.messages.reversed() {
+            for block in message.blocks.reversed() {
+                if case .approval(let approvalId, let title, let state) = block,
+                   state == .pending {
+                    return PendingDecision(approvalId: approvalId, title: title)
+                }
+            }
+        }
+        return nil
+    }
+
+    public var draftChat: ChatModel? {
+        draft
+    }
+
+    public func refresh() async {
+        do {
+            let chats = try await service.chats(botId: assistant.bot.id)
+            let mainId = mainChat.chat?.id ?? assistant.mainChat.id
+            sideChats = chats.filter { $0.id != mainId }
+            sideChatsProblem = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            sideChatsProblem = ConnectionProblem(error)
+        }
+        await mainChat.reload()
+        let models = Array(cache.values)
+        for model in models where model !== mainChat {
+            await model.reload()
+        }
+    }
+
+    public func chatModel(for chat: Chat) -> ChatModel {
+        if chat.id == mainChat.chat?.id {
+            return mainChat
+        }
+        if let existing = cache[chat.id] {
+            return existing
+        }
+        let model = ChatModel(chat: chat, service: service, isMain: false)
+        cache[chat.id] = model
+        return model
+    }
+
+    public func chatModel(for place: NavigationModel.ChatPlace) -> ChatModel? {
+        switch place {
+        case .main:
+            return mainChat
+        case .side(let id):
+            return chatModel(forChatId: id)
+        case .draft:
+            return draft
+        }
+    }
+
+    public func chatModel(forChatId id: String) -> ChatModel? {
+        if mainChat.chat?.id == id {
+            return mainChat
+        }
+        if let existing = cache[id] {
+            return existing
+        }
+        if let chat = sideChats.first(where: { $0.id == id }) {
+            return chatModel(for: chat)
+        }
+        return nil
+    }
+
+    public func startDraft() -> ChatModel {
+        if let draft {
+            return draft
+        }
+        let model = ChatModel(
+            chat: nil,
+            service: service,
+            isMain: false,
+            createChat: { [weak self] title in
+                guard let self else {
+                    throw CancellationError()
+                }
+                return try await self.service.createChat(
+                    botId: self.assistant.bot.id,
+                    title: title
+                )
+            }
+        )
+        model.onChatCreated = { [weak self, weak model] chat in
+            guard let self, let model else {
+                return
+            }
+            self.registerDraftChat(chat, model: model)
+        }
+        draft = model
+        return model
+    }
+
+    public func stopAll() {
+        mainChat.stop()
+        for model in cache.values {
+            model.stop()
+        }
+        draft?.stop()
+    }
+
+    public func updateAssistant(bot: Bot) {
+        assistant = Assistant(bot: bot, mainChat: assistant.mainChat)
+    }
+
+    private func registerDraftChat(_ chat: Chat, model: ChatModel) {
+        if draft === model {
+            draft = nil
+        }
+        cache[chat.id] = model
+        sideChats.removeAll { $0.id == chat.id }
+        sideChats.insert(chat, at: 0)
+        sideChatsProblem = nil
+        onChatCreated?(chat)
+    }
+}

@@ -20,6 +20,7 @@ apple/DerivedData/
 **/xcuserdata/
 .build/
 .swiftpm/
+apple/App/Info.plist
 
 # OS
 .DS_Store

@@ -41,6 +41,12 @@ public enum Palette: Sendable {
     public static let action = ColorToken(hex: 0x1F6FE0)
     /// Something needs the owner.
     public static let attention = ColorToken(hex: 0xE2B15A)
+    /// Matte header pill on iPhone.
+    public static let control = ColorToken(hex: 0x202020)
+    /// Matte sidebar on iPad and Mac.
+    public static let sidebar = ColorToken(hex: 0x111111)
+    /// The light tile behind service logos.
+    public static let logoTile = ColorToken(hex: 0xF6F6F6)
 }
 
 /// The only places that may use glass surfaces.

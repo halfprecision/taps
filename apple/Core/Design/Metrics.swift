@@ -26,6 +26,12 @@ public enum Metrics: Sendable {
     public static let userBubbleRadius: CGFloat = 24
     public static let columnWidthPad: CGFloat = 700
     public static let columnWidthMac: CGFloat = 640
+    public static let columnWidthTwo: CGFloat = 1000
+    public static let sidebarWidthPad: CGFloat = 260
+    public static let sidebarWidthMac: CGFloat = 236
+    public static let connectCardWidth: CGFloat = 394
+    public static let windowMinWidth: CGFloat = 720
+    public static let windowMinHeight: CGFloat = 520
     /// A multiple of the type size, not points.
     public static let longAnswerLineHeight: CGFloat = 1.47
 }

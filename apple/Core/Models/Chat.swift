@@ -20,4 +20,9 @@ public struct Chat: Decodable, Equatable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    /// The server allows an empty title.
+    public var displayTitle: String {
+        title.isEmpty ? "Untitled chat" : title
+    }
 }
