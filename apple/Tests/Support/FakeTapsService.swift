@@ -53,6 +53,11 @@ struct ProviderDeleteCall: Equatable, Sendable {
     let adminToken: String?
 }
 
+struct ProviderCheckCall: Equatable, Sendable {
+    let check: ProviderCheck
+    let adminToken: String?
+}
+
 struct TaskListCall: Equatable, Sendable {
     let botId: String?
     let status: TaskStatus?
@@ -166,6 +171,18 @@ final class FakeTapsService: TapsService {
         var createProviderError: TapsClientError?
         var updateProviderError: TapsClientError?
         var deleteProviderError: TapsClientError?
+        var createProviderGate: AsyncGate?
+        var updateProviderGate: AsyncGate?
+        var detectedProvidersValue: [DetectedProvider] = []
+        var detectedProvidersQueue: [[DetectedProvider]] = []
+        var detectedProvidersError: TapsClientError?
+        var detectedProvidersGate: AsyncGate?
+        var detectedProviderCallCount = 0
+        var checkProviderReplies: [ProviderCheckReply] = []
+        var checkProviderDefault: ProviderCheckReply?
+        var checkProviderError: TapsClientError?
+        var checkProviderGate: AsyncGate?
+        var checkProviderCalls: [ProviderCheckCall] = []
     }
 
     private struct TaskState: Sendable {
@@ -256,6 +273,14 @@ final class FakeTapsService: TapsService {
         extra.withLock { $0.deleteProviderCalls }
     }
 
+    var detectedProviderCalls: Int {
+        extra.withLock { $0.detectedProviderCallCount }
+    }
+
+    var checkProviderCalls: [ProviderCheckCall] {
+        extra.withLock { $0.checkProviderCalls }
+    }
+
     func setHealth(_ health: ServerHealth) {
         extra.withLock { $0.health = health }
     }
@@ -340,6 +365,46 @@ final class FakeTapsService: TapsService {
 
     func setDeleteProviderError(_ error: TapsClientError?) {
         extra.withLock { $0.deleteProviderError = error }
+    }
+
+    func setCreateProviderGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.createProviderGate = gate }
+    }
+
+    func setUpdateProviderGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.updateProviderGate = gate }
+    }
+
+    func setDetectedProviders(_ detected: [DetectedProvider]) {
+        extra.withLock { $0.detectedProvidersValue = detected }
+    }
+
+    func enqueueDetectedProviders(_ detected: [DetectedProvider]) {
+        extra.withLock { $0.detectedProvidersQueue.append(detected) }
+    }
+
+    func setDetectedProvidersError(_ error: TapsClientError?) {
+        extra.withLock { $0.detectedProvidersError = error }
+    }
+
+    func setDetectedProvidersGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.detectedProvidersGate = gate }
+    }
+
+    func enqueueCheckReply(_ reply: ProviderCheckReply) {
+        extra.withLock { $0.checkProviderReplies.append(reply) }
+    }
+
+    func setCheckReply(_ reply: ProviderCheckReply?) {
+        extra.withLock { $0.checkProviderDefault = reply }
+    }
+
+    func setCheckProviderError(_ error: TapsClientError?) {
+        extra.withLock { $0.checkProviderError = error }
+    }
+
+    func setCheckProviderGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.checkProviderGate = gate }
     }
 
     func providers() async throws -> [Provider] {
@@ -593,20 +658,77 @@ final class FakeTapsService: TapsService {
         )
     }
 
-    func createProvider(_ provider: ProviderCreate, adminToken: String? = nil) async throws -> Provider {
-        let error = extra.withLock { state -> TapsClientError? in
-            state.createProviderCalls.append(ProviderCreateCall(provider: provider, adminToken: adminToken))
-            return state.createProviderError
+    func detectedProviders() async throws -> [DetectedProvider] {
+        let outcome = extra.withLock { state -> ([DetectedProvider], TapsClientError?, AsyncGate?) in
+            state.detectedProviderCallCount += 1
+            var value: [DetectedProvider]
+            if !state.detectedProvidersQueue.isEmpty {
+                value = state.detectedProvidersQueue.removeFirst()
+            } else {
+                value = state.detectedProvidersValue
+            }
+            return (value, state.detectedProvidersError, state.detectedProvidersGate)
+        }
+        if let gate = outcome.2 {
+            await gate.wait()
         }
         if Task.isCancelled {
             throw CancellationError()
         }
-        if let error {
+        if let error = outcome.1 {
+            throw error
+        }
+        return outcome.0
+    }
+
+    func checkProvider(
+        _ check: ProviderCheck,
+        adminToken: String? = nil
+    ) async throws -> ProviderCheckReply {
+        let outcome = extra.withLock { state -> (ProviderCheckReply?, TapsClientError?, AsyncGate?) in
+            state.checkProviderCalls.append(ProviderCheckCall(check: check, adminToken: adminToken))
+            var reply = state.checkProviderDefault
+            if !state.checkProviderReplies.isEmpty {
+                reply = state.checkProviderReplies.removeFirst()
+            }
+            return (reply, state.checkProviderError, state.checkProviderGate)
+        }
+        if let gate = outcome.2 {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error = outcome.1 {
+            throw error
+        }
+        guard let reply = outcome.0 else {
+            throw TapsClientError.invalidResponse("No provider check reply scripted.")
+        }
+        return reply
+    }
+
+    func createProvider(_ provider: ProviderCreate, adminToken: String? = nil) async throws -> Provider {
+        let outcome = extra.withLock { state -> (TapsClientError?, AsyncGate?) in
+            state.createProviderCalls.append(ProviderCreateCall(provider: provider, adminToken: adminToken))
+            return (state.createProviderError, state.createProviderGate)
+        }
+        if let gate = outcome.1 {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error = outcome.0 {
             throw error
         }
         return extra.withLock { state in
             let listing = state.providerListingValue
-            let created = Self.makeCreatedProvider(provider, existing: listing?.providers ?? [])
+            let created = Self.makeCreatedProvider(
+                provider,
+                existing: listing?.providers ?? [],
+                presets: listing?.presets ?? []
+            )
             if let listing {
                 var providers = listing.providers
                 if let index = providers.firstIndex(where: { $0.id == created.id }) {
@@ -619,7 +741,9 @@ final class FakeTapsService: TapsService {
                     canManageProviders: listing.canManageProviders,
                     requiresAdminToken: listing.requiresAdminToken,
                     commandProviders: listing.commandProviders,
-                    supportsManagement: listing.supportsManagement
+                    supportsManagement: listing.supportsManagement,
+                    presets: listing.presets,
+                    supportsSetup: listing.supportsSetup
                 )
             }
             return created
@@ -631,14 +755,17 @@ final class FakeTapsService: TapsService {
         _ patch: ProviderPatch,
         adminToken: String? = nil
     ) async throws -> Provider {
-        let error = extra.withLock { state -> TapsClientError? in
+        let outcome = extra.withLock { state -> (TapsClientError?, AsyncGate?) in
             state.updateProviderCalls.append(ProviderUpdateCall(id: id, patch: patch, adminToken: adminToken))
-            return state.updateProviderError
+            return (state.updateProviderError, state.updateProviderGate)
+        }
+        if let gate = outcome.1 {
+            await gate.wait()
         }
         if Task.isCancelled {
             throw CancellationError()
         }
-        if let error {
+        if let error = outcome.0 {
             throw error
         }
         return try extra.withLock { state in
@@ -655,7 +782,9 @@ final class FakeTapsService: TapsService {
                 canManageProviders: listing.canManageProviders,
                 requiresAdminToken: listing.requiresAdminToken,
                 commandProviders: listing.commandProviders,
-                supportsManagement: listing.supportsManagement
+                supportsManagement: listing.supportsManagement,
+                presets: listing.presets,
+                supportsSetup: listing.supportsSetup
             )
             return updated
         }
@@ -682,7 +811,9 @@ final class FakeTapsService: TapsService {
                 canManageProviders: listing.canManageProviders,
                 requiresAdminToken: listing.requiresAdminToken,
                 commandProviders: listing.commandProviders,
-                supportsManagement: listing.supportsManagement
+                supportsManagement: listing.supportsManagement,
+                presets: listing.presets,
+                supportsSetup: listing.supportsSetup
             )
         }
     }
@@ -992,7 +1123,11 @@ final class FakeTapsService: TapsService {
         }
     }
 
-    private static func makeCreatedProvider(_ create: ProviderCreate, existing: [Provider]) -> Provider {
+    private static func makeCreatedProvider(
+        _ create: ProviderCreate,
+        existing: [Provider],
+        presets: [ProviderPreset]
+    ) -> Provider {
         let base: String
         if create.kind == "chat-completions" {
             let lowered = (create.name ?? "").lowercased()
@@ -1024,7 +1159,10 @@ final class FakeTapsService: TapsService {
             baseUrl: create.kind == "chat-completions" ? create.baseUrl : nil,
             hasApiKey: create.apiKey != nil,
             apiKeyPreview: Self.preview(for: create.apiKey),
-            defaultModel: create.defaultModel
+            defaultModel: create.defaultModel,
+            preset: create.kind == "chat-completions"
+                ? Self.presetId(for: create.baseUrl, presets: presets)
+                : nil
         )
     }
 
@@ -1061,8 +1199,45 @@ final class FakeTapsService: TapsService {
             baseUrl: patch.baseUrl ?? existing.baseUrl,
             hasApiKey: hasApiKey,
             apiKeyPreview: apiKeyPreview,
-            defaultModel: defaultModel
+            defaultModel: defaultModel,
+            preset: existing.preset
         )
+    }
+
+    private static func presetId(for baseUrl: String?, presets: [ProviderPreset]) -> String? {
+        guard let baseUrl,
+              let url = URL(string: baseUrl),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased() else {
+            return nil
+        }
+        let port = Self.port(of: url, scheme: scheme)
+        for preset in presets {
+            guard let presetURL = URL(string: preset.baseUrl),
+                  let presetScheme = presetURL.scheme?.lowercased(),
+                  let presetHost = presetURL.host?.lowercased() else {
+                continue
+            }
+            if presetScheme == scheme,
+               presetHost == host,
+               Self.port(of: presetURL, scheme: presetScheme) == port {
+                return preset.id
+            }
+        }
+        return nil
+    }
+
+    private static func port(of url: URL, scheme: String) -> Int? {
+        if let port = url.port {
+            return port
+        }
+        if scheme == "https" {
+            return 443
+        }
+        if scheme == "http" {
+            return 80
+        }
+        return nil
     }
 
     private static func preview(for key: String?) -> String? {

@@ -356,15 +356,22 @@ allowed for local networks through `NSAllowsLocalNetworking` and for private
 network names under `ts.net`, not for arbitrary hosts. There is no sign-in yet,
 so the app keeps the server on the owner's own network.
 
-`ProvidersModel` loads `GET /v1/providers` for the connected server and backs
-the provider screens in settings and setup. Managed providers can be added,
-edited and deleted from the app when the server allows it; config providers
-are read-only there. When the server asks for an admin token, the owner enters
-it in the provider form and the app keeps it in the keychain, per server
-address, never in `UserDefaults`. Listing providers works with older servers
-that do not return the management fields. Setup can add a provider in place
-when the server has none, and a provider's default model prefills the model
-field; when the model is already known, setup finishes at once.
+`ProvidersModel` loads `GET /v1/providers` and `GET /v1/providers/detected`
+for the connected server and backs the provider screens in settings and setup.
+`ProviderSetupModel` drives the guided setup flow: choosing a saved, detected,
+preset or custom provider, checking the settings with `POST /v1/providers/test`
+before anything is saved, picking a listed model (or typing a model ID), and
+only then saving the provider and switching the assistant. Presets and
+detection come from the server; older servers fall back to entering the
+address and model without a check. The API key stays only in the setup model's
+memory, never on the device, and is kept out of logs, problem texts and
+accessibility labels. Managed providers can be added, edited and deleted from
+the app when the server allows it, and saving a changed key, removed key or
+changed address checks it first. Config providers are read-only there. When the
+server asks for an admin token, the owner enters it and the app keeps it in
+the keychain, per server address, never in `UserDefaults`. Provider logos
+belong to their owners and are used only to identify the providers; their
+notices ship with the app as `ThirdPartyNotices.txt`.
 
 `PagesModel` reads `/v1/pages` for the assistant's bot when the Pages tab
 opens and fetches the content when a page is opened; JSON and HTML pages are

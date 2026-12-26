@@ -11,6 +11,7 @@ public struct Provider: Decodable, Equatable, Sendable, Identifiable {
     public let hasApiKey: Bool?
     public let apiKeyPreview: String?
     public let defaultModel: String?
+    public let preset: String?
 
     public init(
         id: String,
@@ -22,7 +23,8 @@ public struct Provider: Decodable, Equatable, Sendable, Identifiable {
         baseUrl: String? = nil,
         hasApiKey: Bool? = nil,
         apiKeyPreview: String? = nil,
-        defaultModel: String? = nil
+        defaultModel: String? = nil,
+        preset: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -34,6 +36,7 @@ public struct Provider: Decodable, Equatable, Sendable, Identifiable {
         self.hasApiKey = hasApiKey
         self.apiKeyPreview = apiKeyPreview
         self.defaultModel = defaultModel
+        self.preset = preset
     }
 
     public var displayName: String {
@@ -81,19 +84,25 @@ public struct ProviderListing: Decodable, Equatable, Sendable {
     public let requiresAdminToken: Bool
     public let commandProviders: [CommandProvider]
     public let supportsManagement: Bool
+    public let presets: [ProviderPreset]
+    public let supportsSetup: Bool
 
     public init(
         providers: [Provider] = [],
         canManageProviders: Bool = false,
         requiresAdminToken: Bool = false,
         commandProviders: [CommandProvider] = [],
-        supportsManagement: Bool = false
+        supportsManagement: Bool = false,
+        presets: [ProviderPreset] = [],
+        supportsSetup: Bool = false
     ) {
         self.providers = providers
         self.canManageProviders = canManageProviders
         self.requiresAdminToken = requiresAdminToken
         self.commandProviders = commandProviders
         self.supportsManagement = supportsManagement
+        self.presets = presets
+        self.supportsSetup = supportsSetup
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -101,6 +110,7 @@ public struct ProviderListing: Decodable, Equatable, Sendable {
         case canManageProviders
         case requiresAdminToken
         case cliProviders
+        case presets
     }
 
     public init(from decoder: Decoder) throws {
@@ -110,6 +120,8 @@ public struct ProviderListing: Decodable, Equatable, Sendable {
         self.requiresAdminToken = try container.decodeIfPresent(Bool.self, forKey: .requiresAdminToken) ?? false
         self.commandProviders = try container.decodeIfPresent([CommandProvider].self, forKey: .cliProviders) ?? []
         self.supportsManagement = container.contains(.canManageProviders)
+        self.presets = try container.decodeIfPresent([ProviderPreset].self, forKey: .presets) ?? []
+        self.supportsSetup = container.contains(.presets)
     }
 }
 

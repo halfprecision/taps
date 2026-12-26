@@ -28,7 +28,8 @@ struct AppModelTests {
         await app.launch()
         #expect(app.phase == .setup)
         #expect(app.setup?.step == .address)
-        #expect(app.setup?.addressText == "http://localhost:8787")
+        #expect(app.setup?.showsWelcome == true)
+        #expect(app.setup?.addressText == SetupModel.defaultAddress)
         #expect(app.session == nil)
         #expect(app.serverAddress == nil)
         #expect(store.saves.isEmpty)
@@ -75,8 +76,8 @@ struct AppModelTests {
         await app.launch()
         #expect(app.phase == .setup)
         #expect(app.setup?.step == .assistant)
+        #expect(app.setup?.showsWelcome == true)
         #expect(app.setup?.providers == [Provider(id: "local")])
-        #expect(app.setup?.selectedProvider == "local")
         #expect(app.setup?.addressText == address.url.absoluteString)
         #expect(app.session == nil)
         #expect(app.serverAddress == address)
@@ -176,6 +177,7 @@ struct AppModelTests {
         app.changeServer()
         #expect(app.phase == .setup)
         #expect(app.setup?.step == .address)
+        #expect(app.setup?.showsWelcome == false)
         #expect(app.setup?.addressText == address.url.absoluteString)
         #expect(app.session == nil)
         #expect(store.load() == address)
@@ -329,6 +331,31 @@ struct AppModelTests {
         #expect(app.session?.assistant.bot == botB)
         #expect(app.serverAddress?.url.host == "b.test")
         #expect(store.saves.compactMap { $0.url.host } == ["b.test"])
+    }
+
+    @Test func connectingToAServerThatNeedsSetupSkipsTheWelcome() async throws {
+        let store = InMemoryServerAddressStore()
+        let service = FakeTapsService(providers: [Provider(id: "local")])
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        #expect(app.setup?.showsWelcome == true)
+        let result = await app.connect(to: "http://needs.test:8787")
+        #expect(result == nil)
+        #expect(app.phase == .setup)
+        #expect(app.setup?.step == .assistant)
+        #expect(app.setup?.showsWelcome == false)
+        guard let setup = app.setup else {
+            Issue.record("Expected setup")
+            return
+        }
+        setup.back()
+        #expect(setup.step == .address)
+        setup.back()
+        #expect(setup.showsWelcome == true)
     }
 
     @Test func finishSetupCreatesTheAssistantAndMovesToReady() async throws {
@@ -588,7 +615,8 @@ struct AppModelTests {
         let saved = await manager.save(draft, editing: nil)
         let provider = try #require(saved)
         #expect(provider.id == "my-api")
-        await setup.use(provider)
+        let finished = await setup.finish(provider: provider.id, model: "m-default")
+        #expect(finished == nil)
         #expect(app.phase == .ready)
         #expect(app.session?.assistant.bot.provider == "my-api")
         #expect(app.session?.assistant.bot.model == "m-default")

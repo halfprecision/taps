@@ -1,112 +1,94 @@
+import Foundation
 import Testing
 @testable import TapsCore
 
 @MainActor
 struct SetupModelTests {
+    private var expectedDefaultAddress: String {
+        #if os(macOS)
+        return "http://localhost:8787"
+        #else
+        return ""
+        #endif
+    }
+
+    private var expectedAddressExample: String {
+        #if os(macOS)
+        return "http://localhost:8787"
+        #else
+        return "http://my-server:8787"
+        #endif
+    }
+
+    @Test func defaultAddressAndExampleFollowThePlatform() {
+        #expect(SetupModel.defaultAddress == expectedDefaultAddress)
+        #expect(SetupModel.addressExample == expectedAddressExample)
+        let model = SetupModel()
+        #expect(model.addressText == SetupModel.defaultAddress)
+    }
+
     @Test func addressStepCanContinueOnlyWithText() {
         let model = SetupModel()
         #expect(model.step == .address)
-        #expect(model.addressText == "http://localhost:8787")
-        #expect(model.canContinue)
+        #expect(!model.showsWelcome)
         model.addressText = "   \n "
         #expect(!model.canContinue)
-        model.addressText = "http://localhost:8787"
+        model.addressText = "http://example.test:8787"
         #expect(model.canContinue)
     }
 
-    @Test func assistantStepPrefersFirstProviderAndNeedsModel() {
-        let providers = [Provider(id: "local"), Provider(id: "remote")]
-        let model = SetupModel(step: .assistant, providers: providers)
-        #expect(model.selectedProvider == "local")
-        #expect(!model.canContinue)
-        model.modelText = "  "
-        #expect(!model.canContinue)
-        model.modelText = "m1"
-        #expect(model.canContinue)
-        model.modelText = String(repeating: "x", count: 201)
-        #expect(!model.canContinue)
-        model.modelText = "m1"
-        model.selectedProvider = nil
-        #expect(!model.canContinue)
-        model.selectedProvider = "remote"
-        #expect(model.canContinue)
+    @Test func welcomeStartsFromTheInitValueAndBeginHidesIt() {
+        let model = SetupModel(showsWelcome: true)
+        #expect(model.showsWelcome)
+        model.begin()
+        #expect(!model.showsWelcome)
+        #expect(model.step == .address)
+        #expect(model.addressText == SetupModel.defaultAddress)
     }
 
-    @Test func editingClearsTheProblem() async {
+    @Test func editingAddressClearsTheProblem() async {
         let model = SetupModel(onConnect: { _ in .cannotReach })
+        model.addressText = "http://example.test:8787"
         await model.submit()
         #expect(model.problem == .cannotReach)
         #expect(!model.isWorking)
         model.addressText = "http://other.test:8787"
         #expect(model.problem == nil)
-
-        let assistant = SetupModel(
-            step: .assistant,
-            providers: [Provider(id: "local"), Provider(id: "remote")],
-            onFinish: { _, _ in .notTaps }
-        )
-        assistant.modelText = "m1"
-        await assistant.submit()
-        #expect(assistant.problem == .notTaps)
-        assistant.modelText = "m2"
-        #expect(assistant.problem == nil)
-        await assistant.submit()
-        #expect(assistant.problem == .notTaps)
-        assistant.selectedProvider = "remote"
-        #expect(assistant.problem == nil)
     }
 
     @Test func submitAndBackUseTheRightStep() async {
         var connected: [String] = []
-        var finished: [(String, String)] = []
         let model = SetupModel(
+            addressText: "http://example.test:8787",
             onConnect: { text in
                 connected.append(text)
-                return nil
-            },
-            onFinish: { provider, modelText in
-                finished.append((provider, modelText))
                 return nil
             }
         )
         await model.submit()
-        #expect(connected == ["http://localhost:8787"])
-        #expect(finished.isEmpty)
-
-        model.back()
+        #expect(connected == ["http://example.test:8787"])
         #expect(model.step == .address)
 
-        let assistant = SetupModel(
-            step: .assistant,
-            providers: [Provider(id: "local")],
-            onConnect: { text in
-                connected.append(text)
-                return nil
-            },
-            onFinish: { provider, modelText in
-                finished.append((provider, modelText))
-                return nil
-            }
-        )
-        assistant.modelText = "m1"
+        model.back()
+        #expect(model.showsWelcome)
+        #expect(model.step == .address)
+
+        let assistant = SetupModel(step: .assistant, addressText: "http://example.test:8787")
+        #expect(!assistant.canContinue)
         await assistant.submit()
-        #expect(finished.count == 1)
-        #expect(finished.first?.0 == "local")
-        #expect(finished.first?.1 == "m1")
+        #expect(connected.count == 1)
         assistant.back()
         #expect(assistant.step == .address)
-        #expect(connected == ["http://localhost:8787"])
     }
 
-    @Test func noProvidersCannotContinueButCanRetry() async {
+    @Test func retryCallsConnectWithWorkingState() async {
         let gate = AsyncGate()
-        var connectCalls = 0
+        var calls = 0
         var results: [ConnectionProblem?] = [.cannotReach, nil]
         let model = SetupModel(
-            step: .assistant,
-            providers: [],
+            addressText: "http://example.test:8787",
             onConnect: { _ in
-                connectCalls += 1
+                calls += 1
                 await gate.wait()
                 if results.isEmpty {
                     return nil
@@ -114,108 +96,52 @@ struct SetupModelTests {
                 return results.removeFirst()
             }
         )
-        #expect(model.selectedProvider == nil)
-        #expect(!model.canContinue)
-        await model.submit()
-        #expect(connectCalls == 0)
-        #expect(!model.isWorking)
-
-        let retryTask = Task {
+        let first = Task {
             await model.retry()
         }
-        await waitUntil { model.isWorking }
+        await waitUntil { calls == 1 && model.isWorking }
         #expect(model.isWorking)
         gate.open()
-        await retryTask.value
-        #expect(connectCalls == 1)
+        await first.value
+        #expect(calls == 1)
         #expect(model.problem == .cannotReach)
         #expect(!model.isWorking)
         await model.retry()
-        #expect(connectCalls == 2)
+        #expect(calls == 2)
         #expect(model.problem == nil)
     }
 
-    @Test func useWithDefaultModelSubmitsImmediately() async {
-        var finished: [(String, String)] = []
+    @Test func finishCallsOnFinishWithWorkingState() async {
+        let gate = AsyncGate()
+        var calls: [(String, String)] = []
+        var results: [ConnectionProblem?] = [.notTaps, nil]
         let model = SetupModel(
             step: .assistant,
-            providers: [],
             onFinish: { provider, modelText in
-                finished.append((provider, modelText))
-                return nil
+                calls.append((provider, modelText))
+                await gate.wait()
+                if results.isEmpty {
+                    return nil
+                }
+                return results.removeFirst()
             }
         )
-        let provider = Provider(
-            id: "api",
-            name: "API",
-            kind: "chat-completions",
-            available: true,
-            source: "managed",
-            enabled: true,
-            baseUrl: "https://api.example.com/v1",
-            hasApiKey: false,
-            apiKeyPreview: nil,
-            defaultModel: "m1"
-        )
-        await model.use(provider)
-        #expect(model.providers == [provider])
-        #expect(model.selectedProvider == "api")
-        #expect(model.modelText == "m1")
-        #expect(finished.count == 1)
-        #expect(finished.first?.0 == "api")
-        #expect(finished.first?.1 == "m1")
+        let first = Task {
+            await model.finish(provider: "local", model: "m1")
+        }
+        await waitUntil { calls.count == 1 && model.isWorking }
+        #expect(model.isWorking)
+        gate.open()
+        let firstResult = await first.value
+        #expect(firstResult == .notTaps)
+        #expect(model.problem == .notTaps)
         #expect(!model.isWorking)
+        let secondResult = await model.finish(provider: "local", model: "m2")
+        #expect(secondResult == nil)
         #expect(model.problem == nil)
-
-        let replacement = Provider(id: "api", name: "Renamed", defaultModel: "m2")
-        await model.use(replacement)
-        #expect(model.providers == [replacement])
-        #expect(model.modelText == "m2")
-        #expect(finished.count == 2)
-        #expect(finished.last?.1 == "m2")
-    }
-
-    @Test func useWithoutDefaultModelWaitsForAModel() async {
-        var finished: [(String, String)] = []
-        let model = SetupModel(
-            step: .assistant,
-            providers: [],
-            onFinish: { provider, modelText in
-                finished.append((provider, modelText))
-                return nil
-            }
-        )
-        let provider = Provider(id: "api", name: "API", kind: "chat-completions", available: true, source: "managed")
-        await model.use(provider)
-        #expect(model.providers == [provider])
-        #expect(model.selectedProvider == "api")
-        #expect(model.modelText == "")
-        #expect(finished.isEmpty)
-        #expect(!model.canContinue)
-        model.modelText = "m1"
-        #expect(model.canContinue)
-        await model.submit()
-        #expect(finished.count == 1)
-        #expect(finished.first?.0 == "api")
-        #expect(finished.first?.1 == "m1")
-    }
-
-    @Test func chooseProviderPrefillsADefaultModelWhenPresent() {
-        let first = Provider(id: "a", defaultModel: "ma")
-        let second = Provider(id: "b")
-        let third = Provider(id: "c", defaultModel: "mc")
-        let model = SetupModel(step: .assistant, providers: [first, second, third])
-        #expect(model.selectedProvider == "a")
-        #expect(model.modelText == "")
-        model.modelText = "custom"
-        model.chooseProvider("b")
-        #expect(model.selectedProvider == "b")
-        #expect(model.modelText == "custom")
-        model.chooseProvider("c")
-        #expect(model.selectedProvider == "c")
-        #expect(model.modelText == "mc")
-        model.chooseProvider("missing")
-        #expect(model.selectedProvider == "c")
-        #expect(model.modelText == "mc")
+        #expect(calls.count == 2)
+        #expect(calls.first?.0 == "local")
+        #expect(calls.first?.1 == "m1")
+        #expect(calls.last?.1 == "m2")
     }
 }

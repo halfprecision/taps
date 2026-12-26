@@ -44,7 +44,7 @@ struct ConnectionProblemTests {
             "That isn't a Taps server",
         ]
         let advice = [
-            "Use something like http://localhost:8787.",
+            "Use something like \(SetupModel.addressExample).",
             "Taps will be here when you're back.",
             "Plain http works for servers on your own network.",
             "Check that it is running and that this device is on the same network.",
