@@ -283,3 +283,10 @@ to the server's task routes yet. Their empty screens and the connector
 catalogue are in the app; they show no sample data as real. The connector
 logos belong to their owners and are used only to identify the listed
 services; connecting is not available yet.
+
+Pictures from Photos or the camera are staged in `ChatModel`, uploaded to
+`/v1/attachments` when the message is sent, and stay staged until the server
+has stored it. Pictures in other formats are sent as JPEG. The transcript lists
+attachments by name and size. Not in the interface yet: thumbnails and a
+viewer, choosing other files, sending a picture without text from the send
+button, and attaching on the Mac.

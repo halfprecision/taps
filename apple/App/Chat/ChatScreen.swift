@@ -95,10 +95,22 @@ struct ChatScreen: View {
             await model.load()
         }
         .safeAreaInset(edge: .bottom, spacing: 8) {
-            if let notice = model.notice {
-                NoticeBanner(notice: notice)
-                    .padding(.horizontal, Metrics.textMargin)
-                    .padding(.bottom, 4)
+            if model.notice != nil || !model.waitingAttachments.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let notice = model.notice {
+                        NoticeBanner(notice: notice)
+                    }
+                    if !model.waitingAttachments.isEmpty {
+                        WaitingAttachmentsBanner(
+                            attachments: model.waitingAttachments,
+                            remove: {
+                                model.removeWaitingAttachments()
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, Metrics.textMargin)
+                .padding(.bottom, 4)
             }
         }
     }
@@ -166,7 +178,8 @@ struct ChatScreen: View {
                 messages: messages
             )
         }
-        if let pending = model.pendingText {
+        if let pending = model.pendingText,
+           !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             UserBubble(text: pending, maxWidth: bubbleWidth)
         }
         if showsThinking {
@@ -258,15 +271,73 @@ private struct NoticeBanner: View {
                 Text("Taps is still answering here. Try again in a moment.")
                     .font(TypeToken.secondary.font)
                     .foregroundStyle(Palette.textSecondary.color)
+            case .attachment(let problem):
+                Text(problem.text)
+                    .font(TypeToken.secondary.font)
+                    .foregroundStyle(Palette.textPrimary.color)
+            case .attachmentNotSent(let problem):
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(problem.text)
+                        .font(TypeToken.secondary.font)
+                        .foregroundStyle(Palette.textPrimary.color)
+                    Text("Your message and attachments are still here.")
+                        .font(TypeToken.secondary.font)
+                        .foregroundStyle(Palette.textSecondary.color)
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            Palette.surface.color,
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
+        .bannerSurface()
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct WaitingAttachmentsBanner: View {
+    let attachments: [StagedAttachment]
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text)
+                .font(TypeToken.secondary.font)
+                .foregroundStyle(Palette.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action: remove) {
+                Text("Remove")
+                    .font(TypeToken.secondary.font)
+                    .foregroundStyle(Palette.action.color)
+                    .frame(minHeight: Metrics.roundButton)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove attachments")
+        }
+        .bannerSurface()
+    }
+
+    private var text: String {
+        if attachments.count == 1, let filename = attachments.first?.draft.filename {
+            return "\(filename) goes with your next message."
+        }
+        return "\(attachments.count) attachments go with your next message."
+    }
+}
+
+private struct BannerSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                Palette.surface.color,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+    }
+}
+
+private extension View {
+    func bannerSurface() -> some View {
+        modifier(BannerSurface())
     }
 }

@@ -1,5 +1,7 @@
 import TapsCore
 #if os(iOS)
+import AVFoundation
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -12,6 +14,7 @@ struct AttachPanel: View {
 
     @Binding var isPresented: Bool
     let buttonFrame: CGRect
+    let onPick: (Result<AttachmentDraft, AttachmentProblem>) -> Void
     let openConnectors: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,6 +24,11 @@ struct AttachPanel: View {
     @State private var panelGlobalFrame: CGRect = .zero
     @State private var menuContentHeight: CGFloat = 232
     @State private var isClosing = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var isLoadingPhoto = false
+    @State private var loadTask: Task<Void, Never>?
+    @State private var showsCamera = false
+    @State private var cameraResult: Result<AttachmentDraft, AttachmentProblem>?
     @AccessibilityFocusState private var panelFocused: Bool
 
     var body: some View {
@@ -79,6 +87,18 @@ struct AttachPanel: View {
             close()
             return .handled
         }
+        .fullScreenCover(isPresented: $showsCamera, onDismiss: finishCamera) {
+            CameraPicker(
+                onImage: { image in
+                    cameraResult = cameraDraft(from: image)
+                    showsCamera = false
+                },
+                onCancel: {
+                    showsCamera = false
+                }
+            )
+            .ignoresSafeArea()
+        }
     }
 
     private var closedRect: CGRect {
@@ -96,6 +116,27 @@ struct AttachPanel: View {
 
     private var effectiveRadius: CGFloat {
         shapeRect == .zero ? 20 : shapeRadius
+    }
+
+    private var canUseCamera: Bool {
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            return false
+        }
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        return status != .denied && status != .restricted
+    }
+
+    private var cameraCopy: (title: String, text: String) {
+        if !UIImagePickerController.isSourceTypeAvailable(.camera) {
+            return (
+                "No camera here",
+                "Taps can't find a camera on this device. You can still pick a picture from Photos."
+            )
+        }
+        return (
+            "Taps can't use the camera",
+            "Allow the camera for Taps in the Settings app, or pick a picture from Photos."
+        )
     }
 
     private func menuRect(in size: CGSize) -> CGRect {
@@ -123,6 +164,9 @@ struct AttachPanel: View {
     }
 
     private func open(in size: CGSize) {
+        guard !isClosing else {
+            return
+        }
         panelFocused = true
         if shapeRect == .zero {
             shapeRect = closedRect
@@ -180,6 +224,7 @@ struct AttachPanel: View {
             return
         }
         isClosing = true
+        cancelPhotoLoad()
         if reduceMotion {
             isPresented = false
             completion?()
@@ -215,7 +260,11 @@ struct AttachPanel: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 menuRow(symbol: "camera", title: "Camera") {
-                    show(.camera, in: size)
+                    if canUseCamera {
+                        showsCamera = true
+                    } else {
+                        show(.camera, in: size)
+                    }
                 }
                 menuRow(symbol: "photo.on.rectangle", title: "Photos") {
                     show(.photos, in: size)
@@ -264,38 +313,82 @@ struct AttachPanel: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
     private func mediaContent(page: Page, size: CGSize) -> some View {
-        let symbolName = page == .camera ? "camera" : "photo.on.rectangle"
-        return ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    RoundButton(
-                        systemName: "chevron.left",
-                        label: "Back",
-                        fill: Palette.surface.color,
-                        action: {
-                            show(.menu, in: size)
-                        }
-                    )
-                    Spacer(minLength: 0)
-                    RoundButton(
-                        systemName: "xmark",
-                        label: "Close",
-                        fill: Palette.surface.color,
-                        action: {
-                            close()
-                        }
-                    )
+        if page == .photos {
+            photosContent(size: size)
+        } else {
+            cameraFallbackContent(size: size)
+        }
+    }
+
+    private func panelHeader(size: CGSize, showsProgress: Bool) -> some View {
+        HStack(spacing: 8) {
+            RoundButton(
+                systemName: "chevron.left",
+                label: "Back",
+                fill: Palette.surface.color,
+                action: {
+                    cancelPhotoLoad()
+                    show(.menu, in: size)
                 }
-                Image(systemName: symbolName)
+            )
+            Spacer(minLength: 0)
+            if showsProgress {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Palette.textSecondary.color)
+                Spacer(minLength: 0)
+            }
+            RoundButton(
+                systemName: "xmark",
+                label: "Close",
+                fill: Palette.surface.color,
+                action: {
+                    close()
+                }
+            )
+        }
+    }
+
+    private func photosContent(size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            panelHeader(size: size, showsProgress: isLoadingPhoto)
+            PhotosPicker(
+                selection: $photoItem,
+                matching: .images,
+                preferredItemEncoding: .compatible
+            ) {
+                EmptyView()
+            }
+            .photosPickerStyle(.inline)
+            .photosPickerDisabledCapabilities(.selectionActions)
+            .disabled(isLoadingPhoto)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: photoItem) { _, item in
+                guard let item else {
+                    return
+                }
+                loadPhoto(item)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func cameraFallbackContent(size: CGSize) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 16) {
+                panelHeader(size: size, showsProgress: false)
+                Image(systemName: "camera")
                     .font(.system(size: 44, weight: .regular))
                     .foregroundStyle(Palette.textPrimary.color)
                     .frame(minHeight: 56)
-                Text("Pictures aren't ready yet")
+                Text(cameraCopy.title)
                     .font(TypeToken.sectionTitle.font)
                     .foregroundStyle(Palette.textPrimary.color)
                     .accessibilityAddTraits(.isHeader)
-                Text("This server only accepts text, so Taps can't take a picture along. What you typed is still in the field.")
+                Text(cameraCopy.text)
                     .font(TypeToken.body.font)
                     .foregroundStyle(Palette.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -304,6 +397,72 @@ struct AttachPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func loadPhoto(_ item: PhotosPickerItem) {
+        guard !isLoadingPhoto else {
+            return
+        }
+        isLoadingPhoto = true
+        loadTask?.cancel()
+        loadTask = Task { @MainActor in
+            var loaded: Data? = nil
+            do {
+                loaded = try await item.loadTransferable(type: Data.self)
+            } catch {
+                loaded = nil
+            }
+            if Task.isCancelled || isClosing {
+                return
+            }
+            let result: Result<AttachmentDraft, AttachmentProblem>
+            if let loaded {
+                do {
+                    let draft = try await Task.detached(priority: .userInitiated) {
+                        try AttachmentDraft.picture(data: loaded)
+                    }.value
+                    result = .success(draft)
+                } catch {
+                    result = .failure(AttachmentProblem(error))
+                }
+            } else {
+                result = .failure(.unreadable)
+            }
+            if Task.isCancelled || isClosing {
+                return
+            }
+            close {
+                onPick(result)
+            }
+        }
+    }
+
+    private func cancelPhotoLoad() {
+        loadTask?.cancel()
+        loadTask = nil
+        photoItem = nil
+        isLoadingPhoto = false
+    }
+
+    private func finishCamera() {
+        guard let result = cameraResult else {
+            return
+        }
+        cameraResult = nil
+        close {
+            onPick(result)
+        }
+    }
+
+    private func cameraDraft(from image: UIImage) -> Result<AttachmentDraft, AttachmentProblem> {
+        guard let data = image.jpegData(compressionQuality: 0.9) else {
+            return .failure(.unreadable)
+        }
+        do {
+            return .success(try AttachmentDraft.picture(data: data))
+        } catch {
+            return .failure(AttachmentProblem(error))
+        }
     }
 }
 #endif

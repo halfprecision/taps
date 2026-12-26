@@ -108,6 +108,9 @@ struct PhoneShell: View {
                     AttachPanel(
                         isPresented: $isAttachOpen,
                         buttonFrame: plusFrame,
+                        onPick: { result in
+                            session.chatModel(for: app.navigation.chatPlace)?.stage(result)
+                        },
                         openConnectors: {
                             app.navigation.select(.connectors)
                         }
