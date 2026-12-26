@@ -22,6 +22,12 @@ public protocol TapsService: AssistantService {
     func createProvider(_ provider: ProviderCreate, adminToken: String?) async throws -> Provider
     func updateProvider(id: String, _ patch: ProviderPatch, adminToken: String?) async throws -> Provider
     func deleteProvider(id: String, adminToken: String?) async throws
+    func listTasks(botId: String?, status: TaskStatus?, limit: Int?) async throws -> [TaskListItem]
+    func getTask(id: String) async throws -> TaskDetail
+    func createTask(botId: String, title: String, prompt: String, chatId: String?) async throws -> TaskRecord
+    func cancelTask(id: String) async throws -> TaskRecord
+    func streamTaskEvents(id: String) async throws -> TaskEventStream
+    func streamAllTaskEvents(botId: String?) async throws -> TaskEventStream
 }
 
 extension TapsClient: TapsService {}

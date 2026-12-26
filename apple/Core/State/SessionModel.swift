@@ -20,9 +20,9 @@ public struct PendingDecision: Equatable, Sendable, Identifiable {
 public final class SessionModel {
     public private(set) var assistant: Assistant
     public let mainChat: ChatModel
+    public let tasks: TasksModel
     public private(set) var sideChats: [Chat] = []
     public private(set) var sideChatsProblem: ConnectionProblem?
-    public private(set) var workItems: [WorkItem] = []
     /// Always empty now: the server has no routes for pages yet.
     public private(set) var pages: [PageDocument] = []
 
@@ -39,6 +39,10 @@ public final class SessionModel {
             chat: assistant.mainChat,
             service: service,
             isMain: true
+        )
+        self.tasks = TasksModel(
+            botId: assistant.bot.id,
+            service: service
         )
     }
 
