@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 6;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -184,8 +184,50 @@ const VERSION_3: Migration = {
   },
 };
 
+const SCHEMA_V4: readonly string[] = [
+  `CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'waiting_approval', 'completed', 'failed', 'canceled')),
+    summary TEXT,
+    result TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT
+  ) STRICT`,
+  `CREATE INDEX tasks_status_created ON tasks (status, created_at)`,
+  `CREATE INDEX tasks_bot_created ON tasks (bot_id, created_at)`,
+  `CREATE INDEX tasks_chat_created ON tasks (chat_id, created_at)`,
+  `CREATE TABLE task_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    type TEXT NOT NULL CHECK (type IN ('created', 'started', 'progress', 'completed', 'failed', 'canceled')),
+    message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX task_events_task ON task_events (task_id, id)`,
+  `CREATE TRIGGER task_events_no_update BEFORE UPDATE ON task_events BEGIN
+    SELECT RAISE(ABORT, 'task_events is append-only');
+  END`,
+];
+
 const VERSION_4: Migration = {
   version: 4,
+  up(db) {
+    for (const statement of SCHEMA_V4) {
+      db.run(statement);
+    }
+  },
+};
+
+const VERSION_6: Migration = {
+  version: 6,
   up(db) {
     // Nothing references message_blocks, so rebuilding it inside this transaction is safe with foreign keys on.
     db.run(`CREATE TABLE message_blocks_new (
@@ -218,7 +260,7 @@ const VERSION_4: Migration = {
   },
 };
 
-export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4];
+export const MIGRATIONS: readonly Migration[] = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_6];
 
 function currentVersion(db: Database): number {
   const table = db

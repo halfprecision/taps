@@ -21,8 +21,14 @@ function main(): void {
 
   const db = openDatabase(config.databasePath);
   const attachments = new AttachmentFiles(attachmentsDirectory(config), maxAttachmentBytes(config));
-  const app = createApp({ db, providers: new ProviderRegistry(createDrivers(config)), attachments });
+  const app = createApp({
+    db,
+    providers: new ProviderRegistry(createDrivers(config)),
+    attachments,
+    taskConcurrency: config.taskConcurrency,
+  });
   app.recoverInterruptedTurns();
+  app.recoverTasks();
   const server = startServer(config, config.port, app);
   console.log(`Taps server listening on http://${config.host}:${server.port} (schema v${schemaVersion(db)})`);
 

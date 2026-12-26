@@ -116,7 +116,7 @@ attachments directory is `<data dir>/attachments`, where the data directory is
 (`./data` for a `:memory:` database). Files are created lazily in that
 directory (mode `0700`) under lowercase UUID names with no extension (mode
 `0600`); `attachments.storage_path` stores only that file name, so moving the
-data directory does not break rows. Migration 4 rebuilds `message_blocks` to
+data directory does not break rows. Migration 6 rebuilds `message_blocks` to
 allow `image` and `file` blocks and creates `attachments` with `chat_id` and
 `message_id` foreign keys using `ON DELETE SET NULL`: the row is the only
 record of the file on disk, so it must outlive a chat or message deletion or
@@ -170,6 +170,28 @@ characters in total, ending each truncated list with how many more exist.
 Forgetting removes the memory row and its index entries; text in the chat
 history, including internal records of earlier tool calls, is not touched.
 
+**Tasks.** Background tasks use SQLite as their queue: `tasks` holds the
+state and `task_events` is an append-only log of created, started, progress
+and final events written in the same transaction as the task row. A
+`TaskRunner` pumps queued tasks oldest first up to a concurrency limit
+(default 2, `TAPS_TASK_CONCURRENCY` 2 to 4) and emits events only after the
+transaction commits. Each task runs its own provider loop with the bot's
+instructions, rebuilt memory prompt and its own `report_progress` and
+`finish_task` tools (a plain-text reply without tool calls also counts as the
+result); it sees no chat history and gets no task tools, so tasks
+cannot start nested tasks. A task's result is stored cut to 50000 characters
+and progress notes are kept as events; `waiting_approval` is reserved in the
+schema but nothing produces it yet. Canceling a task writes `canceled` first
+and only then aborts its run, so a late provider reply cannot overwrite it.
+On startup, tasks left running by a previous process are failed as
+`interrupted` and never re-run, because their work may already have had side
+effects; queued tasks resume and `waiting_approval` tasks are left alone. On
+shutdown running tasks fail as `interrupted` and their streams close, while
+queued tasks stay queued. Chat turns get `create_task`, `list_tasks`,
+`get_task` and `cancel_task`. These run outside the transaction that records
+the call in the chat history, because a rollback there could not take back an
+event already sent or work already scheduled.
+
 **Groundwork tables.** `vault_items` (encrypted secrets — values are always
 encrypted before they reach the table), `audit_log` (append-only) and
 `sandboxes`/`sandbox_events` exist in the schema but no code uses them yet;
@@ -205,7 +227,8 @@ allowed for local networks through `NSAllowsLocalNetworking` and for private
 network names under `ts.net`, not for arbitrary hosts. There is no sign-in yet,
 so the app keeps the server on the owner's own network.
 
-Tasks, Pages and Connectors are shells until the server has routes for them.
-Their empty screens and the connector catalogue are in the app; they show no
+Pages and Connectors are shells until the server has routes for them. The
+app's Tasks screen is not connected to the server's task routes yet. Their
+empty screens and the connector catalogue are in the app; they show no
 sample data as real. The connector logos belong to their owners and are used
 only to identify the listed services; connecting is not available yet.

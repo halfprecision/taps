@@ -19,10 +19,12 @@ import * as chats from "../store/chats.ts";
 import * as messages from "../store/messages.ts";
 import * as turns from "../store/turns.ts";
 import { buildUserMessages } from "./attachments.ts";
+import type { TaskRunner } from "../tasks/runner.ts";
 import type { TurnEvent } from "./events.ts";
 import { memoryPrompt } from "./memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool, type MemoryToolResult } from "./memory-tools.ts";
 import { PartialTextReader, SEND_MESSAGE_TOOL, SEND_MESSAGE_TOOL_NAME, parseSendMessage, systemPrompt } from "./send-message.ts";
+import { isTaskTool, runTaskTool, TASK_TOOLS, type TaskToolResult } from "./task-tools.ts";
 
 export const MAX_STEPS = 8;
 const MAX_ARGUMENTS_LENGTH = 256 * 1024;
@@ -97,7 +99,7 @@ function storedArguments(raw: string): JsonObject {
 }
 
 /** Races a promise against an abort signal; late rejections are swallowed. */
-function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<RaceResult<T>> {
+export function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<RaceResult<T>> {
   if (signal.aborted) {
     promise.catch(() => {});
     return Promise.resolve({ kind: "aborted" });
@@ -201,6 +203,7 @@ export class TurnRunner {
   private readonly providers: ProviderRegistry;
   private readonly maxSteps: number;
   private readonly attachments: AttachmentFiles | undefined;
+  private readonly tasks: TaskRunner | null;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly shutdownController = new AbortController();
   private shuttingDown = false;
@@ -211,11 +214,13 @@ export class TurnRunner {
     providers: ProviderRegistry;
     maxSteps?: number | undefined;
     attachments?: AttachmentFiles | undefined;
+    tasks?: TaskRunner | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
     this.maxSteps = options.maxSteps ?? MAX_STEPS;
     this.attachments = options.attachments;
+    this.tasks = options.tasks ?? null;
   }
 
   get isShuttingDown(): boolean {
@@ -408,7 +413,10 @@ export class TurnRunner {
 
         // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
         const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}`;
-        const tools = [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS];
+        const tools =
+          this.tasks === null
+            ? [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS]
+            : [SEND_MESSAGE_TOOL, ...MEMORY_TOOLS, ...TASK_TOOLS];
         const call = (): Promise<StepOutcome> =>
           this.streamStep(ctx, state, provider, {
             model: ctx.bot.model,
@@ -605,6 +613,8 @@ export class TurnRunner {
           this.endSendMessageCall(ctx, state, call);
         } else if (isMemoryTool(call.name)) {
           this.endMemoryToolCall(ctx, state, call);
+        } else if (this.tasks !== null && isTaskTool(call.name)) {
+          this.endTaskToolCall(ctx, state, call);
         } else {
           this.endUnknownToolCall(ctx, state, call);
         }
@@ -714,6 +724,28 @@ export class TurnRunner {
       }
       call.valid = result.valid;
       call.resultOutput = result.output;
+      this.recordToolBlocks(ctx, state, call, args, result.ok, result.output);
+    })();
+  }
+
+  private endTaskToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
+    const args = storedArguments(call.arguments);
+    const tasks = this.tasks;
+    if (tasks === null) {
+      this.endUnknownToolCall(ctx, state, call);
+      return;
+    }
+    let result: TaskToolResult;
+    try {
+      // Not inside the transaction: a rollback must not undo scheduled work or sent events.
+      result = runTaskTool(this.db, tasks, { botId: ctx.bot.id, chatId: ctx.chat.id }, call.name, call.arguments);
+    } catch (error) {
+      console.error(error);
+      result = { valid: true, ok: false, output: "error: tasks could not be used right now" };
+    }
+    call.valid = result.valid;
+    call.resultOutput = result.output;
+    this.db.transaction(() => {
       this.recordToolBlocks(ctx, state, call, args, result.ok, result.output);
     })();
   }

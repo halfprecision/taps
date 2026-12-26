@@ -22,10 +22,12 @@ All shapes are camelCase. Errors are always:
 | 405 | `method_not_allowed` | Known path, wrong method; see the `Allow` header. |
 | 409 | `attachment_in_use` | The attachment is linked to a message and cannot be deleted. |
 | 409 | `turn_in_progress` | The chat already has a running turn. |
+| 409 | `task_finished` | The task has already finished and cannot be canceled. |
+| 409 | `task_active` | The task has not finished yet and cannot be deleted. |
 | 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
 | 415 | `unsupported_media_type` | JSON body routes need `application/json`. Upload routes accept any media type. |
 | 500 | `internal_error` | Unexpected failure; details are logged server-side only. |
-| 503 | `shutting_down` | The server is shutting down and refuses new turns. |
+| 503 | `shutting_down` | The server is shutting down and refuses new turns and tasks. |
 
 ## Routes
 
@@ -51,6 +53,13 @@ All shapes are camelCase. Errors are always:
 | `GET /v1/memories/:id` | `{memory}`. |
 | `PATCH /v1/memories/:id` | `{memory}` — any of `path`, `title`, `body`; at least one field. |
 | `DELETE /v1/memories/:id` | 204, empty body. Permanent. |
+| `GET /v1/tasks?status=&botId=&chatId=&limit=` | `{tasks}` — newest first, see Tasks below. |
+| `POST /v1/tasks` `{botId, title, prompt, chatId?}` | 201 `{task}`; `chatId` is a chat id or `null`. |
+| `GET /v1/tasks/events?botId=&chatId=` | 200 `text/event-stream` — all matching task events; stays open. |
+| `GET /v1/tasks/:id` | `{task, events}` — newest 200 events, ascending. |
+| `DELETE /v1/tasks/:id` | 204, empty body. Finished tasks only; unfinished → 409 `task_active`. |
+| `POST /v1/tasks/:id/cancel` | 200 `{task}`; no body needed. Unknown → 404, finished → 409 `task_finished`. |
+| `GET /v1/tasks/:id/events` | 200 `text/event-stream` — one task, starting with its current state. |
 
 Field limits (checked after trimming): name 1–100, title 0–200, provider/model
 1–200, instructions 0–50000, message text 1–32000 and not blank (stored
@@ -58,7 +67,8 @@ untrimmed). With attachments, message text may be absent, empty or blank and
 is at most 32000 characters when present. `attachmentIds` is 1–10 distinct
 non-blank strings; `[]` counts as absent. Memory path 1–8 segments (each
 `[a-z0-9][a-z0-9_-]{0,63}`), at most 200 characters; memory title 1–200,
-body 1–4000, search query `q` 1–500. Unknown body fields are rejected.
+body 1–4000, search query `q` 1–500. Task title 1–200, prompt 1–32000,
+summary 1–500. Unknown body fields are rejected.
 
 ## Shapes
 
@@ -90,6 +100,18 @@ Block =
   | { type: "approval", approvalId, title, state: "pending" | "approved" | "denied" }
   | { type: "image", attachmentId, mimeType, filename, sizeBytes }
   | { type: "file", attachmentId, mimeType, filename, sizeBytes }
+TaskListItem = {
+  id, botId, chatId: string | null, title,
+  status: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "canceled",
+  summary: string | null, error: { code, message } | null,
+  createdAt, updatedAt, startedAt: string | null, completedAt: string | null
+}
+Task = TaskListItem & { prompt, result: string | null }
+TaskEventRecord = {
+  id: number, taskId,
+  type: "created" | "started" | "progress" | "completed" | "failed" | "canceled",
+  message, createdAt
+}
 ```
 
 `image` is used when the stored MIME type is one of the four image types
@@ -198,6 +220,81 @@ paging yet. Bad `path`, `q` over 500 characters, a bad `limit`, unknown or
 mistyped fields → 400 `invalid_request`; an unknown id or `POST` bot → 404;
 wrong methods → 405 with `Allow`.
 
+## Tasks
+
+A task is background work for one bot: a queued prompt that runs on its own
+without a chat turn. `tasks` and `task_events` are stored in SQLite and the
+database is the queue. At most two tasks run at once by default (configurable
+with `TAPS_TASK_CONCURRENCY`, 2 to 4). A task sees only its own prompt, the
+bot's instructions and long-term memory; it gets no chat history and cannot
+create tasks.
+
+Statuses are `queued`, `running`, `waiting_approval`, `completed`, `failed`
+and `canceled`. `waiting_approval` is reserved: tasks can be stored or moved to
+it and filtered by it, but nothing produces it yet. `completed`, `failed` and
+`canceled` are finished states and always set `completedAt`. A failed task has
+an `error: {code, message}`; failure codes include the provider codes,
+`provider_not_configured`, `step_limit`, `output_truncated`,
+`content_filtered`, `no_reply`, `internal_error` and `interrupted`. A
+completed task's stored result is cut to 50000 characters with `… [cut]`; a
+missing summary defaults to the result with whitespace collapsed and cut to
+500 the same way.
+
+`POST /v1/tasks` validates `{botId, title, prompt, chatId?}`. `chatId` is a
+chat id or `null` (no chat). An unknown bot or chat is 404 `not_found`; a chat
+that belongs to another bot is 400 `invalid_request` with message
+`The chat belongs to another bot.`. `GET /v1/tasks` returns `{tasks}` newest
+first; `status`, `botId` and `chatId` filter it (empty parameters count as
+absent), `limit` is 1–200 (default 50), and a bad `status` is 400 naming the
+allowed values. Unknown bot or chat filters simply return an empty list.
+`GET /v1/tasks/:id` returns `{task, events}` with the newest 200 event records
+in ascending `id` order.
+
+`POST /v1/tasks/:id/cancel` needs no body. A `queued`, `running` or
+`waiting_approval` task becomes `canceled` at once; a running task's provider
+call is aborted and can never write a later state over `canceled`. Canceling
+a finished task is 409 `task_finished` (`The task has already finished.`);
+an unknown id is 404. `DELETE /v1/tasks/:id` is only for finished tasks:
+unfinished ones are 409 `task_active` (`The task has not finished. Cancel it
+first.`), unknown ones are 404, and a finished one is removed with its events
+and returns 204. Wrong methods get 405 with `Allow`.
+
+When the server restarts, tasks left `running` are failed with code
+`interrupted` and message `The server restarted while the task was running.`
+They are never run again, because their work may already have had side
+effects. `queued` tasks resume and `waiting_approval` tasks are left alone.
+On shutdown, running tasks are failed as `interrupted` with `The server
+stopped while the task was running.`, their streams close, queued tasks stay
+queued, and new tasks are refused with 503 `shutting_down`.
+
+### Task events (SSE)
+
+Task streams use the same headers and `id`/`event`/`data` framing as turn
+streams, send `: connected` as an open comment at once, ping every 15 seconds,
+and close when the server shuts down. Disconnecting does not affect the task. Event
+payloads:
+
+```
+task.created   {type, task}   task = TaskListItem (no prompt or result)
+task.updated   {type, task}   a task became running
+task.progress  {type, taskId, botId, chatId, event: TaskEventRecord}
+task.completed {type, task}
+task.failed    {type, task}
+task.canceled  {type, task}
+```
+
+`GET /v1/tasks/events?botId=&chatId=` streams live events for all matching
+tasks with no first state and stays open. `GET /v1/tasks/:id/events` first
+sends the current state (`task.updated`, or the matching final event when the
+task is already finished) and closes after `task.completed`, `task.failed` or
+`task.canceled`. Both filters take empty parameters as absent and unknown ids
+on the per-task stream are a JSON 404.
+
+To avoid missing an event, open the stream first and then fetch the task list
+or task; events that arrive while fetching are already on the stream. Use the
+`event.id` in `task.progress` to skip duplicate progress notes, and fetch
+again after a reconnect, because streams do not replay missed events.
+
 ## Listing messages
 
 `GET /v1/chats/:id/messages` returns **visible** messages only, ascending `seq`.
@@ -302,3 +399,14 @@ event stream. A memory call never ends the turn, even beside a valid
 working within the same step limit. The system prompt for every provider call
 includes a bounded list of rules, profile facts and active workstreams, so a
 memory written in one step is visible in the next step's prompt.
+
+Four task tools sit next to the memory tools: `create_task {title, prompt}`
+starts a background task (at most 20 unfinished tasks per bot), `list_tasks
+{status?, limit?}` lists the bot's own tasks newest first, `get_task {id}`
+returns its prompt, result and newest 10 progress notes, and `cancel_task
+{id}` cancels an unfinished task. A bot only sees its own tasks, and another
+bot's id answers `No task has this id.`. Task tools never end a turn, their
+internal blocks are hidden like memory calls, and bad arguments or a refused
+cancel go back to the model as a tool error. Aborting a turn does not cancel
+tasks it created. A result does not come back into the chat by itself: the
+model reads it with `get_task`. Background tasks themselves get no task tools.
