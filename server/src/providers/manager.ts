@@ -1,6 +1,5 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { ApiError } from "../api/errors.ts";
+import { authorizeAdmin } from "../api/admin-auth.ts";
 import { DEFAULT_COMMANDS, type ProviderConfig } from "../config/providers.ts";
 import { listProviders, type ManagedProvider, type ManagedProviderKind } from "../store/providers.ts";
 import { createProviderDriver } from "./create.ts";
@@ -104,33 +103,10 @@ export class ProviderManager {
   }
 
   authorize(request: Request): void {
-    if (this.readonlyMode) {
-      throw new ApiError(403, "config_readonly", "Provider settings are read-only on this server.");
-    }
-    if (this.adminToken === undefined) return;
-    const presented: string[] = [];
-    const authorization = request.headers.get("authorization");
-    if (authorization !== null) {
-      const match = /^bearer[ \t]+(.+)$/i.exec(authorization.trim());
-      if (match !== null) presented.push(match[1] ?? "");
-    }
-    const header = request.headers.get("x-taps-admin-token");
-    if (header !== null) presented.push(header);
-    if (presented.length === 0) {
-      throw new ApiError(
-        401,
-        "admin_token_required",
-        "This server needs an admin token to change providers.",
-        { "WWW-Authenticate": "Bearer" },
-      );
-    }
-    const expected = createHash("sha256").update(this.adminToken).digest();
-    for (const value of presented) {
-      const digest = createHash("sha256").update(value).digest();
-      if (timingSafeEqual(digest, expected)) return;
-    }
-    throw new ApiError(401, "admin_token_invalid", "The admin token is not correct.", {
-      "WWW-Authenticate": "Bearer",
+    authorizeAdmin(request, {
+      adminToken: this.adminToken,
+      readonly: this.readonlyMode,
+      subject: "providers",
     });
   }
 }

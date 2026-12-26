@@ -20,6 +20,7 @@ import * as messages from "../store/messages.ts";
 import * as turns from "../store/turns.ts";
 import { buildUserMessages } from "./attachments.ts";
 import type { TaskRunner } from "../tasks/runner.ts";
+import { EMPTY_TOOLSET, parseConnectorToolArguments, type ConnectorToolset } from "../mcp/manager.ts";
 import type { TurnEvent } from "./events.ts";
 import { memoryPrompt } from "./memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool, type MemoryToolResult } from "./memory-tools.ts";
@@ -75,6 +76,7 @@ interface TurnState {
   readonly transcript: ProviderMessage[];
   internalMessageId: string | null;
   streaming: StreamingCall[];
+  toolset: ConnectorToolset;
 }
 
 interface ActiveTurn {
@@ -205,6 +207,7 @@ export class TurnRunner {
   private readonly maxSteps: number;
   private readonly attachments: AttachmentFiles | undefined;
   private readonly tasks: TaskRunner | null;
+  private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly shutdownController = new AbortController();
   private shuttingDown = false;
@@ -216,12 +219,14 @@ export class TurnRunner {
     maxSteps?: number | undefined;
     attachments?: AttachmentFiles | undefined;
     tasks?: TaskRunner | undefined;
+    connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
     this.maxSteps = options.maxSteps ?? MAX_STEPS;
     this.attachments = options.attachments;
     this.tasks = options.tasks ?? null;
+    this.connectors = options.connectors;
   }
 
   get isShuttingDown(): boolean {
@@ -391,10 +396,12 @@ export class TurnRunner {
       transcript: [],
       internalMessageId: null,
       streaming: [],
+      toolset: EMPTY_TOOLSET,
     };
     try {
       // Read once: messages sent during this turn reach the model through the transcript.
       let history = buildProviderMessages(this.db, ctx.chat.id, this.attachments);
+      if (this.connectors !== undefined) state.toolset = await this.connectors.prepare(ctx.signal);
       while (true) {
         if (ctx.signal.aborted) {
           this.abortTurn(ctx, state);
@@ -419,6 +426,7 @@ export class TurnRunner {
           ...MEMORY_TOOLS,
           ...(this.tasks === null ? [] : TASK_TOOLS),
           ...PAGE_TOOLS,
+          ...state.toolset.definitions,
         ];
         const call = (): Promise<StepOutcome> =>
           this.streamStep(ctx, state, provider, {
@@ -448,7 +456,7 @@ export class TurnRunner {
           }
         }
         if (outcome.kind === "error") throw outcome.error;
-        if (this.decideFinish(ctx, state, outcome.reason, outcome.calls, outcome.privateText) === "stop") return;
+        if ((await this.decideFinish(ctx, state, outcome.reason, outcome.calls, outcome.privateText)) === "stop") return;
       }
     } catch (error) {
       if (ctx.signal.aborted) {
@@ -620,6 +628,8 @@ export class TurnRunner {
           this.endTaskToolCall(ctx, state, call);
         } else if (isPageTool(call.name)) {
           this.endPageToolCall(ctx, state, call);
+        } else if (state.toolset.has(call.name)) {
+          this.endConnectorToolCall(ctx, state, call);
         } else {
           this.endUnknownToolCall(ctx, state, call);
         }
@@ -773,6 +783,21 @@ export class TurnRunner {
     })();
   }
 
+  private endConnectorToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
+    const parsed = parseConnectorToolArguments(call.arguments);
+    if (parsed.ok) {
+      call.valid = true;
+      return;
+    }
+    call.valid = false;
+    const output = `error: ${parsed.message}`;
+    call.resultOutput = output;
+    const args = storedArguments(call.arguments);
+    this.db.transaction(() => {
+      this.recordToolBlocks(ctx, state, call, args, false, output);
+    })();
+  }
+
   private endUnknownToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
     call.valid = false;
     const output = `error: unknown tool "${call.name}"`;
@@ -820,13 +845,13 @@ export class TurnRunner {
   }
 
   /** Applies the finish reason. Returns "continue" when another provider call should follow. */
-  private decideFinish(
+  private async decideFinish(
     ctx: TurnContext,
     state: TurnState,
     reason: FinishReason,
     calls: readonly StreamingCall[],
     privateText: string,
-  ): "stop" | "continue" {
+  ): Promise<"stop" | "continue"> {
     if (reason === "content_filter") {
       this.failTurn(ctx, state, "content_filtered", "The provider filtered its output.");
       return "stop";
@@ -860,6 +885,23 @@ export class TurnRunner {
     if (allValid) {
       this.completeTurn(ctx, state);
       return "stop";
+    }
+    for (const call of calls) {
+      if (!state.toolset.has(call.name) || call.valid === false) continue;
+      if (ctx.signal.aborted) {
+        this.abortTurn(ctx, state);
+        return "stop";
+      }
+      const result = await state.toolset.call(call.name, call.arguments, ctx.signal);
+      call.resultOutput = result.output;
+      const args = storedArguments(call.arguments);
+      this.db.transaction(() => {
+        this.recordToolBlocks(ctx, state, call, args, result.ok, result.output);
+      })();
+      if (ctx.signal.aborted) {
+        this.abortTurn(ctx, state);
+        return "stop";
+      }
     }
     state.transcript.push(
       {
