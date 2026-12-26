@@ -85,6 +85,17 @@ public struct Message: Decodable, Equatable, Sendable, Identifiable {
             return nil
         }.joined(separator: "\n\n")
     }
+
+    public var attachments: [AttachmentReference] {
+        blocks.compactMap { block in
+            switch block {
+            case .image(let reference), .file(let reference):
+                return reference
+            default:
+                return nil
+            }
+        }
+    }
 }
 
 public struct MessagePage: Decodable, Equatable, Sendable {

@@ -1,3 +1,4 @@
+import Foundation
 import TapsCore
 import SwiftUI
 
@@ -49,7 +50,12 @@ struct MessageRow: View {
 
     private var userRow: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            UserBubble(text: message.text, maxWidth: maxBubbleWidth)
+            if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                UserBubble(text: message.text, maxWidth: maxBubbleWidth)
+            }
+            ForEach(Array(attachmentBlocks.enumerated()), id: \.offset) { _, block in
+                attachmentLine(block)
+            }
             if message.turn?.status == .failed && failedAssistantForTurn == nil {
                 failureBlock(
                     errorText: message.turn?.error?.message,
@@ -58,6 +64,30 @@ struct MessageRow: View {
             } else if message.turn?.status == .aborted && !hasAssistantForTurn {
                 stoppedLine
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var attachmentBlocks: [MessageBlock] {
+        message.blocks.filter { block in
+            switch block {
+            case .image, .file:
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func attachmentLine(_ block: MessageBlock) -> some View {
+        switch block {
+        case .image(let reference):
+            MessageAttachmentLine(reference: reference, symbolName: "photo")
+        case .file(let reference):
+            MessageAttachmentLine(reference: reference, symbolName: "doc")
+        default:
+            EmptyView()
         }
     }
 
@@ -90,6 +120,10 @@ struct MessageRow: View {
             MessageStatusLine(state: state, text: text)
         case .approval(_, let title, let state):
             MessageApprovalLine(title: title, state: state)
+        case .image(let reference):
+            MessageAttachmentLine(reference: reference, symbolName: "photo")
+        case .file(let reference):
+            MessageAttachmentLine(reference: reference, symbolName: "doc")
         case .toolCall(_, _, _), .toolResult(_, _, _, _):
             EmptyView()
         case .unknown(_):
@@ -198,6 +232,28 @@ private struct MessageStatusLine: View {
             return "checkmark.circle"
         case .error:
             return "exclamationmark.triangle"
+        }
+    }
+}
+
+private struct MessageAttachmentLine: View {
+    let reference: AttachmentReference
+    let symbolName: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbolName)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Palette.textSecondary.color)
+            Text(reference.filename)
+                .font(TypeToken.secondary.font)
+                .foregroundStyle(Palette.textSecondary.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(Int64(reference.sizeBytes).formatted(.byteCount(style: .file)))
+                .font(TypeToken.secondary.font)
+                .foregroundStyle(Palette.textHint.color)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 }

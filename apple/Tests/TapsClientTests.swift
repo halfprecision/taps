@@ -775,4 +775,337 @@ struct TapsClientTests {
         #expect(requests[3].body.isEmpty)
         #expect(requests[3].headers["Content-Type"] == nil)
     }
+
+    private func expectedMultipart(
+        boundary: String,
+        filename: String,
+        mimeType: String,
+        data: Data,
+        chatId: String? = nil
+    ) -> Data {
+        var body = Data()
+        if let chatId {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data(
+                "Content-Disposition: form-data; name=\"chatId\"\r\n\r\n".utf8
+            ))
+            body.append(Data(chatId.utf8))
+            body.append(Data("\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".utf8
+        ))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return body
+    }
+
+    private func boundary(for request: RecordedRequest) throws -> String {
+        let contentType = try #require(request.headers["Content-Type"])
+        let prefix = "multipart/form-data; boundary="
+        #expect(contentType.hasPrefix(prefix))
+        let boundary = String(contentType.dropFirst(prefix.count))
+        #expect(boundary.hasPrefix("taps-"))
+        #expect(UUID(uuidString: String(boundary.dropFirst("taps-".count))) != nil)
+        return boundary
+    }
+
+    private func uploadError(
+        address: ServerAddress,
+        status: Int,
+        body: Data
+    ) async -> TapsClientError? {
+        let transport = ScriptedTransport(data: { request in
+            (body, makeHTTPResponse(url: request.url, status: status))
+        })
+        let client = TapsClient(address: address, transport: transport)
+        do {
+            _ = try await client.uploadAttachment(
+                filename: "notes.txt",
+                mimeType: "text/plain",
+                data: Data([1, 2, 3])
+            )
+            return nil
+        } catch let error as TapsClientError {
+            return error
+        } catch {
+            return nil
+        }
+    }
+
+    @Test func uploadAttachmentSendsMultipartExactBytes() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let attachmentJSON = """
+        {"id":"a1","chatId":"c1","messageId":null,"filename":"cat.png","mimeType":"image/png","sizeBytes":3,"sha256":"abc","createdAt":"2026-01-02T03:04:05Z"}
+        """
+        let transport = ScriptedTransport(data: { request in
+            (
+                Data("{\"attachment\":\(attachmentJSON)}".utf8),
+                makeHTTPResponse(url: request.url, status: 201)
+            )
+        })
+        let client = TapsClient(address: address, transport: transport)
+        let bytes = Data([0x01, 0x02, 0x03])
+        let created = try await client.uploadAttachment(
+            filename: "cat.png",
+            mimeType: "image/png",
+            data: bytes
+        )
+        let createdDate = try Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+            .parse("2026-01-02T03:04:05Z")
+        #expect(created == TapsCore.Attachment(
+            id: "a1",
+            chatId: "c1",
+            messageId: nil,
+            filename: "cat.png",
+            mimeType: "image/png",
+            sizeBytes: 3,
+            sha256: "abc",
+            createdAt: createdDate
+        ))
+
+        let withChat = try await client.uploadAttachment(
+            filename: "cat.png",
+            mimeType: "image/png",
+            data: bytes,
+            chatId: "c1"
+        )
+        #expect(withChat.id == "a1")
+
+        let requests = transport.requests
+        #expect(requests.count == 2)
+        let first = requests[0]
+        #expect(first.method == "POST")
+        #expect(first.url.path == "/v1/attachments")
+        #expect(first.headers["Accept"] == "application/json")
+        #expect(first.timeoutInterval == 120)
+        let firstBoundary = try boundary(for: first)
+        #expect(first.body == expectedMultipart(
+            boundary: firstBoundary,
+            filename: "cat.png",
+            mimeType: "image/png",
+            data: bytes
+        ))
+        #expect(first.body.starts(with: Data("--\(firstBoundary)\r\n".utf8)))
+
+        let second = requests[1]
+        #expect(second.method == "POST")
+        #expect(second.url.path == "/v1/attachments")
+        #expect(second.headers["Accept"] == "application/json")
+        #expect(second.timeoutInterval == 120)
+        let secondBoundary = try boundary(for: second)
+        #expect(secondBoundary != firstBoundary)
+        #expect(second.body == expectedMultipart(
+            boundary: secondBoundary,
+            filename: "cat.png",
+            mimeType: "image/png",
+            data: bytes,
+            chatId: "c1"
+        ))
+        #expect(second.body.starts(with: Data("--\(secondBoundary)\r\n".utf8)))
+    }
+
+    @Test func uploadAttachmentEscapesFilenameAndRejectsBadMimeType() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let attachmentJSON = """
+        {"id":"a1","chatId":null,"messageId":null,"filename":"file","mimeType":"application/octet-stream","sizeBytes":1,"sha256":"abc","createdAt":"2026-01-02T03:04:05Z"}
+        """
+        let transport = ScriptedTransport(data: { request in
+            (
+                Data("{\"attachment\":\(attachmentJSON)}".utf8),
+                makeHTTPResponse(url: request.url, status: 201)
+            )
+        })
+        let client = TapsClient(address: address, transport: transport)
+        _ = try await client.uploadAttachment(
+            filename: "a\"b\r\nc.png",
+            mimeType: "image/png; charset=utf-8",
+            data: Data([1])
+        )
+        _ = try await client.uploadAttachment(
+            filename: "x.bin",
+            mimeType: "image/png \u{1F600}",
+            data: Data([2])
+        )
+        let requests = transport.requests
+        #expect(requests.count == 2)
+        let firstBody = String(decoding: requests[0].body, as: UTF8.self)
+        #expect(firstBody.contains("filename=\"a%22b%0D%0Ac.png\""))
+        #expect(firstBody.contains("Content-Type: image/png; charset=utf-8\r\n\r\n"))
+        #expect(!firstBody.contains("filename=\"a\"b"))
+        let secondBody = String(decoding: requests[1].body, as: UTF8.self)
+        #expect(secondBody.contains("Content-Type: application/octet-stream\r\n\r\n"))
+    }
+
+    @Test func uploadAttachmentMapsErrorStatuses() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+
+        let refused = await uploadError(
+            address: address,
+            status: 413,
+            body: Data(#"{"error":"payload_too_large","message":"Too big."}"#.utf8)
+        )
+        #expect(refused == TapsClientError.server(
+            status: 413,
+            code: "payload_too_large",
+            message: "Too big."
+        ))
+
+        let bad = await uploadError(
+            address: address,
+            status: 400,
+            body: Data(#"{"error":"invalid_request","message":"Bad."}"#.utf8)
+        )
+        #expect(bad == TapsClientError.server(
+            status: 400,
+            code: "invalid_request",
+            message: "Bad."
+        ))
+
+        let missing = await uploadError(
+            address: address,
+            status: 404,
+            body: Data(#"{"error":"not_found","message":"Not found."}"#.utf8)
+        )
+        #expect(missing == TapsClientError.server(
+            status: 404,
+            code: "not_found",
+            message: "Not found."
+        ))
+    }
+
+    @Test func uploadAttachmentRefusesOversizedDataLocally() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let transport = ScriptedTransport(data: { request in
+            (Data(), makeHTTPResponse(url: request.url))
+        })
+        let client = TapsClient(address: address, transport: transport)
+        let data = Data(repeating: 0, count: AttachmentDraft.maxBytes + 1)
+        do {
+            _ = try await client.uploadAttachment(
+                filename: "big.bin",
+                mimeType: "application/octet-stream",
+                data: data
+            )
+            Issue.record("Expected attachmentTooLarge")
+        } catch let error as TapsClientError {
+            #expect(error == .attachmentTooLarge(limitBytes: AttachmentDraft.maxBytes))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test func attachmentDownloadDeleteAndURL() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let bytes = Data([9, 8, 7])
+        let transport = ScriptedTransport(data: { request in
+            switch (request.method, request.url.path) {
+            case ("GET", "/v1/attachments/a1"):
+                return (bytes, makeHTTPResponse(url: request.url))
+            case ("DELETE", "/v1/attachments/a1"):
+                return (Data(), makeHTTPResponse(url: request.url, status: 204))
+            case ("GET", "/v1/attachments/missing"):
+                return (
+                    Data(#"{"error":"not_found","message":"Not found."}"#.utf8),
+                    makeHTTPResponse(url: request.url, status: 404)
+                )
+            case ("DELETE", "/v1/attachments/missing"):
+                return (
+                    Data(#"{"error":"not_found","message":"Not found."}"#.utf8),
+                    makeHTTPResponse(url: request.url, status: 404)
+                )
+            case ("DELETE", "/v1/attachments/used"):
+                return (
+                    Data(#"{"error":"attachment_in_use","message":"The attachment belongs to a message."}"#.utf8),
+                    makeHTTPResponse(url: request.url, status: 409)
+                )
+            default:
+                return (Data(), makeHTTPResponse(url: request.url))
+            }
+        })
+        let client = TapsClient(address: address, transport: transport)
+
+        let downloaded = try await client.downloadAttachment(id: "a1")
+        #expect(downloaded == bytes)
+        #expect(
+            client.attachmentURL(id: "a b").absoluteString
+                == "http://example.test:8787/v1/attachments/a%20b"
+        )
+        try await client.deleteAttachment(id: "a1")
+
+        do {
+            _ = try await client.downloadAttachment(id: "missing")
+            Issue.record("Expected 404")
+        } catch let error as TapsClientError {
+            #expect(error == .server(status: 404, code: "not_found", message: "Not found."))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        do {
+            try await client.deleteAttachment(id: "missing")
+            Issue.record("Expected 404")
+        } catch let error as TapsClientError {
+            #expect(error == .server(status: 404, code: "not_found", message: "Not found."))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        do {
+            try await client.deleteAttachment(id: "used")
+            Issue.record("Expected attachment_in_use")
+        } catch let error as TapsClientError {
+            #expect(error == .server(
+                status: 409,
+                code: "attachment_in_use",
+                message: "The attachment belongs to a message."
+            ))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        let requests = transport.requests
+        #expect(requests[0].method == "GET")
+        #expect(requests[0].url.path == "/v1/attachments/a1")
+        #expect(requests[0].headers["Accept"] == "*/*")
+        #expect(requests[0].timeoutInterval == 120)
+        #expect(requests[0].headers["Content-Type"] == nil)
+        #expect(requests[1].method == "DELETE")
+        #expect(requests[1].url.path == "/v1/attachments/a1")
+        #expect(requests[1].body.isEmpty)
+        #expect(requests[1].headers["Content-Type"] == nil)
+    }
+
+    @Test func sendMessageBodyIncludesAttachmentsOnlyWhenPresent() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let completed = "id: 1\nevent: turn.completed\ndata: {\"type\":\"turn.completed\",\"turnId\":\"t1\"}\n\n"
+        let transport = ScriptedTransport(stream: { request in
+            makeStreamingResponse(url: request.url, chunks: [Data(completed.utf8)])
+        })
+        let client = TapsClient(address: address, transport: transport)
+        _ = try await client.sendMessage(
+            chatId: "c1",
+            text: "  Hi  ",
+            attachmentIds: ["a1", "a2"]
+        )
+        _ = try await client.sendMessage(
+            chatId: "c1",
+            text: "   ",
+            attachmentIds: ["a1"]
+        )
+        let requests = transport.requests
+        #expect(requests.count == 2)
+        let withText = try decodeJSONObject(requests[0].body)
+        #expect(withText == [
+            "text": .string("  Hi  "),
+            "attachmentIds": .array([.string("a1"), .string("a2")]),
+        ])
+        let blankText = try decodeJSONObject(requests[1].body)
+        #expect(blankText == [
+            "attachmentIds": .array([.string("a1")]),
+        ])
+    }
 }

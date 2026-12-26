@@ -15,6 +15,7 @@ public final class AppModel {
     public private(set) var session: SessionModel?
     public private(set) var setup: SetupModel?
     public private(set) var providerManager: ProvidersModel?
+    public private(set) var connectorManager: ConnectorsModel?
     public let navigation: NavigationModel
     public private(set) var serverAddress: ServerAddress?
 
@@ -297,8 +298,14 @@ public final class AppModel {
                 service: service,
                 tokenStore: adminTokenStore
             )
+            connectorManager = ConnectorsModel(
+                address: address,
+                service: service,
+                tokenStore: adminTokenStore
+            )
         } else {
             providerManager = nil
+            connectorManager = nil
         }
     }
 

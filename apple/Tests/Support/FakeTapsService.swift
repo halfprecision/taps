@@ -16,6 +16,20 @@ struct MessageCall: Equatable, Sendable {
 struct SendCall: Equatable, Sendable {
     let chatId: String
     let text: String
+    let attachmentIds: [String]
+
+    init(chatId: String, text: String, attachmentIds: [String] = []) {
+        self.chatId = chatId
+        self.text = text
+        self.attachmentIds = attachmentIds
+    }
+}
+
+struct UploadCall: Equatable, Sendable {
+    let filename: String
+    let mimeType: String
+    let data: Data
+    let chatId: String?
 }
 
 struct BotUpdate: Equatable, Sendable {
@@ -89,6 +103,7 @@ final class AsyncGate: Sendable {
 }
 
 final class FakeTapsService: TapsService {
+    let connectors = FakeConnectorStore()
     let assistant: FakeAssistantService
     let pageStore = FakePageStore()
 
@@ -103,6 +118,14 @@ final class FakeTapsService: TapsService {
         var streamPlans: [StreamPlan] = []
         var sendGate: AsyncGate?
         var sendCalls: [SendCall] = []
+        var uploadCalls: [UploadCall] = []
+        var uploadErrors: [TapsClientError?] = []
+        var uploadGate: AsyncGate?
+        var nextUploadNumber = 1
+        var downloadData: [String: Data] = [:]
+        var downloadCalls: [String] = []
+        var deletedAttachments: [String] = []
+        var deleteAttachmentError: TapsClientError?
         var updateCalls: [BotUpdate] = []
         var updateError: TapsClientError?
         var updateGate: AsyncGate?
@@ -143,6 +166,18 @@ final class FakeTapsService: TapsService {
 
     var sendCalls: [SendCall] {
         extra.withLock { $0.sendCalls }
+    }
+
+    var uploadCalls: [UploadCall] {
+        extra.withLock { $0.uploadCalls }
+    }
+
+    var downloadCalls: [String] {
+        extra.withLock { $0.downloadCalls }
+    }
+
+    var deletedAttachments: [String] {
+        extra.withLock { $0.deletedAttachments }
     }
 
     var updateCalls: [BotUpdate] {
@@ -201,6 +236,22 @@ final class FakeTapsService: TapsService {
 
     func setSendGate(_ gate: AsyncGate?) {
         extra.withLock { $0.sendGate = gate }
+    }
+
+    func enqueueUploadError(_ error: TapsClientError?) {
+        extra.withLock { $0.uploadErrors.append(error) }
+    }
+
+    func setUploadGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.uploadGate = gate }
+    }
+
+    func setDownloadData(_ data: Data, for id: String) {
+        extra.withLock { $0.downloadData[id] = data }
+    }
+
+    func setDeleteAttachmentError(_ error: TapsClientError?) {
+        extra.withLock { $0.deleteAttachmentError = error }
     }
 
     func setUpdateError(_ error: TapsClientError?) {
@@ -322,9 +373,17 @@ final class FakeTapsService: TapsService {
         return try await handler(chatId, limit, before)
     }
 
-    func sendMessage(chatId: String, text: String) async throws -> TurnEventStream {
+    func sendMessage(
+        chatId: String,
+        text: String,
+        attachmentIds: [String]
+    ) async throws -> TurnEventStream {
         let gate = extra.withLock { state -> AsyncGate? in
-            state.sendCalls.append(SendCall(chatId: chatId, text: text))
+            state.sendCalls.append(SendCall(
+                chatId: chatId,
+                text: text,
+                attachmentIds: attachmentIds
+            ))
             return state.sendGate
         }
         if let gate {
@@ -343,6 +402,79 @@ final class FakeTapsService: TapsService {
         case .stream(let response):
             return TurnEventStream(response)
         case .failure(let error):
+            throw error
+        }
+    }
+
+    func uploadAttachment(
+        filename: String,
+        mimeType: String,
+        data: Data,
+        chatId: String?
+    ) async throws -> Attachment {
+        let (gate, error) = extra.withLock { state -> (AsyncGate?, TapsClientError?) in
+            state.uploadCalls.append(UploadCall(
+                filename: filename,
+                mimeType: mimeType,
+                data: data,
+                chatId: chatId
+            ))
+            let scripted: TapsClientError?
+            if state.uploadErrors.isEmpty {
+                scripted = nil
+            } else {
+                scripted = state.uploadErrors.removeFirst()
+            }
+            return (state.uploadGate, scripted)
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error {
+            throw error
+        }
+        return extra.withLock { state in
+            let id = "a\(state.nextUploadNumber)"
+            state.nextUploadNumber += 1
+            return Attachment(
+                id: id,
+                chatId: chatId,
+                messageId: nil,
+                filename: filename,
+                mimeType: mimeType,
+                sizeBytes: data.count,
+                sha256: String(repeating: "0", count: 64),
+                createdAt: testDate(1000)
+            )
+        }
+    }
+
+    func downloadAttachment(id: String) async throws -> Data {
+        let data = extra.withLock { state -> Data? in
+            state.downloadCalls.append(id)
+            return state.downloadData[id]
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        guard let data else {
+            throw TapsClientError.server(status: 404, code: "not_found", message: "Not found.")
+        }
+        return data
+    }
+
+    func deleteAttachment(id: String) async throws {
+        let error = extra.withLock { state -> TapsClientError? in
+            state.deletedAttachments.append(id)
+            return state.deleteAttachmentError
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error {
             throw error
         }
     }

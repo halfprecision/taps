@@ -30,6 +30,7 @@ targets:
               NSIncludesSubdomains: true
               NSExceptionAllowsInsecureHTTPLoads: true
         NSLocalNetworkUsageDescription: "Taps connects to the server you run on your own network."
+        NSCameraUsageDescription: "Taps uses the camera to take pictures you attach to a message."
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

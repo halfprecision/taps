@@ -319,6 +319,13 @@ Stopping a turn means closing the HTTP connection to the stream; the server
 aborts the turn when it sees the disconnect. The minimum deployment targets are
 iOS 26, iPadOS 26, and macOS 26.
 
+Pictures from Photos or the camera are staged in `ChatModel`, uploaded to
+`/v1/attachments` when the message is sent, and stay staged until the server
+has stored it. Pictures in other formats are sent as JPEG. The transcript lists
+attachments by name and size. Not in the interface yet: thumbnails and a
+viewer, choosing other files, sending a picture without text from the send
+button, and attaching on the Mac.
+
 State lives in `TapsCore`, in `apple/Core/State`: `AppModel` owns the launch
 phases, the server connection and the navigation model; `SessionModel` owns the
 main chat, the side chats and their cached `ChatModel`s; `SetupModel` and
@@ -349,9 +356,14 @@ shown as plain text and never run; the model can search, create, update with a
 version check, delete and read revisions, but the screens have no controls for
 that yet.
 
-The server has connector routes now, but the app's Connectors screen is not
-connected to them yet. The app's Tasks screen is not
-connected to the server's task routes yet. Their empty screens and the
-connector catalogue are in the app; they show no sample data as real. The
-connector logos belong to their owners and are used only to identify the listed
-services; connecting from the app is not available yet.
+`ConnectorsModel` reads `GET /v1/connectors` when the Connectors tab appears
+and lists those connectors above the planned catalogue, with a catalogue logo
+when the name or id matches. It never refreshes connections by itself, since a
+refresh counts as a write. Adding, changing, deleting and refreshing are in the
+model with the same admin token as providers, without controls in the screen
+yet.
+
+The app's Tasks screen is not connected to the server's task routes yet. Its
+empty screen and the connector catalogue are in the app; they show no sample
+data as real. The connector logos belong to their owners and are used only to
+identify the listed services; connecting from the app is not available yet.

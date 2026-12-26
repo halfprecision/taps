@@ -22,7 +22,11 @@ public final class ChatModel {
         case notSent(ConnectionProblem)
         case lostConnection
         case stillAnswering
+        case attachment(AttachmentProblem)
+        case attachmentNotSent(AttachmentProblem)
     }
+
+    public static let maxAttachments = 10
 
     public private(set) var chat: Chat?
     public let isMain: Bool
@@ -34,6 +38,7 @@ public final class ChatModel {
     public private(set) var isLoadingOlder = false
     public private(set) var pendingText: String?
     public private(set) var revision = 0
+    public private(set) var stagedAttachments: [StagedAttachment] = []
 
     @ObservationIgnored var onChatCreated: (@MainActor (Chat) -> Void)?
 
@@ -41,10 +46,16 @@ public final class ChatModel {
         chat?.displayTitle ?? "New chat"
     }
 
+    public var waitingAttachments: [StagedAttachment] {
+        let activeIDs = Set(runningSend?.stagedIDs ?? [])
+        return stagedAttachments.filter { !activeIDs.contains($0.id) }
+    }
+
     public var canSend: Bool {
         activity == .idle
-            && !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && draftText.count <= 32000
+            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !stagedAttachments.isEmpty)
     }
 
     private let service: any TapsService
@@ -52,14 +63,37 @@ public final class ChatModel {
     private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var sendTask: Task<Void, Never>?
     @ObservationIgnored private var settleTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingKnownIDs: Set<String> = []
-    @ObservationIgnored private var pendingRestoresToField = false
+    private var runningSend: RunningSend?
     @ObservationIgnored private var stopContext: StopContext?
 
+    private struct RunningSend: Sendable {
+        let text: String
+        var restoresToField: Bool
+        let stagedIDs: [UUID]
+        let blocks: [AttachmentReference]
+        var knownIDs: Set<String>
+        var attachmentIDs: [String]
+
+        var hasAttachments: Bool {
+            !stagedIDs.isEmpty || !blocks.isEmpty
+        }
+
+        func isStored(_ message: Message) -> Bool {
+            guard message.role == .user, !knownIDs.contains(message.id) else {
+                return false
+            }
+            if hasAttachments {
+                guard !attachmentIDs.isEmpty else {
+                    return false
+                }
+                return message.attachments.map(\.attachmentId) == attachmentIDs
+            }
+            return message.text == text
+        }
+    }
+
     private struct StopContext: Sendable {
-        let text: String?
-        let knownIDs: Set<String>
-        let restoresToField: Bool
+        let send: RunningSend?
     }
 
     public init(
@@ -74,6 +108,59 @@ public final class ChatModel {
         self.isMain = isMain
         self.createChat = createChat
         self.sleep = sleep
+    }
+
+    public func stage(_ result: Result<AttachmentDraft, AttachmentProblem>) {
+        switch result {
+        case .failure(let problem):
+            notice = .attachment(problem)
+            bump()
+        case .success(let draft):
+            if stagedAttachments.count >= Self.maxAttachments {
+                notice = .attachment(.tooMany)
+                bump()
+                return
+            }
+            if draft.data.isEmpty {
+                notice = .attachment(.empty)
+                bump()
+                return
+            }
+            if draft.data.count > AttachmentDraft.maxBytes {
+                notice = .attachment(.tooLarge)
+                bump()
+                return
+            }
+            stagedAttachments.append(StagedAttachment(draft: draft))
+            if case .some(.attachment(_)) = notice {
+                notice = nil
+            }
+            bump()
+        }
+    }
+
+    public func removeAttachment(id: UUID) {
+        if runningSend?.stagedIDs.contains(id) == true {
+            return
+        }
+        guard let index = stagedAttachments.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let removed = stagedAttachments.remove(at: index)
+        deleteUploaded(removed)
+        bump()
+    }
+
+    public func removeWaitingAttachments() {
+        let activeIDs = Set(runningSend?.stagedIDs ?? [])
+        let removed = stagedAttachments.filter { !activeIDs.contains($0.id) }
+        stagedAttachments.removeAll { !activeIDs.contains($0.id) }
+        for item in removed {
+            deleteUploaded(item)
+        }
+        if !removed.isEmpty {
+            bump()
+        }
     }
 
     public func load() async {
@@ -136,8 +223,14 @@ public final class ChatModel {
             return
         }
         let text = draftText
+        let stagedIDs = stagedAttachments.map(\.id)
         draftText = ""
-        startSend(text: text, restoreOnFailure: true)
+        startSend(
+            text: text,
+            restoreOnFailure: true,
+            stagedIDs: stagedIDs,
+            blocks: []
+        )
     }
 
     public func sendAgain(_ message: Message) {
@@ -147,11 +240,18 @@ public final class ChatModel {
             return
         }
         let text = message.text
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              text.count <= 32000 else {
+        let blocks = message.attachments
+        guard text.count <= 32000,
+              (!blocks.isEmpty
+                || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) else {
             return
         }
-        startSend(text: text, restoreOnFailure: false)
+        startSend(
+            text: text,
+            restoreOnFailure: false,
+            stagedIDs: [],
+            blocks: blocks
+        )
     }
 
     public func stop() {
@@ -159,11 +259,7 @@ public final class ChatModel {
             return
         }
         activity = .stopping
-        stopContext = StopContext(
-            text: pendingText,
-            knownIDs: pendingKnownIDs,
-            restoresToField: pendingRestoresToField
-        )
+        stopContext = StopContext(send: runningSend)
         bump()
         settleTask?.cancel()
         sendTask?.cancel()
@@ -203,8 +299,8 @@ public final class ChatModel {
         }
         let context = stopContext
         guard let chat else {
-            if let context, context.restoresToField, let text = context.text {
-                restoreText(text)
+            if let send = context?.send, send.restoresToField {
+                restoreText(send.text)
             }
             finishSettling()
             return
@@ -238,14 +334,17 @@ public final class ChatModel {
                 bump()
             }
         }
-        if let context, let text = context.text, context.restoresToField {
-            let stored = transcript.messages.contains { message in
-                message.role == .user
-                    && !context.knownIDs.contains(message.id)
-                    && message.text == text
-            }
-            if !stored {
-                restoreText(text)
+        if let send = context?.send {
+            let stored = transcript.messages.contains { send.isStored($0) }
+            if stored {
+                consumeStaged(send.stagedIDs)
+            } else {
+                if !send.blocks.isEmpty {
+                    deleteUploads(send.attachmentIDs)
+                }
+                if send.restoresToField {
+                    restoreText(send.text)
+                }
             }
         }
         finishSettling()
@@ -286,22 +385,36 @@ public final class ChatModel {
         return false
     }
 
-    private func startSend(text: String, restoreOnFailure: Bool) {
+    private func startSend(
+        text: String,
+        restoreOnFailure: Bool,
+        stagedIDs: [UUID],
+        blocks: [AttachmentReference]
+    ) {
         notice = nil
         pendingText = text
-        pendingKnownIDs = Set(transcript.messages.map(\.id))
-        pendingRestoresToField = restoreOnFailure
+        runningSend = RunningSend(
+            text: text,
+            restoresToField: restoreOnFailure,
+            stagedIDs: stagedIDs,
+            blocks: blocks,
+            knownIDs: Set(transcript.messages.map(\.id)),
+            attachmentIDs: []
+        )
         activity = .sending
         bump()
         sendTask = Task { [weak self] in
             guard let self else {
                 return
             }
-            await self.performSend(text: text, restoreOnFailure: restoreOnFailure)
+            await self.performSend()
         }
     }
 
-    private func performSend(text: String, restoreOnFailure: Bool) async {
+    private func performSend() async {
+        guard let send = runningSend else {
+            return
+        }
         var targetChat: Chat? = nil
         do {
             let chatForSend: Chat
@@ -311,7 +424,7 @@ public final class ChatModel {
                 guard let createChat else {
                     throw TapsClientError.invalidResponse("No chat to send to.")
                 }
-                let created = try await createChat(Self.draftTitle(for: text))
+                let created = try await createChat(Self.draftTitle(for: send.text))
                 chat = created
                 onChatCreated?(created)
                 bump()
@@ -321,7 +434,28 @@ public final class ChatModel {
                 chatForSend = created
             }
             targetChat = chatForSend
-            let stream = try await service.sendMessage(chatId: chatForSend.id, text: text)
+            if send.hasAttachments {
+                do {
+                    try await uploadAttachments(chatId: chatForSend.id)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if Task.isCancelled {
+                        return
+                    }
+                    await handleUploadFailure(error)
+                    return
+                }
+            }
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            let attachmentIDs = runningSend?.attachmentIDs ?? []
+            let stream = try await service.sendMessage(
+                chatId: chatForSend.id,
+                text: send.text,
+                attachmentIds: attachmentIDs
+            )
             if Task.isCancelled {
                 stream.stop()
                 throw CancellationError()
@@ -348,12 +482,98 @@ public final class ChatModel {
             if Task.isCancelled {
                 return
             }
-            await handlePreStreamFailure(
-                error,
-                text: text,
-                chat: targetChat,
-                restoreOnFailure: restoreOnFailure
-            )
+            await handlePreStreamFailure(error, chat: targetChat)
+        }
+    }
+
+    private func uploadAttachments(chatId: String) async throws {
+        guard let send = runningSend else {
+            return
+        }
+        if !send.stagedIDs.isEmpty {
+            try await uploadStaged(send, chatId: chatId)
+        } else if !send.blocks.isEmpty {
+            try await uploadBlocks(send, chatId: chatId)
+        }
+    }
+
+    private func uploadStaged(_ send: RunningSend, chatId: String) async throws {
+        var ids: [String] = []
+        for id in send.stagedIDs {
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            guard let index = stagedAttachments.firstIndex(where: { $0.id == id }) else {
+                continue
+            }
+            switch stagedAttachments[index].state {
+            case .uploaded(let attachment):
+                ids.append(attachment.id)
+                continue
+            case .idle, .uploading, .failed:
+                break
+            }
+            stagedAttachments[index].state = .uploading
+            bump()
+            let draft = stagedAttachments[index].draft
+            do {
+                let uploaded = try await service.uploadAttachment(
+                    filename: draft.filename,
+                    mimeType: draft.mimeType,
+                    data: draft.data,
+                    chatId: chatId
+                )
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
+                if let currentIndex = stagedAttachments.firstIndex(where: { $0.id == id }) {
+                    stagedAttachments[currentIndex].state = .uploaded(uploaded)
+                }
+                ids.append(uploaded.id)
+                bump()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
+                if let currentIndex = stagedAttachments.firstIndex(where: { $0.id == id }) {
+                    stagedAttachments[currentIndex].state = .failed(AttachmentProblem(error))
+                }
+                bump()
+                throw error
+            }
+        }
+        runningSend?.attachmentIDs = ids
+    }
+
+    private func uploadBlocks(_ send: RunningSend, chatId: String) async throws {
+        var ids: [String] = []
+        do {
+            for block in send.blocks {
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
+                let data = try await service.downloadAttachment(id: block.attachmentId)
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
+                let uploaded = try await service.uploadAttachment(
+                    filename: block.filename,
+                    mimeType: block.mimeType,
+                    data: data,
+                    chatId: chatId
+                )
+                if Task.isCancelled {
+                    deleteUploads([uploaded.id])
+                    throw CancellationError()
+                }
+                ids.append(uploaded.id)
+            }
+            runningSend?.attachmentIDs = ids
+        } catch {
+            deleteUploads(ids)
+            throw error
         }
     }
 
@@ -365,8 +585,11 @@ public final class ChatModel {
                 pendingText = nil
                 pendingChanged = true
             }
-            pendingKnownIDs = []
-            pendingRestoresToField = false
+            runningSend?.knownIDs = []
+            runningSend?.restoresToField = false
+            if consumeRunningStaged() {
+                pendingChanged = true
+            }
         }
         transcript.apply(event)
         if transcript != previous || pendingChanged {
@@ -374,52 +597,93 @@ public final class ChatModel {
         }
     }
 
-    private func handlePreStreamFailure(
-        _ error: any Error,
-        text: String,
-        chat: Chat?,
-        restoreOnFailure: Bool
-    ) async {
+    private func handleUploadFailure(_ error: any Error) async {
         if activity == .stopping || Task.isCancelled {
+            return
+        }
+        let problem = AttachmentProblem(error)
+        if let send = runningSend {
+            if !send.blocks.isEmpty {
+                deleteUploads(send.attachmentIDs)
+            }
+            if send.restoresToField {
+                restoreText(send.text)
+            }
+        }
+        finishFailedSend()
+        notice = .attachmentNotSent(problem)
+        bump()
+    }
+
+    private func handlePreStreamFailure(_ error: any Error, chat: Chat?) async {
+        if activity == .stopping || Task.isCancelled {
+            return
+        }
+        guard let send = runningSend else {
             return
         }
         if let tapsError = error as? TapsClientError {
             if case .turnInProgress = tapsError {
-                if restoreOnFailure {
-                    restoreText(text)
+                if send.restoresToField {
+                    restoreText(send.text)
+                }
+                if !send.blocks.isEmpty {
+                    deleteUploads(send.attachmentIDs)
                 }
                 finishFailedSend()
                 notice = .stillAnswering
                 bump()
                 return
             }
+            if case .server(status: let status, code: _, message: let message) = tapsError,
+               status == 400 || status == 404,
+               send.hasAttachments,
+               !send.attachmentIDs.isEmpty {
+                resetSnapshotToIdle(send.stagedIDs)
+                if !send.blocks.isEmpty {
+                    deleteUploads(send.attachmentIDs)
+                }
+                if send.restoresToField {
+                    restoreText(send.text)
+                }
+                finishFailedSend()
+                notice = .attachmentNotSent(.rejected(message))
+                bump()
+                return
+            }
             if case .unreachable(_) = tapsError, let chat {
-                do {
-                    let page = try await service.messages(chatId: chat.id, limit: 50, before: nil)
-                    if Task.isCancelled || activity == .stopping {
+                if !send.hasAttachments || !send.attachmentIDs.isEmpty {
+                    do {
+                        let page = try await service.messages(
+                            chatId: chat.id,
+                            limit: 50,
+                            before: nil
+                        )
+                        if Task.isCancelled || activity == .stopping {
+                            return
+                        }
+                        let stored = page.messages.contains { send.isStored($0) }
+                        if stored {
+                            transcript.merge(page)
+                            consumeStaged(send.stagedIDs)
+                            finishFailedSend()
+                            notice = .lostConnection
+                            bump()
+                            return
+                        }
+                    } catch is CancellationError {
                         return
+                    } catch {
+                        // Fall through and put the text back.
                     }
-                    let stored = page.messages.contains { message in
-                        message.role == .user
-                            && !pendingKnownIDs.contains(message.id)
-                            && message.text == text
-                    }
-                    if stored {
-                        transcript.merge(page)
-                        finishFailedSend()
-                        notice = .lostConnection
-                        bump()
-                        return
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    // Fall through and put the text back.
                 }
             }
         }
-        if restoreOnFailure {
-            restoreText(text)
+        if send.restoresToField {
+            restoreText(send.text)
+        }
+        if !send.blocks.isEmpty {
+            deleteUploads(send.attachmentIDs)
         }
         finishFailedSend()
         notice = .notSent(ConnectionProblem(error))
@@ -447,6 +711,7 @@ public final class ChatModel {
         if Task.isCancelled || activity == .stopping {
             return
         }
+        consumeRunningStaged()
         notice = .lostConnection
         completeSend()
     }
@@ -455,31 +720,88 @@ public final class ChatModel {
         guard activity != .stopping else {
             return
         }
+        consumeRunningStaged()
         finishFailedSend()
         bump()
     }
 
     private func finishFailedSend() {
         pendingText = nil
-        pendingKnownIDs = []
-        pendingRestoresToField = false
+        runningSend = nil
+        resetUploadingToIdle()
         activity = .idle
     }
 
     private func finishSettling() {
         stopContext = nil
         pendingText = nil
-        pendingKnownIDs = []
-        pendingRestoresToField = false
+        runningSend = nil
+        resetUploadingToIdle()
         activity = .idle
         bump()
     }
 
+    @discardableResult
+    private func consumeRunningStaged() -> Bool {
+        guard let send = runningSend else {
+            return false
+        }
+        return consumeStaged(send.stagedIDs)
+    }
+
+    @discardableResult
+    private func consumeStaged(_ ids: [UUID]) -> Bool {
+        let target = Set(ids)
+        guard !target.isEmpty else {
+            return false
+        }
+        let before = stagedAttachments.count
+        stagedAttachments.removeAll { target.contains($0.id) }
+        return stagedAttachments.count != before
+    }
+
+    private func resetSnapshotToIdle(_ ids: [UUID]) {
+        let target = Set(ids)
+        for index in stagedAttachments.indices where target.contains(stagedAttachments[index].id) {
+            stagedAttachments[index].state = .idle
+        }
+    }
+
+    private func resetUploadingToIdle() {
+        for index in stagedAttachments.indices {
+            if case .uploading = stagedAttachments[index].state {
+                stagedAttachments[index].state = .idle
+            }
+        }
+    }
+
     private func restoreText(_ text: String) {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
         if draftText.isEmpty {
             draftText = text
         } else {
             draftText = text + "\n" + draftText
+        }
+    }
+
+    private func deleteUploaded(_ item: StagedAttachment) {
+        guard case .uploaded(let attachment) = item.state else {
+            return
+        }
+        deleteUploads([attachment.id])
+    }
+
+    private func deleteUploads(_ ids: [String]) {
+        guard !ids.isEmpty else {
+            return
+        }
+        let service = service
+        Task.detached {
+            for id in ids {
+                try? await service.deleteAttachment(id: id)
+            }
         }
     }
 

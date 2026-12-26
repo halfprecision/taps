@@ -50,6 +50,7 @@ struct RootView: View {
         case .ready:
             if let session = app.session {
                 ReadyShell(app: app, session: session, device: device)
+                    .environment(app.connectorManager)
             } else {
                 ZStack {
                     Palette.background.color.ignoresSafeArea()
