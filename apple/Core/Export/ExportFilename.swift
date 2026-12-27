@@ -23,7 +23,18 @@ public enum ExportFilename: Sendable {
     }
 
     private static func slug(from text: String, maxLength: Int) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Replace NUL and other control characters before folding so Foundation's
+        // string folding cannot truncate at an embedded NUL byte.
+        var cleanedScalars = String.UnicodeScalarView()
+        cleanedScalars.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.unicodeScalars {
+            if scalar.value < 0x20 || scalar.value == 0x7F {
+                cleanedScalars.append(" ")
+            } else {
+                cleanedScalars.append(scalar)
+            }
+        }
+        let trimmed = String(cleanedScalars).trimmingCharacters(in: .whitespacesAndNewlines)
         let locale = Locale(identifier: "en_US_POSIX")
         let folded = trimmed
             .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: locale)
