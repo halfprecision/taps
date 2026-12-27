@@ -303,7 +303,8 @@ the file would be orphaned. There is no chat delete route today. Deleting an
 attachment removes the file first and then the row, with no await between the
 check and the delete, so a failed file removal leaves a retryable row; an
 already missing file still deletes the row. Backups need both the SQLite
-database and the attachments directory.
+database and the attachments directory; see [`BACKUP.md`](BACKUP.md) for hot
+backups, verification and restore.
 
 The server never serves a client-chosen content type. Uploads are bounded by
 `TAPS_MAX_ATTACHMENT_BYTES` (default 20 MiB, multipart bodies add 64 KiB);

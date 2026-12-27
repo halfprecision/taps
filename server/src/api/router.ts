@@ -42,6 +42,11 @@ import type { TurnRunner } from "../turns/runner.ts";
 import { WebService } from "../web/service.ts";
 import { handleAttachmentCollection, handleAttachmentItem } from "./attachments.ts";
 import {
+  createBackupResponse,
+  getBackupStatusResponse,
+  type BackupRouteDeps,
+} from "./backup.ts";
+import {
   answerApproval,
   cancelApproval,
   getApprovalResponse,
@@ -151,6 +156,12 @@ function parseOrInvalid<T>(result: ParseResult<T>): T {
   return result.value;
 }
 
+function isBackupRouteUrl(rawUrl: string): boolean {
+  const segments = new URL(rawUrl).pathname.split("/").filter((segment) => segment.length > 0);
+  if (segments[1] !== "admin" || segments[2] !== "backup") return false;
+  return segments.length === 3 || (segments.length === 4 && segments[3] === "status");
+}
+
 export class Router {
   private readonly db: Database;
   private readonly providers: ProviderRegistry;
@@ -210,13 +221,19 @@ export class Router {
   }
 
   async handle(request: Request, server?: Server<undefined>): Promise<Response> {
+    let response: Response;
     try {
-      return await this.route(request, server);
+      response = await this.route(request, server);
     } catch (error) {
-      if (error instanceof ApiError) return errorResponse(error);
-      console.error("request failed", error);
-      return errorResponse(new ApiError(500, "internal_error", "Internal server error."));
+      if (error instanceof ApiError) {
+        response = errorResponse(error);
+      } else {
+        console.error("request failed", error);
+        response = errorResponse(new ApiError(500, "internal_error", "Internal server error."));
+      }
     }
+    if (isBackupRouteUrl(request.url)) response.headers.set("Cache-Control", "no-store");
+    return response;
   }
 
   private async route(request: Request, server?: Server<undefined>): Promise<Response> {
@@ -292,6 +309,10 @@ export class Router {
     }
 
     if (segments.length === 3 && id !== undefined) {
+      if (resource === "admin" && id === "backup") {
+        if (method === "POST") return createBackupResponse(request, this.backupRouteDeps());
+        throw methodNotAllowed(["POST"]);
+      }
       if (resource === "providers") {
         if (id === "detected" || id === "test") {
           if (id === "detected" && method === "GET") {
@@ -364,6 +385,11 @@ export class Router {
         return getApprovalResponse(id, { approvals: this.requireApprovals() });
       }
       throw notFound();
+    }
+
+    if (segments.length === 4 && resource === "admin" && id === "backup" && sub === "status") {
+      if (method === "GET") return getBackupStatusResponse(request, this.backupRouteDeps());
+      throw methodNotAllowed(["GET"]);
     }
 
     if (segments.length === 4 && resource === "chats" && id !== undefined && sub === "messages") {
@@ -441,6 +467,10 @@ export class Router {
     }
 
     throw notFound();
+  }
+
+  private backupRouteDeps(): BackupRouteDeps {
+    return { db: this.db, adminToken: this.adminToken };
   }
 
   private providerRouteDeps(): ProviderRouteDeps {
