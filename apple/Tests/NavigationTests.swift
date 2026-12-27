@@ -199,10 +199,12 @@ struct NavigationModelTests {
 
         navigation.hasUnsavedEdits = { false }
         navigation.openPage(id: "p1")
+        #expect(navigation.section == .pages)
         #expect(navigation.openPageId == "p1")
         navigation.hasUnsavedEdits = { true }
         navigation.openMainChat()
-        #expect(navigation.section == .tasks)
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == "p1")
         #expect(navigation.isConfirmingLeave)
         navigation.confirmLeave()
         #expect(navigation.section == .chat)
