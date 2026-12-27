@@ -21,6 +21,7 @@ struct PhoneShell: View {
     var body: some View {
         #if os(iOS)
         phoneContent
+            .approvalSheet(session: session)
             .onReceive(
                 NotificationCenter.default.publisher(
                     for: UIResponder.keyboardWillShowNotification
@@ -44,6 +45,7 @@ struct PhoneShell: View {
             }
         #else
         phoneContent
+            .approvalSheet(session: session)
             .task {
                 await session.refresh()
             }

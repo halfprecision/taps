@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { openDatabase } from "../src/db/database.ts";
 import {
+  getConfigConnectorApproval,
   getConnector,
   insertConnector,
   listConnectors,
   removeConnector,
+  setConfigConnectorApproval,
   storedConnector,
   updateConnector,
 } from "../src/store/connectors.ts";
@@ -34,6 +36,8 @@ describe("connector store", () => {
         enabled: false,
       });
       expect(http.transport).toBe("streamable-http");
+      expect(http.approval).toBe("changes");
+      expect(stdio.approval).toBe("changes");
       expect(stdio.transport).toBe("stdio");
       expect(http.createdAt).toBe(http.updatedAt);
       expect(stdio.createdAt).toBe(stdio.updatedAt);
@@ -123,6 +127,34 @@ describe("connector store", () => {
       });
       expect("createdAt" in stripped).toBe(false);
       expect("passEnv" in stripped).toBe(false);
+      expect("approval" in stripped).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("stores and updates approval modes for managed and config connectors", () => {
+    const db = openDatabase(":memory:");
+    try {
+      const explicit = insertConnector(db, {
+        id: "strict",
+        name: "Strict",
+        transport: "streamable-http",
+        url: "https://example.com/mcp",
+        headers: {},
+        approval: "always",
+      });
+      expect(explicit.approval).toBe("always");
+      expect(getConnector(db, "strict")?.approval).toBe("always");
+      const never = updateConnector(db, "strict", { approval: "never" });
+      expect(never).toMatchObject({ approval: "never", url: "https://example.com/mcp" });
+      expect(getConnector(db, "strict")).toEqual(never);
+      expect(getConfigConnectorApproval(db, "cfg")).toBe("changes");
+      setConfigConnectorApproval(db, "cfg", "always");
+      expect(getConfigConnectorApproval(db, "cfg")).toBe("always");
+      setConfigConnectorApproval(db, "cfg", "never");
+      expect(getConfigConnectorApproval(db, "cfg")).toBe("never");
+      expect(getConfigConnectorApproval(db, "other")).toBe("changes");
     } finally {
       db.close();
     }

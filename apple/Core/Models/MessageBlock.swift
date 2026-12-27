@@ -18,7 +18,14 @@ public enum MessageBlock: Decodable, Equatable, Sendable {
     case toolCall(callId: String, name: String, arguments: [String: JSONValue])
     case toolResult(callId: String, name: String, ok: Bool, output: String)
     case status(state: StatusState, text: String)
-    case approval(approvalId: String, title: String, state: ApprovalState)
+    case approval(
+        approvalId: String,
+        title: String,
+        state: ApprovalState,
+        answeredAt: Date?,
+        outcome: String?,
+        choice: String?
+    )
     case image(AttachmentReference)
     case file(AttachmentReference)
     case unknown(type: String)
@@ -34,6 +41,9 @@ public enum MessageBlock: Decodable, Equatable, Sendable {
         case state
         case approvalId
         case title
+        case answeredAt
+        case outcome
+        case choice
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,7 +74,10 @@ public enum MessageBlock: Decodable, Equatable, Sendable {
             self = .approval(
                 approvalId: try container.decode(String.self, forKey: .approvalId),
                 title: try container.decode(String.self, forKey: .title),
-                state: try container.decode(ApprovalState.self, forKey: .state)
+                state: try container.decode(ApprovalState.self, forKey: .state),
+                answeredAt: try container.decodeIfPresent(Date.self, forKey: .answeredAt),
+                outcome: try container.decodeIfPresent(String.self, forKey: .outcome),
+                choice: try container.decodeIfPresent(String.self, forKey: .choice)
             )
         case "image":
             self = .image(try AttachmentReference(from: decoder))

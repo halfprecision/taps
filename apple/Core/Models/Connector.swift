@@ -112,21 +112,68 @@ public enum ConnectorStatus: Decodable, Equatable, Sendable {
     }
 }
 
+public enum ConnectorApprovalMode: Decodable, Equatable, Sendable {
+    case changes
+    case always
+    case never
+    case unknown(String)
+
+    public init(_ text: String) {
+        switch text {
+        case "changes":
+            self = .changes
+        case "always":
+            self = .always
+        case "never":
+            self = .never
+        default:
+            self = .unknown(text)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let text = try container.decode(String.self)
+        self.init(text)
+    }
+
+    public var text: String {
+        switch self {
+        case .changes:
+            return "changes"
+        case .always:
+            return "always"
+        case .never:
+            return "never"
+        case .unknown(let text):
+            return text
+        }
+    }
+}
+
 public struct ConnectorTool: Decodable, Equatable, Sendable {
     public let name: String
     public let description: String
     public let offeredAs: String
+    public let access: String?
 
-    public init(name: String, description: String = "", offeredAs: String) {
+    public init(
+        name: String,
+        description: String = "",
+        offeredAs: String,
+        access: String? = nil
+    ) {
         self.name = name
         self.description = description
         self.offeredAs = offeredAs
+        self.access = access
     }
 
     private enum CodingKeys: String, CodingKey {
         case name
         case description
         case offeredAs
+        case access
     }
 
     public init(from decoder: Decoder) throws {
@@ -134,6 +181,7 @@ public struct ConnectorTool: Decodable, Equatable, Sendable {
         self.name = try container.decode(String.self, forKey: .name)
         self.description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
         self.offeredAs = try container.decode(String.self, forKey: .offeredAs)
+        self.access = try container.decodeIfPresent(String.self, forKey: .access)
     }
 }
 
@@ -152,6 +200,7 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
     public let name: String
     public let transport: ConnectorTransport
     public let enabled: Bool
+    public let approval: ConnectorApprovalMode
     public let source: ConnectorSource
     public let status: ConnectorStatus
     public let lastError: String?
@@ -169,6 +218,7 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
         name: String,
         transport: ConnectorTransport,
         enabled: Bool,
+        approval: ConnectorApprovalMode = .changes,
         source: ConnectorSource,
         status: ConnectorStatus,
         lastError: String? = nil,
@@ -185,6 +235,7 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
         self.name = name
         self.transport = transport
         self.enabled = enabled
+        self.approval = approval
         self.source = source
         self.status = status
         self.lastError = lastError
@@ -203,6 +254,7 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
         case name
         case transport
         case enabled
+        case approval
         case source
         case status
         case lastError
@@ -222,6 +274,7 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
         self.name = try container.decode(String.self, forKey: .name)
         self.transport = try container.decode(ConnectorTransport.self, forKey: .transport)
         self.enabled = try container.decode(Bool.self, forKey: .enabled)
+        self.approval = try container.decodeIfPresent(ConnectorApprovalMode.self, forKey: .approval) ?? .changes
         self.source = try container.decode(ConnectorSource.self, forKey: .source)
         self.status = try container.decode(ConnectorStatus.self, forKey: .status)
         self.lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
@@ -276,17 +329,20 @@ public struct ConnectorCreate: Encodable, Equatable, Sendable {
     public var name: String
     public var id: String?
     public var enabled: Bool?
+    public var approval: ConnectorApprovalMode?
     public var connection: Connection
 
     public init(
         name: String,
         id: String? = nil,
         enabled: Bool? = nil,
+        approval: ConnectorApprovalMode? = nil,
         connection: Connection
     ) {
         self.name = name
         self.id = id
         self.enabled = enabled
+        self.approval = approval
         self.connection = connection
     }
 
@@ -294,6 +350,7 @@ public struct ConnectorCreate: Encodable, Equatable, Sendable {
         case name
         case id
         case enabled
+        case approval
         case transport
         case url
         case headers
@@ -310,6 +367,9 @@ public struct ConnectorCreate: Encodable, Equatable, Sendable {
         }
         if let enabled {
             try container.encode(enabled, forKey: .enabled)
+        }
+        if let approval {
+            try container.encode(approval.text, forKey: .approval)
         }
         switch connection {
         case .http(let url, let headers):
@@ -353,6 +413,7 @@ public struct ConnectorPatch: Encodable, Equatable, Sendable {
 
     public var name: String?
     public var enabled: Bool?
+    public var approval: ConnectorApprovalMode?
     public var url: String?
     public var headers: Values
     public var command: String?
@@ -362,6 +423,7 @@ public struct ConnectorPatch: Encodable, Equatable, Sendable {
     public init(
         name: String? = nil,
         enabled: Bool? = nil,
+        approval: ConnectorApprovalMode? = nil,
         url: String? = nil,
         headers: Values = .keep,
         command: String? = nil,
@@ -370,6 +432,7 @@ public struct ConnectorPatch: Encodable, Equatable, Sendable {
     ) {
         self.name = name
         self.enabled = enabled
+        self.approval = approval
         self.url = url
         self.headers = headers
         self.command = command
@@ -378,7 +441,7 @@ public struct ConnectorPatch: Encodable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        name == nil && enabled == nil && url == nil
+        name == nil && enabled == nil && approval == nil && url == nil
             && Self.isEmptyValues(headers) && command == nil && args == nil
             && Self.isEmptyValues(env)
     }
@@ -397,6 +460,7 @@ public struct ConnectorPatch: Encodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case name
         case enabled
+        case approval
         case url
         case headers
         case command
@@ -411,6 +475,9 @@ public struct ConnectorPatch: Encodable, Equatable, Sendable {
         }
         if let enabled {
             try container.encode(enabled, forKey: .enabled)
+        }
+        if let approval {
+            try container.encode(approval.text, forKey: .approval)
         }
         if let url {
             try container.encode(url, forKey: .url)

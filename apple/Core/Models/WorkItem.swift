@@ -23,6 +23,7 @@ public struct WorkItem: Identifiable, Equatable, Sendable {
     public let state: State
     public let note: String
     public let steps: [Step]
+    public let needsAnswer: Bool
 
     public init(
         id: String,
@@ -30,7 +31,8 @@ public struct WorkItem: Identifiable, Equatable, Sendable {
         detail: String,
         state: State,
         note: String = "",
-        steps: [Step] = []
+        steps: [Step] = [],
+        needsAnswer: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -38,6 +40,7 @@ public struct WorkItem: Identifiable, Equatable, Sendable {
         self.state = state
         self.note = note
         self.steps = steps
+        self.needsAnswer = needsAnswer
     }
 }
 
@@ -51,7 +54,8 @@ extension WorkItem {
             note: Self.note(for: task),
             steps: events.compactMap { event in
                 Self.step(for: event)
-            }
+            },
+            needsAnswer: task.status == .waitingApproval
         )
     }
 
@@ -71,7 +75,7 @@ extension WorkItem {
         case .queued:
             return "Queued"
         case .waitingApproval:
-            return "Waiting for approval"
+            return "Needs your answer"
         case .failed:
             guard let message = task.error?.message,
                   !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

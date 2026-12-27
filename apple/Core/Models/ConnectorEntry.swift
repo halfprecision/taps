@@ -24,7 +24,14 @@ public struct ConnectorEntry: Identifiable, Equatable, Sendable {
 
 public enum ConnectorDirectory {
     public static func match(_ connector: Connector) -> ConnectorInfo? {
-        let candidates = [connector.name, connector.id]
+        match(candidates: [connector.name, connector.id])
+    }
+
+    public static func match(id: String?, name: String?) -> ConnectorInfo? {
+        match(candidates: [id, name].compactMap { $0 })
+    }
+
+    private static func match(candidates: [String]) -> ConnectorInfo? {
         for candidate in candidates {
             let normalised = normalise(candidate)
             if normalised.isEmpty {

@@ -20,6 +20,9 @@ import * as messages from "../store/messages.ts";
 import * as turns from "../store/turns.ts";
 import { buildUserMessages } from "./attachments.ts";
 import type { TaskRunner } from "../tasks/runner.ts";
+import type { ApprovalService } from "../approvals/service.ts";
+import { ASK_CHOICE_TOOL, ASK_CHOICE_TOOL_NAME, parseAskChoice } from "../approvals/choice-tool.ts";
+import { approvalPrompt } from "./approval-prompt.ts";
 import { EMPTY_TOOLSET, parseConnectorToolArguments, type ConnectorToolset } from "../mcp/manager.ts";
 import type { TurnEvent } from "./events.ts";
 import { memoryPrompt } from "./memory-prompt.ts";
@@ -209,6 +212,7 @@ export class TurnRunner {
   private readonly attachments: AttachmentFiles | undefined;
   private readonly tasks: TaskRunner | null;
   private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
+  private readonly approvals: ApprovalService | null;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly shutdownController = new AbortController();
   private shuttingDown = false;
@@ -221,6 +225,7 @@ export class TurnRunner {
     attachments?: AttachmentFiles | undefined;
     tasks?: TaskRunner | undefined;
     connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
+    approvals?: ApprovalService | null | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
@@ -228,6 +233,7 @@ export class TurnRunner {
     this.attachments = options.attachments;
     this.tasks = options.tasks ?? null;
     this.connectors = options.connectors;
+    this.approvals = options.approvals ?? null;
   }
 
   get isShuttingDown(): boolean {
@@ -421,12 +427,13 @@ export class TurnRunner {
         }
 
         // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
-        const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}`;
+        const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}${approvalPrompt(this.db, ctx.chat.id)}`;
         const tools = [
           SEND_MESSAGE_TOOL,
           ...MEMORY_TOOLS,
           ...(this.tasks === null ? [] : TASK_TOOLS),
           ...PAGE_TOOLS,
+          ...(this.approvals === null ? [] : [ASK_CHOICE_TOOL]),
           ...state.toolset.definitions,
         ];
         const call = (): Promise<StepOutcome> =>
@@ -630,6 +637,8 @@ export class TurnRunner {
           this.endTaskToolCall(ctx, state, call);
         } else if (isPageTool(call.name)) {
           this.endPageToolCall(ctx, state, call);
+        } else if (this.approvals !== null && call.name === ASK_CHOICE_TOOL_NAME) {
+          this.endChoiceToolCall(ctx, state, call);
         } else if (state.toolset.has(call.name)) {
           this.endConnectorToolCall(ctx, state, call);
         } else {
@@ -785,6 +794,41 @@ export class TurnRunner {
     })();
   }
 
+
+  private endChoiceToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
+    const args = storedArguments(call.arguments);
+    const parsed = parseAskChoice(call.arguments);
+    if (!parsed.ok) {
+      call.valid = false;
+      const output = `error: ${parsed.reason}`;
+      call.resultOutput = output;
+      this.db.transaction(() => {
+        this.recordToolBlocks(ctx, state, call, args, false, output);
+      })();
+      return;
+    }
+    call.valid = true;
+    let output = "error: the question could not be asked right now";
+    try {
+      if (this.approvals !== null) {
+        const requested = this.approvals.requestForChat({
+          botId: ctx.bot.id,
+          chatId: ctx.chat.id,
+          turnId: ctx.turn.id,
+          call: { id: call.id, name: call.name, arguments: call.arguments },
+          choice: parsed.value,
+        });
+        output = requested.output;
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    call.resultOutput = output;
+    this.db.transaction(() => {
+      this.recordToolBlocks(ctx, state, call, args, false, output);
+    })();
+  }
+
   private endConnectorToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
     const parsed = parseConnectorToolArguments(call.arguments);
     if (parsed.ok) {
@@ -895,10 +939,30 @@ export class TurnRunner {
         return "stop";
       }
       const result = await state.toolset.call(call.name, call.arguments, ctx.signal);
-      call.resultOutput = result.output;
+      let output = result.output;
+      let ok = result.ok;
+      if (result.approval !== undefined) {
+        ok = false;
+        if (this.approvals !== null) {
+          try {
+            const requested = this.approvals.requestForChat({
+              botId: ctx.bot.id,
+              chatId: ctx.chat.id,
+              turnId: ctx.turn.id,
+              call: { id: call.id, name: call.name, arguments: call.arguments },
+              request: result.approval,
+            });
+            output = requested.output;
+          } catch (error) {
+            console.error(error);
+            output = "error: the approval could not be asked right now";
+          }
+        }
+      }
+      call.resultOutput = output;
       const args = storedArguments(call.arguments);
       this.db.transaction(() => {
-        this.recordToolBlocks(ctx, state, call, args, result.ok, result.output);
+        this.recordToolBlocks(ctx, state, call, args, ok, output);
       })();
       if (ctx.signal.aborted) {
         this.abortTurn(ctx, state);

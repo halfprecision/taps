@@ -21,6 +21,7 @@ public final class SessionModel {
     public private(set) var assistant: Assistant
     public let mainChat: ChatModel
     public let tasks: TasksModel
+    public let approvals: ApprovalsModel
     public private(set) var sideChats: [Chat] = []
     public private(set) var sideChatsProblem: ConnectionProblem?
     /// Always empty now: the server has no routes for pages yet.
@@ -46,18 +47,50 @@ public final class SessionModel {
             botId: assistant.bot.id,
             service: service
         )
+        self.approvals = ApprovalsModel(
+            botId: assistant.bot.id,
+            service: service
+        )
+        self.approvals.onChatChanged = { [weak self] chatId in
+            self?.reloadLoadedChat(id: chatId)
+        }
+        self.approvals.onReconnect = { [weak self] in
+            self?.reloadLoadedChats()
+        }
     }
 
     public var pendingDecision: PendingDecision? {
-        for message in mainChat.transcript.messages.reversed() {
-            for block in message.blocks.reversed() {
-                if case .approval(let approvalId, let title, let state) = block,
-                   state == .pending {
-                    return PendingDecision(approvalId: approvalId, title: title)
-                }
+        guard let first = approvals.pending.first else {
+            return nil
+        }
+        return PendingDecision(approvalId: first.id, title: first.title)
+    }
+
+    func reloadLoadedChat(id: String) {
+        guard let model = chatModel(forChatId: id),
+              model.loadState == .loaded else {
+            return
+        }
+        Task {
+            await model.reloadWhenIdle()
+        }
+    }
+
+    func reloadLoadedChats() {
+        var models: [ChatModel] = [mainChat]
+        models.append(contentsOf: cache.values)
+        if let draft {
+            models.append(draft)
+        }
+        var seen: Set<ObjectIdentifier> = []
+        for model in models where model.loadState == .loaded {
+            guard seen.insert(ObjectIdentifier(model)).inserted else {
+                continue
+            }
+            Task {
+                await model.reloadWhenIdle()
             }
         }
-        return nil
     }
 
     public var draftChat: ChatModel? {

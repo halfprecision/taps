@@ -97,6 +97,8 @@ describe("MCP HTTP transport and session", () => {
       {
         name: "echo",
         description: "Echo text back.",
+        title: null,
+        annotations: { readOnly: true, destructive: null },
         inputSchema: {
           type: "object",
           properties: { text: { type: "string" } },

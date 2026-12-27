@@ -12,6 +12,9 @@ const BLOCKS: readonly MessageBlock[] = [
   { type: "tool_result", callId: "c1", name: "send_message", ok: true, output: "sent" },
   { type: "status", state: "working", text: "thinking" },
   { type: "approval", approvalId: "a1", title: "Allow?", state: "pending" },
+  { type: "approval", approvalId: "a2", title: "Saved?", state: "approved", answeredAt: "2026-01-01T00:00:00.000Z" },
+  { type: "approval", approvalId: "a3", title: "Expired?", state: "denied", outcome: "expired" },
+  { type: "approval", approvalId: "a4", title: "Chosen?", state: "approved", answeredAt: "2026-01-01T00:00:00.000Z", choice: "Brightwell" },
 ];
 
 describe("blocks", () => {
@@ -34,6 +37,18 @@ describe("blocks", () => {
     expect(() => parseBlock({ type: "tool_result", callId: "c", name: "n", ok: "yes", output: "o" })).toThrow(BlockError);
     expect(() => parseBlock({ type: "status", state: "bogus", text: "t" })).toThrow(BlockError);
     expect(() => parseBlock({ type: "approval", approvalId: "a", title: "t", state: "maybe" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "approval", approvalId: "a", title: "t", state: "denied", answeredAt: 1 })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "approval", approvalId: "a", title: "t", state: "denied", outcome: "other" })).toThrow(BlockError);
+    expect(() => parseBlock({ type: "approval", approvalId: "a", title: "t", state: "denied", choice: 1 })).toThrow(BlockError);
+  });
+
+  test("older approval blocks without the optional fields still parse", () => {
+    expect(decodeBlock("approval", JSON.stringify({ approvalId: "a", title: "Old", state: "approved" }))).toEqual({
+      type: "approval",
+      approvalId: "a",
+      title: "Old",
+      state: "approved",
+    });
   });
 
   test("a corrupted row is detected on read", () => {

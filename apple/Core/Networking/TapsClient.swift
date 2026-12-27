@@ -453,6 +453,39 @@ public struct TapsClient: Sendable {
         return TaskEventStream(streaming, endsAtFinalEvent: true)
     }
 
+    public func listApprovals(
+        botId: String? = nil,
+        status: ApprovalStatus? = nil,
+        limit: Int? = nil
+    ) async throws -> [Approval] {
+        var queryItems: [URLQueryItem] = []
+        if let botId {
+            queryItems.append(URLQueryItem(name: "botId", value: botId))
+        }
+        if let status {
+            queryItems.append(URLQueryItem(name: "status", value: status.rawValue))
+        }
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "approvals"),
+            queryItems: queryItems
+        )
+        return try await send(request, as: ApprovalListEnvelope.self).approvals
+    }
+
+    public func answerApproval(id: String, _ answer: ApprovalAnswer) async throws -> Approval {
+        let body = try encode(answer)
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "approvals", id, "answer"),
+            body: body
+        )
+        return try await send(request, as: ApprovalEnvelope.self).approval
+    }
+
     public func streamAllTaskEvents(botId: String? = nil) async throws -> TaskEventStream {
         var queryItems: [URLQueryItem] = []
         if let botId {
@@ -731,4 +764,12 @@ private struct ChatListEnvelope: Decodable {
 
 private struct AttachmentEnvelope: Decodable {
     let attachment: Attachment
+}
+
+private struct ApprovalListEnvelope: Decodable {
+    let approvals: [Approval]
+}
+
+private struct ApprovalEnvelope: Decodable {
+    let approval: Approval
 }

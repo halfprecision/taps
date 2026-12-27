@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -352,6 +352,65 @@ const VERSION_8: Migration = {
   },
 };
 
+const VERSION_9: Migration = {
+  version: 9,
+  up(db) {
+    db.run(
+      "ALTER TABLE mcp_connectors ADD COLUMN approval TEXT NOT NULL DEFAULT 'changes' CHECK (approval IN ('changes', 'always', 'never'))",
+    );
+    db.run(`CREATE TABLE config_connector_settings (
+      connector_id TEXT PRIMARY KEY,
+      approval TEXT NOT NULL CHECK (approval IN ('changes', 'always', 'never')),
+      updated_at TEXT NOT NULL
+    ) STRICT`);
+    db.run(`CREATE TABLE approvals (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+      task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+      turn_id TEXT REFERENCES turns(id) ON DELETE SET NULL,
+      origin TEXT NOT NULL CHECK (origin IN ('chat', 'task')),
+      kind TEXT NOT NULL CHECK (kind IN ('action', 'choice')),
+      title TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      facts_json TEXT NOT NULL CHECK (json_valid(facts_json) AND json_type(facts_json) = 'array'),
+      facts_cut INTEGER NOT NULL DEFAULT 0 CHECK (facts_cut IN (0, 1)),
+      options_json TEXT NOT NULL CHECK (json_valid(options_json) AND json_type(options_json) = 'array'),
+      recommended_option_id TEXT,
+      selected_option_id TEXT,
+      action_label TEXT NOT NULL,
+      risk TEXT NOT NULL CHECK (risk IN ('normal', 'permanent')),
+      connector_id TEXT,
+      connector_name TEXT,
+      tool_name TEXT,
+      arguments_json TEXT CHECK (arguments_json IS NULL OR (json_valid(arguments_json) AND json_type(arguments_json) = 'object')),
+      connection_hash TEXT,
+      call_id TEXT NOT NULL,
+      call_name TEXT NOT NULL,
+      call_arguments TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'canceled')),
+      execution TEXT NOT NULL DEFAULT 'none' CHECK (execution IN ('none', 'ready', 'running', 'succeeded', 'failed', 'unknown', 'skipped')),
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      answered_at TEXT,
+      executed_at TEXT,
+      CHECK ((kind = 'action') = (connector_id IS NOT NULL AND tool_name IS NOT NULL AND arguments_json IS NOT NULL AND connection_hash IS NOT NULL))
+    ) STRICT`);
+    db.run("CREATE INDEX approvals_status_created ON approvals (status, created_at)");
+    db.run("CREATE INDEX approvals_chat_created ON approvals (chat_id, created_at)");
+    db.run("CREATE INDEX approvals_task ON approvals (task_id)");
+    db.run(
+      "CREATE UNIQUE INDEX approvals_one_pending_task ON approvals (task_id) WHERE status = 'pending' AND task_id IS NOT NULL",
+    );
+    db.run(`CREATE TABLE task_checkpoints (
+      task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      approval_id TEXT NOT NULL REFERENCES approvals(id) ON DELETE CASCADE,
+      state_json TEXT NOT NULL CHECK (json_valid(state_json) AND json_type(state_json) = 'object'),
+      updated_at TEXT NOT NULL
+    ) STRICT`);
+  },
+};
+
 export const MIGRATIONS: readonly Migration[] = [
   VERSION_1,
   VERSION_2,
@@ -361,6 +420,7 @@ export const MIGRATIONS: readonly Migration[] = [
   VERSION_6,
   VERSION_7,
   VERSION_8,
+  VERSION_9,
 ];
 
 function currentVersion(db: Database): number {

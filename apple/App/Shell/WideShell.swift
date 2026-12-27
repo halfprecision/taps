@@ -81,6 +81,7 @@ struct WideShell: View {
             #endif
         }
         .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: app.navigation.isSidebarVisible)
+        .approvalSheet(session: session)
         .task {
             await session.refresh()
         }
@@ -123,12 +124,27 @@ struct WideShell: View {
                     }
             }
         case .tasks:
+            let barItems = approvalBarItems(
+                session: session,
+                openTaskId: app.navigation.openTaskId
+            )
             TasksScreen(
                 app: app,
                 session: session,
                 maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
                 twoColumns: twoColumns
             )
+            .safeAreaInset(edge: .bottom, spacing: 8) {
+                if !barItems.isEmpty {
+                    ApprovalBar(approvals: barItems, session: session)
+                        .padding(.horizontal, Metrics.controlMargin)
+                        .frame(maxWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
+                }
+            }
+            .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: barItems.map(\.id))
         case .pages:
             PagesScreen(
                 app: app,

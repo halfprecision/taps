@@ -91,10 +91,11 @@ details out, and only sees programs on that `PATH`.
 
 **Connectors.** MCP connectors give the assistant tools from Model Context
 Protocol servers over Streamable HTTP or a local stdio command. The
-`mcp_connectors` table (migration 8) stores managed connectors: `id`, `name`,
-`transport` (`streamable-http` or `stdio`), either `url` and `headers_json` or
-`command`, `args_json` and `env_json`, `enabled`, and timestamps, with SQLite
-`CHECK` constraints for transport-specific columns and JSON types. A JSON file
+`mcp_connectors` table (migration 8; migration 9 added `approval`) stores
+managed connectors: `id`, `name`, `transport` (`streamable-http` or `stdio`),
+either `url` and `headers_json` or `command`, `args_json` and `env_json`,
+`enabled`, `approval`, and timestamps, with SQLite `CHECK` constraints for
+transport-specific columns, JSON types and approval modes. A JSON file
 named by `TAPS_MCP_CONNECTORS_FILE` (separate from the providers file) adds
 config connectors, which are read-only over HTTP and win on an id clash:
 
@@ -114,10 +115,22 @@ header names to variables holding the whole value, and `passEnv` names
 variables passed to stdio children (never `TAPS_` names). Header and env values
 of managed connectors are stored as plain text in the SQLite file (`0600`) like
 provider keys, never returned in full (only `previewKey` previews) and never
-logged. An enabled connector's tools can be called by the assistant without
-asking first, with whatever rights its credentials have, and tool output is
-untrusted text. Local stdio programs run as the server's user without a
-sandbox and are refused unless `TAPS_ALLOW_STDIO_MCP=1` is set.
+logged. Every connector has an approval mode (`changes`, `always`, `never`;
+default `changes`), stored on the managed row or in `config_connector_settings`
+for config connectors, so changing only the mode never reconnects it. Tool
+annotations are only hints: the server classifies each tool from its name and
+`readOnlyHint`/`destructiveHint` as `read`, `change` or `permanent`, treating
+missing, unknown or contradictory hints as `permanent` and never ignoring
+final verbs or publishing words. `changes` asks only for non-read tools;
+`always` asks for every tool; `never` skips all approval questions and runs
+tools directly. The gate lives inside `ConnectorToolset.call`, so no caller
+can bypass it: it looks the live mode and tool up at call time and, when
+approval is needed, returns a request without contacting the connector. A
+connector tool title and annotations are read from the MCP tool list and
+shown in summaries, but only hints. Anyone who can reach the server can answer
+approvals because there is no sign-in yet; tool output is untrusted text.
+Local stdio programs run as the server's user without a sandbox and are
+refused unless `TAPS_ALLOW_STDIO_MCP=1` is set.
 
 The MCP client is dependency-free JSON-RPC over a small transport interface.
 It requests protocol revision `2025-11-25` and accepts `2025-11-25`,
@@ -203,6 +216,65 @@ pieces. Their restrictions rely on the program's own switches, not on an
 operating-system sandbox. Codex keeps its patch tool, though it runs read-only
 with approvals off. Vibe has no schema option, so its calls are enforced only
 by the prompt. `model` must be a name the program knows.
+
+**Approvals.** Migration 9 adds `approvals`, `task_checkpoints` and
+`config_connector_settings`. An `approvals` row is one question for the owner:
+an action (connector, tool, exact arguments and a connection hash over
+transport plus URL or transport plus command and args, excluding headers and
+env) or a choice question, with server-written title, detail, facts, risk and
+option list, pending until answered, expired or canceled. Server-written text
+comes from the real tool and arguments, never from the model's wording, so a
+model cannot describe an action wrongly. Pending approvals are capped at 50
+per bot; duplicate pending chat actions with equal canonical arguments reuse
+the existing row. An enabled/disabled/removed connector is checked before
+asking; unknown tools and contradictory hints are `permanent` and ask.
+
+`ApprovalService` owns the lifecycle. Chat answer requests come from
+`TurnRunner`, which records the waiter as an ordinary tool result and carries
+on; task requests come from `TaskRunner`, which saves a checkpoint
+`{version:1, transcript, steps, nudged, reply:{text, calls, outputs, index}}`
+in the same transaction that writes the `Asked you: <title>` progress event and
+moves the task to `waiting_approval`, freeing its slot. Answering is one
+conditional `UPDATE ... WHERE status = 'pending'`, so two answers at once
+give one 200 and one 409; unknown ids 404, due-but-unswept approvals expire
+first, and answers during shutdown get 503. Approving an action sets
+`execution: "ready"`; approving a choice requires a valid option id and stores
+it; denying runs nothing. Answers and expiry write one visible assistant
+record line with an `approval` block (title without `?`, state, answered time,
+optional `outcome: "expired"` or `choice`) into the approval's turn or the
+chat's newest turn; canceled approvals leave no line. Task-origin answers
+re-queue the task with its checkpoint; chat-origin approve creates a
+continuation task in the same chat with that checkpoint (context text plus
+the user's message) and its result is posted back as a visible message.
+
+Exactly-once execution is enforced in the database. A checkpoint exists only
+while it is safe to resume from it: `beginAnswer` transitions an approved
+action `ready → running` with a conditional update and deletes the checkpoint
+in the same transaction, and only if that changed one row does
+`execute` call the connector manager's `runApproved`, which re-checks the
+connector still exists, is enabled, keeps the same connection hash and still
+offers the tool, then makes one call. Success or failure sets
+`succeeded`/`failed` and `executed_at`; an answer older than 24 hours at that
+point is `skipped`; aborts during the call become `unknown`; canceling a task
+cancels its pending approval and sets an approved-but-not-started execution to
+`skipped`. Expiry (24 hours, swept on a timer with an unref'd interval and on
+start) marks the approval `expired`, fails a task-origin task with
+`approval_expired`, and writes the expired record line. Restart recovery
+requeues running tasks that still have a checkpoint (nothing happened yet),
+fails other running tasks as `interrupted`, marks approvals in execution
+`running` as `unknown`, and leaves `waiting_approval` tasks, checkpoints and
+pending approvals intact. A corrupt checkpoint fails the task with
+`internal_error` and executes nothing. `approval.created` and
+`approval.updated` events are emitted after commit on the task event hub,
+filtered by the approval's task, bot and chat, and never close a stream.
+
+`ask_choice` is offered to chat turns and tasks only when the approval service
+is present; its 2–6 options get ids `1`..`6` and an optional recommended id.
+Chat turns append a bounded JSON section listing the chat's newest 10
+approvals so the model does not ask twice or claim an action was done. When a
+task created from a chat approval finishes it posts one assistant message in
+the chat before its final task event (the result, or a fixed note about a done
+action without summary, failure, interruption or nothing done).
 
 **Attachments.** Uploaded files and image attachments live outside SQLite. The
 attachments directory is `<data dir>/attachments`, where the data directory is
@@ -300,19 +372,28 @@ and final events written in the same transaction as the task row. A
 transaction commits. Each task runs its own provider loop with the bot's
 instructions, rebuilt memory prompt and its own `report_progress` and
 `finish_task` tools (a plain-text reply without tool calls also counts as the
-result); it sees no chat history and gets no task tools, so tasks
-cannot start nested tasks. A task's result is stored cut to 50000 characters
-and progress notes are kept as events; `waiting_approval` is reserved in the
-schema but nothing produces it yet. Canceling a task writes `canceled` first
-and only then aborts its run, so a late provider reply cannot overwrite it.
-On startup, tasks left running by a previous process are failed as
-`interrupted` and never re-run, because their work may already have had side
-effects; queued tasks resume and `waiting_approval` tasks are left alone. On
-shutdown running tasks fail as `interrupted` and their streams close, while
-queued tasks stay queued. Chat turns get `create_task`, `list_tasks`,
-`get_task` and `cancel_task`. These run outside the transaction that records
-the call in the chat history, because a rollback there could not take back an
-event already sent or work already scheduled.
+result); it sees no chat history and gets no task tools, so tasks cannot start
+nested tasks. A task's result is stored cut to 50000 characters and progress
+notes are kept as events. When a call needs the owner's answer the runner
+checkpoints the reply, moves the task to `waiting_approval` (`Asked you:
+<title>`), frees its slot, and on resume reads the answer, adds that call's
+output, finishes the remaining calls of the same reply (which may ask again)
+and continues; `finish_task` beside a call that waited is rejected. Claiming a
+requeued task keeps its first `started_at` and writes the `started` event only
+once. Once a task created from a chat approval answers an approved action, the
+checkpoint is deleted before the connector call; a restart during that call
+never runs it again and marks execution `unknown`. Canceling a task writes
+`canceled` first, cancels a pending approval and skips an approved-but-not-
+started action in the same transaction, deletes its checkpoint, and only then
+aborts its run, so a late provider reply cannot overwrite it. On startup,
+running tasks with a checkpoint go back to `queued` and resume, other running
+tasks fail as `interrupted` and never re-run, running executions become
+`unknown`, and `waiting_approval` tasks and pending approvals survive. On
+shutdown running tasks with a checkpoint go back to `queued`, the rest fail as
+`interrupted` and streams close, while queued tasks stay queued. Chat turns get
+`create_task`, `list_tasks`, `get_task` and `cancel_task`. These run outside
+the transaction that records the call in the chat history, because a rollback
+there could not take back an event already sent or work already scheduled.
 
 **Groundwork tables.** `vault_items` (encrypted secrets — values are always
 encrypted before they reach the table), `audit_log` (append-only) and
@@ -396,3 +477,12 @@ yet.
 The connector catalogue is in the app; it shows no sample data as real. The
 connector logos belong to their owners and are used only to identify the listed
 services; connecting from the app is not available yet.
+
+`ApprovalsModel` lists pending approvals for the assistant, follows approval
+events on the task stream while the shell is on screen and answers cards
+(one-tap only for a normal, uncut action; permanent, choice, cut and unknown
+cards open a sheet where closing or swiping never answers). Approval cards sit
+above the chat composer and in Tasks, an answered card leaves one record line
+in the chat, and answered ids never come back from a late list reply
+or event. Connector rows carry their approval mode (`changes` by default) and
+the app can change it for managed and config connectors without reconnecting.

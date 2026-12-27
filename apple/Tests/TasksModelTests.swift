@@ -71,7 +71,7 @@ struct TasksModelTests {
         let cases: [(TaskStatus, WorkItem.State, String)] = [
             (.queued, .waiting, "Queued"),
             (.running, .working, ""),
-            (.waitingApproval, .waiting, "Waiting for approval"),
+            (.waitingApproval, .waiting, "Needs your answer"),
             (.completed, .done, ""),
             (.canceled, .done, "Canceled"),
             (.unknown, .waiting, ""),
@@ -84,6 +84,7 @@ struct TasksModelTests {
             #expect(item.detail == "Summary")
             #expect(item.state == state)
             #expect(item.note == note)
+            #expect(item.needsAnswer == (status == .waitingApproval))
             #expect(item.steps.isEmpty)
         }
         let noSummary = WorkItem(task: fixtureTask(summary: nil))

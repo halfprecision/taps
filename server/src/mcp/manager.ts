@@ -1,14 +1,17 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { authorizeAdmin } from "../api/admin-auth.ts";
 import { previewKey } from "../api/providers.ts";
 import { isRecord, type JsonObject } from "../domain/blocks.ts";
+import type { ApprovalMode } from "../domain/approvals.ts";
 import {
   checkConnectorId,
   type Connector,
   type ConnectorTransport,
 } from "../domain/connectors.ts";
 import type { ToolDefinition } from "../providers/types.ts";
-import { listConnectors, storedConnector, type ManagedConnector } from "../store/connectors.ts";
+import { classifyTool, needsApproval, type ToolClass } from "../approvals/classify.ts";
+import { getConfigConnectorApproval, listConnectors, storedConnector, type ManagedConnector } from "../store/connectors.ts";
 import { McpError } from "./errors.ts";
 import { McpHttpTransport } from "./http.ts";
 import { offeredToolName } from "./names.ts";
@@ -45,10 +48,23 @@ export interface ConnectorManagerOptions {
   readonly limits?: Partial<ConnectorLimits> | undefined;
 }
 
+export interface ConnectorApprovalRequest {
+  readonly connectorId: string;
+  readonly connectorName: string;
+  readonly toolName: string;
+  readonly toolTitle: string | null;
+  readonly args: JsonObject;
+  readonly toolClass: ToolClass;
+  readonly connectionHash: string;
+}
+
 export interface ConnectorCallResult {
   readonly valid: boolean;
   readonly ok: boolean;
   readonly output: string;
+  readonly approval?: ConnectorApprovalRequest | undefined;
+  /** The call was sent but its answer never arrived, so the action may have happened. */
+  readonly uncertain?: true | undefined;
 }
 
 export interface ConnectorToolset {
@@ -70,6 +86,7 @@ export interface ConnectorToolSummary {
   readonly name: string;
   readonly description: string;
   readonly offeredAs: string;
+  readonly access: ToolClass;
 }
 
 export interface ConnectorKeyPreview {
@@ -82,6 +99,7 @@ interface ConnectorDescriptionBase {
   readonly name: string;
   readonly transport: ConnectorTransport;
   readonly enabled: boolean;
+  readonly approval: ApprovalMode;
   readonly status: ConnectorStatus;
   readonly lastError: string | null;
   readonly tools: readonly ConnectorToolSummary[];
@@ -195,18 +213,28 @@ function previewOf(value: string): string {
   return previewKey(value) ?? "...";
 }
 
-function describeEntry(entry: RuntimeEntry): ConnectorDescription {
+export function connectorConnectionHash(connector: Connector): string {
+  const material =
+    connector.transport === "streamable-http"
+      ? JSON.stringify({ transport: connector.transport, url: connector.url })
+      : JSON.stringify({ transport: connector.transport, command: connector.command, args: connector.args });
+  return createHash("sha256").update(material).digest("hex");
+}
+
+function describeEntry(entry: RuntimeEntry, approval: ApprovalMode): ConnectorDescription {
   const connector = entry.connector;
   const tools = entry.tools.map((tool) => ({
     name: tool.name,
     description: tool.description,
     offeredAs: offeredToolName(connector.id, tool.name),
+    access: classifyTool(tool),
   }));
   const base = {
     id: connector.id,
     name: connector.name,
     transport: connector.transport,
     enabled: connector.enabled,
+    approval,
     status: entry.status,
     lastError: entry.lastError,
     tools,
@@ -299,11 +327,16 @@ export class ConnectorManager {
 
   describe(id: string): ConnectorDescription | null {
     const entry = this.entries.get(id);
-    return entry === undefined ? null : describeEntry(entry);
+    return entry === undefined ? null : describeEntry(entry, this.approvalModeFor(entry));
   }
 
   list(): ConnectorDescription[] {
-    return [...this.entries.values()].map((entry) => describeEntry(entry));
+    return [...this.entries.values()].map((entry) => describeEntry(entry, this.approvalModeFor(entry)));
+  }
+
+  private approvalModeFor(entry: RuntimeEntry): ApprovalMode {
+    if (entry.source === "managed") return entry.row?.approval ?? "changes";
+    return getConfigConnectorApproval(this.db, entry.connector.id);
   }
 
   idFor(name: string): string {
@@ -638,6 +671,27 @@ export class ConnectorManager {
           if (!parsed.ok) {
             return { valid: false, ok: false, output: `error: ${parsed.message}` };
           }
+          const entry = this.entries.get(target.connectorId);
+          if (entry === undefined) return failed("this connector was removed");
+          if (entry.status === "disabled") return failed("this connector is turned off");
+          const liveTool = entry.tools.find((tool) => tool.name === target.toolName);
+          const toolClass: ToolClass = liveTool === undefined ? "permanent" : classifyTool(liveTool);
+          if (needsApproval(this.approvalModeFor(entry), toolClass)) {
+            return {
+              valid: true,
+              ok: false,
+              output: "error: this action needs the owner's approval first",
+              approval: {
+                connectorId: entry.connector.id,
+                connectorName: entry.connector.name,
+                toolName: target.toolName,
+                toolTitle: liveTool?.title ?? null,
+                args: parsed.args,
+                toolClass,
+                connectionHash: connectorConnectionHash(entry.connector),
+              },
+            };
+          }
           return await this.callConnectorTool(target.connectorId, target.toolName, parsed.args, signal, false);
         } catch {
           return {
@@ -648,6 +702,64 @@ export class ConnectorManager {
         }
       },
     };
+  }
+
+  /** Runs an approved connector action once, after re-checking that it is still safe to do so. */
+  async runApproved(
+    action: {
+      readonly connectorId: string;
+      readonly toolName: string;
+      readonly args: JsonObject;
+      readonly connectionHash: string;
+    },
+    signal: AbortSignal,
+  ): Promise<ConnectorCallResult> {
+    try {
+      // Also runs after a reconnect: the connector may change while the call waits.
+      const check = (entry: RuntimeEntry | undefined): ConnectorCallResult | null => {
+        if (entry === undefined) return failed("this connector was removed");
+        if (!entry.connector.enabled || entry.status === "disabled") return failed("this connector is turned off");
+        if (connectorConnectionHash(entry.connector) !== action.connectionHash) {
+          return { valid: true, ok: false, output: "error: this connector was changed after the approval" };
+        }
+        return null;
+      };
+      const initial = this.entries.get(action.connectorId);
+      const initialProblem = check(initial);
+      if (initialProblem !== null || initial === undefined) return initialProblem ?? failed("this connector was removed");
+      if (signal.aborted) return stopped();
+      let entry = initial;
+      if (entry.status !== "connected" || entry.session === null) {
+        const waited = await this.waitForConnect(entry, signal);
+        if (waited === "aborted") return stopped();
+        const current = this.entries.get(action.connectorId);
+        const problem = check(current);
+        if (problem !== null || current === undefined) return problem ?? failed("this connector was removed");
+        if (current.status !== "connected" || current.session === null) {
+          return reachedFailure(current.lastError ?? new McpError("unreachable").message);
+        }
+        entry = current;
+      }
+      const checkReady = (ready: RuntimeEntry): ConnectorCallResult | null => {
+        const problem = check(ready);
+        if (problem !== null) return problem;
+        if (ready.tools.some((tool) => tool.name === action.toolName)) return null;
+        return { valid: true, ok: false, output: "error: the connector no longer offers this tool" };
+      };
+      const problem = checkReady(entry);
+      if (problem !== null) return problem;
+      return await this.callWithEntry(
+        entry,
+        action.connectorId,
+        action.toolName,
+        action.args,
+        signal,
+        false,
+        checkReady,
+      );
+    } catch {
+      return reachedFailure(new McpError("unreachable").message);
+    }
   }
 
   private async callConnectorTool(
@@ -686,6 +798,7 @@ export class ConnectorManager {
     args: JsonObject,
     signal: AbortSignal,
     retried: boolean,
+    checkReady?: (ready: RuntimeEntry) => ConnectorCallResult | null,
   ): Promise<ConnectorCallResult> {
     const session = entry.session;
     if (session === null) return reachedFailure(entry.lastError ?? new McpError("closed").message);
@@ -699,7 +812,7 @@ export class ConnectorManager {
       }
       if (error.code === "aborted") return stopped();
       if (error.code === "timeout") {
-        return { valid: true, ok: false, output: "error: the connector did not answer in time" };
+        return { valid: true, ok: false, output: "error: the connector did not answer in time", uncertain: true };
       }
       if (error.code === "rpc") {
         return {
@@ -729,13 +842,17 @@ export class ConnectorManager {
         if (ready.status !== "connected" || ready.session === null) {
           return reachedFailure(ready.lastError ?? new McpError("session_expired").message);
         }
+        const problem = checkReady?.(ready) ?? null;
+        if (problem !== null) return problem;
         return await this.callWithEntry(ready, connectorId, toolName, args, signal, true);
       }
       if (error.code === "too_large" && entry.connector.transport !== "stdio") {
-        return reachedFailure(error.message);
+        return { ...reachedFailure(error.message), uncertain: true };
       }
       await this.markError(entry, session, error);
-      return reachedFailure(error.message);
+      // An expired session was refused before the tool ran; anything else may have run.
+      const failure = reachedFailure(error.message);
+      return error.code === "session_expired" ? failure : { ...failure, uncertain: true };
     }
   }
 

@@ -54,6 +54,11 @@ export interface McpTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: JsonObject;
+  readonly title: string | null;
+  readonly annotations: {
+    readonly readOnly: boolean | null;
+    readonly destructive: boolean | null;
+  };
 }
 
 export interface McpSessionOptions {
@@ -362,5 +367,36 @@ function parseTool(raw: unknown, seenNames: ReadonlySet<string>): McpTool | null
     const size = new TextEncoder().encode(JSON.stringify(inputSchema)).byteLength;
     if (size > MAX_TOOL_SCHEMA_BYTES) return null;
   }
-  return { name, description, inputSchema };
+  return { name, description, inputSchema, title: parseToolTitle(raw), annotations: parseToolAnnotations(raw) };
+}
+
+const MAX_TOOL_TITLE = 100;
+
+function cleanToolTitle(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  return wellFormedSlice(trimmed, MAX_TOOL_TITLE).trimEnd();
+}
+
+function parseToolTitle(raw: Record<string, unknown>): string | null {
+  const direct = cleanToolTitle(raw["title"]);
+  if (direct !== null) return direct;
+  const annotations = raw["annotations"];
+  if (!isRecord(annotations)) return null;
+  return cleanToolTitle(annotations["title"]);
+}
+
+function parseToolAnnotations(raw: Record<string, unknown>): {
+  readonly readOnly: boolean | null;
+  readonly destructive: boolean | null;
+} {
+  const annotations = raw["annotations"];
+  if (!isRecord(annotations)) return { readOnly: null, destructive: null };
+  const readOnly = annotations["readOnlyHint"];
+  const destructive = annotations["destructiveHint"];
+  return {
+    readOnly: typeof readOnly === "boolean" ? readOnly : null,
+    destructive: typeof destructive === "boolean" ? destructive : null,
+  };
 }

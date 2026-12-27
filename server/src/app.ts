@@ -1,6 +1,7 @@
 import type { Server } from "bun";
 import type { Database } from "bun:sqlite";
 import { Router } from "./api/router.ts";
+import { ApprovalService } from "./approvals/service.ts";
 import type { Connector } from "./domain/connectors.ts";
 import { ConnectorManager, type ConnectorLimits } from "./mcp/manager.ts";
 import { ProviderDetector } from "./providers/detect.ts";
@@ -35,6 +36,11 @@ export interface AppOptions {
   readonly connectors?: ConnectorManagementOptions | undefined;
   readonly taskConcurrency?: number | undefined;
   readonly maxTaskSteps?: number | undefined;
+  readonly approvals?: {
+    readonly now?: (() => string | Date) | undefined;
+    readonly ttlMs?: number | undefined;
+    readonly sweepMs?: number | undefined;
+  } | undefined;
 }
 
 export interface App {
@@ -55,6 +61,12 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     limits: options.connectors?.limits,
   });
   const taskEvents = new TaskEvents();
+  const approvalService = new ApprovalService({
+    db: options.db,
+    events: taskEvents,
+    connectors: connectorManager,
+    ...options.approvals,
+  });
   const taskRunner = new TaskRunner({
     db: options.db,
     providers: options.providers,
@@ -62,7 +74,9 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     concurrency: options.taskConcurrency,
     maxSteps: options.maxTaskSteps,
     connectors: connectorManager,
+    approvals: approvalService,
   });
+  approvalService.attach(taskRunner);
   const runner = new TurnRunner({
     db: options.db,
     providers: options.providers,
@@ -70,6 +84,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     attachments: options.attachments,
     tasks: taskRunner,
     connectors: connectorManager,
+    approvals: approvalService,
   });
   const providerManager = new ProviderManager({
     db: options.db,
@@ -96,6 +111,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     pingIntervalMs: options.pingIntervalMs,
     attachments: options.attachments,
     providerDetector,
+    approvals: approvalService,
   });
   return {
     fetch(request, server) {
@@ -107,13 +123,17 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     },
     shutdown: async () => {
       try {
+        approvalService.stop();
         await Promise.all([runner.shutdown(), taskRunner.shutdown()]);
       } finally {
         await connectorManager.shutdown();
       }
     },
     recoverInterruptedTurns: () => runner.recoverInterruptedTurns(),
-    recoverTasks: () => taskRunner.recover(),
+    recoverTasks: () => {
+      taskRunner.recover();
+      approvalService.start();
+    },
     startConnectors: () => connectorManager.start(),
   };
 }

@@ -11,7 +11,11 @@ struct TasksScreen: View {
         Group {
             if let openId = app.navigation.openTaskId,
                let item = session.tasks.workItem(id: openId) {
-                TaskDetailView(item: item, maxColumnWidth: maxColumnWidth) {
+                TaskDetailView(
+                    item: item,
+                    approval: session.approvals.pending(taskId: openId).first,
+                    maxColumnWidth: maxColumnWidth
+                ) {
                     app.navigation.openTaskId = nil
                 }
                 .task(id: openId) {
@@ -85,15 +89,24 @@ struct TasksScreen: View {
     }
 
     private var sections: [TaskSection] {
-        [
-            TaskSection(state: .working, title: "Working now"),
-            TaskSection(state: .waiting, title: "Waiting"),
-            TaskSection(state: .done, title: "Done"),
-        ].map { section in
-            var copy = section
-            copy.items = session.tasks.workItems.filter { $0.state == section.state }
-            return copy
-        }
+        let items = session.tasks.workItems
+        return [
+            TaskSection(
+                state: .working,
+                title: "Working now",
+                items: items.filter { $0.state == .working || $0.needsAnswer }
+            ),
+            TaskSection(
+                state: .waiting,
+                title: "Waiting",
+                items: items.filter { $0.state == .waiting && !$0.needsAnswer }
+            ),
+            TaskSection(
+                state: .done,
+                title: "Done",
+                items: items.filter { $0.state == .done }
+            ),
+        ]
     }
 }
 
@@ -149,26 +162,32 @@ private struct TaskRow: View {
             if !item.note.isEmpty {
                 Text(item.note)
                     .font(TypeToken.secondary.font)
-                    .foregroundStyle(Palette.textHint.color)
+                    .foregroundStyle(item.needsAnswer ? Palette.attention.color : Palette.textHint.color)
             }
         }
     }
 
     @ViewBuilder
     private var indicator: some View {
-        switch item.state {
-        case .working:
-            ProgressView()
-                .controlSize(.small)
-                .tint(Palette.textSecondary.color)
-        case .waiting:
-            Image(systemName: "circle.dotted")
+        if item.needsAnswer {
+            Image(systemName: "hand.raised")
                 .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(Palette.textSecondary.color)
-        case .done:
-            Image(systemName: "checkmark")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Palette.textSecondary.color)
+                .foregroundStyle(Palette.attention.color)
+        } else {
+            switch item.state {
+            case .working:
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Palette.textSecondary.color)
+            case .waiting:
+                Image(systemName: "circle.dotted")
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(Palette.textSecondary.color)
+            case .done:
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.textSecondary.color)
+            }
         }
     }
 }

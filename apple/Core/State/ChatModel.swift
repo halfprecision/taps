@@ -272,6 +272,25 @@ public final class ChatModel {
         }
     }
 
+    /// Reloads the newest page once the chat is idle, waiting if a turn is still running.
+    public func reloadWhenIdle() async {
+        repeat {
+            while activity != .idle {
+                await Task.yield()
+                do {
+                    try await sleep(.milliseconds(100))
+                } catch {
+                    return
+                }
+            }
+            if Task.isCancelled {
+                return
+            }
+            await reload()
+            // A turn that started meanwhile made the reload drop its page: wait again.
+        } while activity != .idle
+    }
+
     public func reload() async {
         guard activity == .idle, let chat else {
             return

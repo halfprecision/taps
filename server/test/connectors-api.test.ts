@@ -159,6 +159,7 @@ describe("connectors API", () => {
         name: "Config HTTP",
         transport: "streamable-http",
         enabled: true,
+        approval: "changes",
         source: "config",
         status: "disconnected",
         lastError: null,
@@ -169,6 +170,7 @@ describe("connectors API", () => {
         name: "Config Stdio",
         transport: "stdio",
         enabled: true,
+        approval: "changes",
         source: "config",
         status: "disabled",
         lastError: "Local command connectors are turned off on this server.",
@@ -478,7 +480,7 @@ describe("connectors API", () => {
       env: [{ name: "LOCAL_TOKEN", preview: preview(envSecret) }],
     });
     expect(stdio["tools"]).toEqual([
-      { name: "echo", description: "Echo text back.", offeredAs: "mcp__local__echo" },
+      { name: "echo", description: "Echo text back.", offeredAs: "mcp__local__echo", access: "read" },
     ]);
     expect((await jsonRequest(gateOn.base, "/v1/connectors/local", "PATCH", { url: server.url })).status).toBe(400);
     expect((await jsonRequest(gateOn.base, "/v1/connectors/local", "PATCH", { headers: {} })).status).toBe(400);
@@ -703,6 +705,109 @@ describe("connectors API", () => {
       expect(all).not.toContain(value);
       expect(printed).not.toContain(value);
     }
+  });
+
+
+  test("approval mode validation, managed patches keep the connection, and config patches allow only approval", async () => {
+    const server = mock();
+    const h = await startHarness();
+    const invalid = await jsonRequest(h.base, "/v1/connectors", "POST", {
+      name: "Bad",
+      transport: "streamable-http",
+      url: server.url,
+      approval: "sometimes",
+    });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({
+      error: "invalid_request",
+      message: 'Field "approval" must be changes, always or never.',
+    });
+    const created = await jsonRequest(h.base, "/v1/connectors", "POST", {
+      id: "mode",
+      name: "Mode",
+      transport: "streamable-http",
+      url: server.url,
+      approval: "always",
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as { connector: Record<string, unknown> };
+    expect(createdBody.connector).toMatchObject({
+      id: "mode",
+      approval: "always",
+      tools: [{ name: "echo", description: "Echo text back.", offeredAs: "mcp__mode__echo", access: "read" }],
+    });
+    expect(server.requests.filter((request) => request.rpcMethod === "initialize")).toHaveLength(1);
+    const badPatch = await jsonRequest(h.base, "/v1/connectors/mode", "PATCH", { approval: "often" });
+    expect(badPatch.status).toBe(400);
+    expect(await badPatch.json()).toEqual({
+      error: "invalid_request",
+      message: 'Field "approval" must be changes, always or never.',
+    });
+    const patched = await jsonRequest(h.base, "/v1/connectors/mode", "PATCH", { approval: "never" });
+    expect(patched.status).toBe(200);
+    expect(((await patched.json()) as { connector: Record<string, unknown> }).connector["approval"]).toBe("never");
+    expect(server.requests.filter((request) => request.rpcMethod === "initialize")).toHaveLength(1);
+
+    const config = [
+      {
+        id: "cfg",
+        name: "Config",
+        enabled: true,
+        transport: "streamable-http" as const,
+        url: "https://example.com/mcp",
+        headers: {},
+      },
+    ];
+    const withConfig = await startHarness({ connectors: { config } });
+    const configPatch = await jsonRequest(withConfig.base, "/v1/connectors/cfg", "PATCH", { approval: "always" });
+    expect(configPatch.status).toBe(200);
+    expect(((await configPatch.json()) as { connector: Record<string, unknown> }).connector).toMatchObject({
+      id: "cfg",
+      approval: "always",
+    });
+    const otherField = await jsonRequest(withConfig.base, "/v1/connectors/cfg", "PATCH", { name: "Nope" });
+    expect(otherField.status).toBe(403);
+    expect(await otherField.json()).toEqual({
+      error: "connector_read_only",
+      message: "This connector is set in the server's configuration and can only be changed there.",
+    });
+    const mixed = await jsonRequest(withConfig.base, "/v1/connectors/cfg", "PATCH", { approval: "never", name: "Nope" });
+    expect(mixed.status).toBe(403);
+    expect((await jsonRequest(withConfig.base, "/v1/connectors/cfg", "PATCH", {})).status).toBe(400);
+    const configListed = await listConnectors(withConfig.base);
+    expect((configListed["connectors"] as Array<Record<string, unknown>>)[0]).toMatchObject({
+      id: "cfg",
+      approval: "always",
+    });
+
+    const token = "admin-" + "token-".repeat(3) + "value";
+    const guarded = await startHarness({ connectors: { config }, management: { adminToken: token } });
+    const noToken = await jsonRequest(guarded.base, "/v1/connectors/cfg", "PATCH", { approval: "never" });
+    expect(noToken.status).toBe(401);
+    const withToken = await jsonRequest(
+      guarded.base,
+      "/v1/connectors/cfg",
+      "PATCH",
+      { approval: "never" },
+      { Authorization: `Bearer ${token}` },
+    );
+    expect(withToken.status).toBe(200);
+    const readonly = await startHarness({
+      connectors: { config },
+      management: { adminToken: token, readonly: true },
+    });
+    const refused = await jsonRequest(
+      readonly.base,
+      "/v1/connectors/cfg",
+      "PATCH",
+      { approval: "never" },
+      { Authorization: `Bearer ${token}` },
+    );
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({
+      error: "config_readonly",
+      message: "Connector settings are read-only on this server.",
+    });
   });
 
   test("wrong methods return 405 with Allow and unknown subroutes 404", async () => {

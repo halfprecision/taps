@@ -1,10 +1,19 @@
 import type { Database } from "bun:sqlite";
 import { isRecord } from "../domain/blocks.ts";
+import { isApprovalMode, type ApprovalMode } from "../domain/approvals.ts";
 import type { Connector, ConnectorTransport, HttpConnector, StdioConnector } from "../domain/connectors.ts";
 import { nowIso } from "../domain/types.ts";
 
-export type ManagedHttpConnector = HttpConnector & { readonly createdAt: string; readonly updatedAt: string };
-export type ManagedStdioConnector = StdioConnector & { readonly createdAt: string; readonly updatedAt: string };
+export type ManagedHttpConnector = HttpConnector & {
+  readonly approval: ApprovalMode;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+};
+export type ManagedStdioConnector = StdioConnector & {
+  readonly approval: ApprovalMode;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+};
 export type ManagedConnector = ManagedHttpConnector | ManagedStdioConnector;
 
 export type ManagedConnectorInput =
@@ -15,6 +24,7 @@ export type ManagedConnectorInput =
       readonly url: string;
       readonly headers: Readonly<Record<string, string>>;
       readonly enabled?: boolean | undefined;
+      readonly approval?: ApprovalMode | undefined;
     }
   | {
       readonly id: string;
@@ -24,6 +34,7 @@ export type ManagedConnectorInput =
       readonly args: readonly string[];
       readonly env: Readonly<Record<string, string>>;
       readonly enabled?: boolean | undefined;
+      readonly approval?: ApprovalMode | undefined;
     };
 
 export interface ManagedConnectorPatch {
@@ -34,6 +45,7 @@ export interface ManagedConnectorPatch {
   command?: string | undefined;
   args?: readonly string[] | undefined;
   env?: Readonly<Record<string, string>> | undefined;
+  approval?: ApprovalMode | undefined;
 }
 
 interface ConnectorRow {
@@ -46,12 +58,13 @@ interface ConnectorRow {
   readonly args_json: string | null;
   readonly env_json: string | null;
   readonly enabled: number;
+  readonly approval: string;
   readonly created_at: string;
   readonly updated_at: string;
 }
 
 const COLUMNS =
-  "id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at";
+  "id, name, transport, url, headers_json, command, args_json, env_json, enabled, approval, created_at, updated_at";
 
 function parseStringMap(text: string | null): Readonly<Record<string, string>> {
   if (text === null) return {};
@@ -86,6 +99,7 @@ function toConnector(row: ConnectorRow): ManagedConnector | null {
     id: row.id,
     name: row.name,
     enabled: row.enabled === 1,
+    approval: isApprovalMode(row.approval) ? row.approval : ("changes" as const),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -143,11 +157,12 @@ export function insertConnector(db: Database, input: ManagedConnectorInput): Man
       url: input.url,
       headers: input.headers,
       enabled,
+      approval: input.approval ?? "changes",
       createdAt: now,
       updatedAt: now,
     };
     db.run(
-      "INSERT INTO mcp_connectors (id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)",
+      "INSERT INTO mcp_connectors (id, name, transport, url, headers_json, command, args_json, env_json, enabled, approval, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?)",
       [
         connector.id,
         connector.name,
@@ -155,6 +170,7 @@ export function insertConnector(db: Database, input: ManagedConnectorInput): Man
         connector.url,
         JSON.stringify(connector.headers),
         connector.enabled ? 1 : 0,
+        connector.approval,
         connector.createdAt,
         connector.updatedAt,
       ],
@@ -169,11 +185,12 @@ export function insertConnector(db: Database, input: ManagedConnectorInput): Man
     args: input.args,
     env: input.env,
     enabled,
+    approval: input.approval ?? "changes",
     createdAt: now,
     updatedAt: now,
   };
   db.run(
-    "INSERT INTO mcp_connectors (id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO mcp_connectors (id, name, transport, url, headers_json, command, args_json, env_json, enabled, approval, created_at, updated_at) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)",
     [
       connector.id,
       connector.name,
@@ -182,6 +199,7 @@ export function insertConnector(db: Database, input: ManagedConnectorInput): Man
       JSON.stringify(connector.args),
       JSON.stringify(connector.env),
       connector.enabled ? 1 : 0,
+      connector.approval,
       connector.createdAt,
       connector.updatedAt,
     ],
@@ -215,13 +233,14 @@ export function updateConnector(db: Database, id: string, patch: ManagedConnecto
       ...existing,
       name: patch.name === undefined ? existing.name : patch.name,
       enabled: patch.enabled === undefined ? existing.enabled : patch.enabled,
+      approval: patch.approval === undefined ? existing.approval : patch.approval,
       url: patch.url === undefined ? existing.url : patch.url,
       headers: patch.headers === undefined ? existing.headers : patch.headers,
       updatedAt,
     };
     db.run(
-      "UPDATE mcp_connectors SET name = ?, url = ?, headers_json = ?, enabled = ?, updated_at = ? WHERE id = ?",
-      [next.name, next.url, JSON.stringify(next.headers), next.enabled ? 1 : 0, updatedAt, id],
+      "UPDATE mcp_connectors SET name = ?, url = ?, headers_json = ?, enabled = ?, approval = ?, updated_at = ? WHERE id = ?",
+      [next.name, next.url, JSON.stringify(next.headers), next.enabled ? 1 : 0, next.approval, updatedAt, id],
     );
     return next;
   }
@@ -229,19 +248,21 @@ export function updateConnector(db: Database, id: string, patch: ManagedConnecto
     ...existing,
     name: patch.name === undefined ? existing.name : patch.name,
     enabled: patch.enabled === undefined ? existing.enabled : patch.enabled,
+    approval: patch.approval === undefined ? existing.approval : patch.approval,
     command: patch.command === undefined ? existing.command : patch.command,
     args: patch.args === undefined ? existing.args : patch.args,
     env: patch.env === undefined ? existing.env : patch.env,
     updatedAt,
   };
   db.run(
-    "UPDATE mcp_connectors SET name = ?, command = ?, args_json = ?, env_json = ?, enabled = ?, updated_at = ? WHERE id = ?",
+    "UPDATE mcp_connectors SET name = ?, command = ?, args_json = ?, env_json = ?, enabled = ?, approval = ?, updated_at = ? WHERE id = ?",
     [
       next.name,
       next.command,
       JSON.stringify(next.args),
       JSON.stringify(next.env),
       next.enabled ? 1 : 0,
+      next.approval,
       updatedAt,
       id,
     ],
@@ -252,4 +273,20 @@ export function updateConnector(db: Database, id: string, patch: ManagedConnecto
 export function removeConnector(db: Database, id: string): boolean {
   const result = db.run("DELETE FROM mcp_connectors WHERE id = ?", [id]);
   return result.changes > 0;
+}
+
+export function getConfigConnectorApproval(db: Database, connectorId: string): ApprovalMode {
+  const row = db
+    .query<{ approval: string }, [string]>("SELECT approval FROM config_connector_settings WHERE connector_id = ?")
+    .get(connectorId);
+  return row !== null && isApprovalMode(row.approval) ? row.approval : "changes";
+}
+
+export function setConfigConnectorApproval(db: Database, connectorId: string, approval: ApprovalMode): void {
+  db.run(
+    `INSERT INTO config_connector_settings (connector_id, approval, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(connector_id) DO UPDATE SET approval = excluded.approval, updated_at = excluded.updated_at`,
+    [connectorId, approval, nowIso()],
+  );
 }

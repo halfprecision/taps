@@ -3,8 +3,21 @@ import SwiftUI
 
 struct TaskDetailView: View {
     let item: WorkItem
+    let approval: Approval?
     let maxColumnWidth: CGFloat
     let onClose: () -> Void
+
+    init(
+        item: WorkItem,
+        approval: Approval? = nil,
+        maxColumnWidth: CGFloat,
+        onClose: @escaping () -> Void
+    ) {
+        self.item = item
+        self.approval = approval
+        self.maxColumnWidth = maxColumnWidth
+        self.onClose = onClose
+    }
 
     var body: some View {
         ScrollView {
@@ -29,10 +42,20 @@ struct TaskDetailView: View {
                         .font(TypeToken.body.font)
                         .foregroundStyle(Palette.textSecondary.color)
                 }
-                if !item.note.isEmpty {
+                if !item.note.isEmpty, !(item.needsAnswer && approval != nil) {
                     Text(item.note)
                         .font(TypeToken.secondary.font)
-                        .foregroundStyle(Palette.textHint.color)
+                        .foregroundStyle(item.needsAnswer ? Palette.attention.color : Palette.textHint.color)
+                }
+                if item.needsAnswer, let approval {
+                    Text("Waiting for your answer since \(Self.timeText(approval.createdAt))")
+                        .font(TypeToken.secondary.font)
+                        .foregroundStyle(Palette.attention.color)
+                    Text(
+                        "Without an answer the task stops \(Self.dayText(approval.expiresAt)) at \(Self.timeText(approval.expiresAt)). Nothing is changed."
+                    )
+                    .font(TypeToken.secondary.font)
+                    .foregroundStyle(Palette.textSecondary.color)
                 }
                 if !item.steps.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -68,5 +91,20 @@ struct TaskDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .dismissesKeyboard()
+    }
+
+    private static func timeText(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .shortened)
+    }
+
+    private static func dayText(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
+            return "today"
+        }
+        if calendar.isDateInTomorrow(date) {
+            return "tomorrow"
+        }
+        return date.formatted(date: .abbreviated, time: .omitted)
     }
 }

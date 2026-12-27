@@ -124,6 +124,95 @@ func fixtureAssistantMessage(
     )
 }
 
+func fixtureApproval(
+    id: String = "a1",
+    botId: String = "b1",
+    chatId: String? = "c1",
+    taskId: String? = nil,
+    kind: ApprovalKind = .action,
+    title: String = "Delete file?",
+    detail: String = "Can't be undone",
+    facts: [ApprovalFact] = [],
+    factsCut: Bool = false,
+    connectorId: String? = "github",
+    connectorName: String? = "GitHub",
+    toolName: String? = "delete_file",
+    actionLabel: String = "Delete",
+    risk: ApprovalRisk = .permanent,
+    options: [ApprovalOption] = [],
+    recommendedOptionId: String? = nil,
+    selectedOptionId: String? = nil,
+    status: ApprovalStatus = .pending,
+    execution: ApprovalExecution = .none,
+    createdAt: Date = testDate(100),
+    expiresAt: Date = testDate(100 + 86_400),
+    answeredAt: Date? = nil
+) -> Approval {
+    Approval(
+        id: id,
+        botId: botId,
+        chatId: chatId,
+        taskId: taskId,
+        kind: kind,
+        title: title,
+        detail: detail,
+        facts: facts,
+        factsCut: factsCut,
+        connectorId: connectorId,
+        connectorName: connectorName,
+        toolName: toolName,
+        actionLabel: actionLabel,
+        risk: risk,
+        options: options,
+        recommendedOptionId: recommendedOptionId,
+        selectedOptionId: selectedOptionId,
+        status: status,
+        execution: execution,
+        createdAt: createdAt,
+        expiresAt: expiresAt,
+        answeredAt: answeredAt
+    )
+}
+
+func fixtureApprovalJSON(
+    id: String = "a1",
+    botId: String = "b1",
+    chatId: String? = "c1",
+    taskId: String? = nil,
+    kind: String = "action",
+    title: String = "Delete file?",
+    detail: String = "",
+    facts: String = "[]",
+    factsCut: Bool = false,
+    connectorId: String? = "github",
+    connectorName: String? = "GitHub",
+    toolName: String? = "delete_file",
+    actionLabel: String = "Delete",
+    risk: String = "normal",
+    options: String = "[]",
+    recommendedOptionId: String? = nil,
+    selectedOptionId: String? = nil,
+    status: String = "pending",
+    execution: String = "none",
+    createdAt: String = "2026-01-02T03:04:05Z",
+    expiresAt: String = "2026-01-03T03:04:05Z",
+    answeredAt: String? = nil
+) -> String {
+    return "{\"id\":\"\(jsonEscape(id))\",\"botId\":\"\(jsonEscape(botId))\",\"chatId\":\(fixtureJSONString(chatId)),\"taskId\":\(fixtureJSONString(taskId)),\"kind\":\"\(jsonEscape(kind))\",\"title\":\"\(jsonEscape(title))\",\"detail\":\"\(jsonEscape(detail))\",\"facts\":\(facts),\"factsCut\":\(factsCut ? "true" : "false"),\"connectorId\":\(fixtureJSONString(connectorId)),\"connectorName\":\(fixtureJSONString(connectorName)),\"toolName\":\(fixtureJSONString(toolName)),\"actionLabel\":\"\(jsonEscape(actionLabel))\",\"risk\":\"\(jsonEscape(risk))\",\"options\":\(options),\"recommendedOptionId\":\(fixtureJSONString(recommendedOptionId)),\"selectedOptionId\":\(fixtureJSONString(selectedOptionId)),\"status\":\"\(jsonEscape(status))\",\"execution\":\"\(jsonEscape(execution))\",\"createdAt\":\"\(createdAt)\",\"expiresAt\":\"\(expiresAt)\",\"answeredAt\":\(answeredAt.map { "\"\($0)\"" } ?? "null")}"
+}
+
+func approvalEventSSE(
+    id: Int,
+    type: String,
+    approvalJSON: String
+) -> Data {
+    return fixtureSSE(
+        id: id,
+        type: type,
+        fields: "\"approval\":\(approvalJSON)"
+    )
+}
+
 func fixturePage(
     _ messages: [Message],
     nextBefore: Int? = nil

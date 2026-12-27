@@ -42,6 +42,9 @@ All shapes are camelCase. Errors are always:
 | 409 | `too_many_connectors` | The server already stores the maximum number of managed connectors. |
 | 409 | `task_finished` | The task has already finished and cannot be canceled. |
 | 409 | `task_active` | The task has not finished yet and cannot be deleted. |
+| 409 | `approval_answered` | This approval was already answered. |
+| 409 | `approval_expired` | This approval has expired. |
+| 409 | `approval_canceled` | This approval was canceled. |
 | 409 | `version_conflict` | The page is not at `expectedVersion`; see Pages. |
 | 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
 | 415 | `unsupported_media_type` | JSON body routes need `application/json`. Upload routes accept any media type. |
@@ -90,6 +93,10 @@ All shapes are camelCase. Errors are always:
 | `DELETE /v1/tasks/:id` | 204, empty body. Finished tasks only; unfinished → 409 `task_active`. |
 | `POST /v1/tasks/:id/cancel` | 200 `{task}`; no body needed. Unknown → 404, finished → 409 `task_finished`. |
 | `GET /v1/tasks/:id/events` | 200 `text/event-stream` — one task, starting with its current state. |
+| `GET /v1/approvals?status=&botId=&chatId=&taskId=&limit=` | `{approvals}` — see Approvals below. |
+| `GET /v1/approvals/:id` | `{approval}` with `arguments` for actions. |
+| `POST /v1/approvals/:id/answer` `{decision, optionId?}` | `{approval}` — approve or deny a pending approval. |
+| `POST /v1/approvals/:id/cancel` | `{approval}` — cancel a pending approval. |
 | `GET /v1/pages?botId=&chatId=&q=&limit=` | `{pages}` — newest updated first, see Pages below. |
 | `POST /v1/pages` `{botId, title, content, chatId?, summary?, contentType?}` | 201 `{page}`; `chatId` is a chat id or `null`. |
 | `GET /v1/pages/:id` | `{page}`. |
@@ -163,13 +170,14 @@ ProviderTestSuccess = {
   models: ProviderModel[], suggestedModel: string | null, modelsTruncated: boolean
 }
 ProviderTestFailure = { ok: false, error: { code: string, message: string } }
-ConnectorTool = { name, description, offeredAs }
+ConnectorTool = { name, description, offeredAs, access: "read" | "change" | "permanent" }
 ConnectorKeyPreview = { name, preview }
 Connector =
   | {
       id, name,
       transport: "streamable-http" | "stdio",
       enabled: boolean,
+      approval: "changes" | "always" | "never",
       source: "config",
       status: "connected" | "error" | "disabled" | "disconnected",
       lastError: string | null,
@@ -178,7 +186,7 @@ Connector =
   | {
       id, name,
       transport: "streamable-http",
-      enabled: boolean, source: "managed",
+      enabled: boolean, approval: "changes" | "always" | "never", source: "managed",
       status: "connected" | "error" | "disabled" | "disconnected",
       lastError: string | null, tools: ConnectorTool[],
       url: string, headers: ConnectorKeyPreview[],
@@ -187,7 +195,7 @@ Connector =
   | {
       id, name,
       transport: "stdio",
-      enabled: boolean, source: "managed",
+      enabled: boolean, approval: "changes" | "always" | "never", source: "managed",
       status: "connected" | "error" | "disabled" | "disconnected",
       lastError: string | null, tools: ConnectorTool[],
       command: string, args: string[], env: ConnectorKeyPreview[],
@@ -217,9 +225,25 @@ Block =
   | { type: "tool_call", callId, name, arguments }
   | { type: "tool_result", callId, name, ok, output }
   | { type: "status", state: "info" | "working" | "done" | "error", text }
-  | { type: "approval", approvalId, title, state: "pending" | "approved" | "denied" }
+  | {
+      type: "approval", approvalId, title,
+      state: "pending" | "approved" | "denied",
+      answeredAt?, outcome?: "expired", choice?
+    }
   | { type: "image", attachmentId, mimeType, filename, sizeBytes }
   | { type: "file", attachmentId, mimeType, filename, sizeBytes }
+Approval = {
+  id, botId, chatId: string | null, taskId: string | null,
+  kind: "action" | "choice", title, detail,
+  facts: { label, value }[], factsCut: boolean,
+  connectorId: string | null, connectorName: string | null, toolName: string | null,
+  actionLabel, risk: "normal" | "permanent",
+  options: { id, label, detail }[],
+  recommendedOptionId: string | null, selectedOptionId: string | null,
+  status: "pending" | "approved" | "denied" | "expired" | "canceled",
+  execution: "none" | "ready" | "running" | "succeeded" | "failed" | "unknown" | "skipped",
+  createdAt, expiresAt, answeredAt: string | null
+}
 TaskListItem = {
   id, botId, chatId: string | null, title,
   status: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "canceled",
@@ -247,9 +271,13 @@ PageRevision = PageRevisionListItem & { content }
 
 `image` is used when the stored MIME type is one of the four image types
 (`image/jpeg`, `image/png`, `image/webp`, `image/gif`), otherwise `file`.
-`sizeBytes` is a non-negative safe integer. `status` and `approval` blocks are
-validated and storable but nothing produces them yet. Internal messages (tool
-bookkeeping) are never exposed.
+`sizeBytes` is a non-negative safe integer. `approval` blocks are the record
+lines written when an approval is approved, denied or expires; `answeredAt` is
+present for answers, `outcome: "expired"` for expiry, and `choice` carries the
+chosen option label for choice cards. `status` blocks are validated and
+storable but nothing produces them yet. Older rows without the new optional
+approval fields still parse. Internal messages (tool bookkeeping) are never
+exposed.
 
 ## Attachments
 
@@ -520,12 +548,27 @@ Header and env values are stored as plain text in the SQLite file (`0600`, like
 provider keys) and are never returned or logged. Secrets belong in headers or
 env, never in URLs or arguments.
 
-An enabled connector's tools can be called by the assistant without asking
-first, with whatever rights its credentials have. Tool output is untrusted
-text. Local stdio programs run as the server's user without a sandbox; they are
-refused unless `TAPS_ALLOW_STDIO_MCP=1` is set. `TAPS_*` variables are never
-inherited by stdio children; only the allowlisted environment, `passEnv` names
-from the config file and the connector's own `env` are passed.
+Each connector has an `approval` mode: `changes` (default), `always` or `never`.
+Tool annotations are only hints and the server classifies every tool as `read`,
+`change` or `permanent`: a read-only, non-destructive tool without a final verb
+is `read`; a non-destructive tool without final or publishing words is `change`;
+missing, unknown or contradictory hints fall back to `permanent`. Final verbs
+(`delete`, `remove`, `destroy`, `drop`, `purge`, `erase`, `wipe`, `send`, `pay`,
+`purchase`, `buy`, `transfer`, `cancel`, `revoke`) and publishing words (`post`,
+`publish`, `reply`, `forward`, `share`, `submit`, `merge`, `deploy`, `invite`,
+`email`, `unsubscribe`, `archive`) never classify as `read`. Under `changes`
+only `read` tools run directly; `always` asks before every tool; `never` skips
+all approval questions and runs tools directly. Before any tool that needs
+approval reaches the connector, the server returns an approval request instead
+of calling it. Approved actions run later after re-checking that the connector
+still exists, is enabled, its connection address is unchanged and it still
+offers the tool. A change of only the approval mode never reconnects the
+connector. Anyone who can reach the server can answer approvals (there is no
+sign-in yet). Tool output is untrusted text. Local stdio programs run as the
+server's user without a sandbox; they are refused unless
+`TAPS_ALLOW_STDIO_MCP=1` is set. `TAPS_*` variables are never inherited by
+stdio children; only the allowlisted environment, `passEnv` names from the
+config file and the connector's own `env` are passed.
 
 Statuses are `connected`, `error`, `disabled` and `disconnected`. `disabled`
 means `enabled` is false, or the connector uses stdio while the gate is off
@@ -623,9 +666,11 @@ streams and `list_changed` notifications are not supported.
 
 `GET /v1/connectors` is open and never connects. `POST /v1/connectors` takes
 `name` (1–100), `transport` (`streamable-http` or `stdio`), optional `id`,
-`enabled` (default true), and either `url` plus optional `headers` (object of
+`enabled` (default true), optional `approval` (`changes`, `always` or `never`,
+default `changes`), and either `url` plus optional `headers` (object of
 strings) or `command` plus optional `args` and `env`; fields of the other
-transport are unknown fields. Without `id` it is made from the name
+transport are unknown fields. An invalid `approval` is 400 `invalid_request`
+with message `Field "approval" must be changes, always or never.`. Without `id` it is made from the name
 (lowercase, other runs turned into `-`, trimmed, cut to 20 characters,
 `connector` if empty, then `-2`, `-3`, and so on; the result must satisfy the
 id rule). An explicit id taken by a stored or config connector is 409
@@ -634,9 +679,12 @@ id rule). An explicit id taken by a stored or config connector is 409
 attempt, so it includes the status and tools; a failed attempt is still 201
 with `status: "error"`.
 
-`PATCH /v1/connectors/:id` accepts any subset of `name`, `enabled`, `url` and
-`headers`, or `command`, `args` and `env`; at least one field is required,
-and `id` and `transport` cannot change. `headers` and `env` are merge patches:
+`PATCH /v1/connectors/:id` accepts any subset of `name`, `enabled`, `approval`,
+`url` and `headers`, or `command`, `args` and `env`; at least one field is
+required, and `id` and `transport` cannot change. On a config connector PATCH is
+allowed only when `approval` is the only field; any other field stays 403
+`connector_read_only`. The config connector's mode is stored in
+`config_connector_settings` and survives restarts. `headers` and `env` are merge patches:
 an omitted entry is kept, `null` removes it, a string sets it; header names
 match ignoring case and the new spelling wins. `headers: null` or `env: null`
 removes all entries. Limits are checked on the merged result. Changing `url`
@@ -700,12 +748,17 @@ model in the task conversation, tasks store no tool-call blocks, and canceling
 a task during a connector call leaves it canceled and stops the run promptly.
 
 Statuses are `queued`, `running`, `waiting_approval`, `completed`, `failed`
-and `canceled`. `waiting_approval` is reserved: tasks can be stored or moved to
-it and filtered by it, but nothing produces it yet. `completed`, `failed` and
-`canceled` are finished states and always set `completedAt`. A failed task has
-an `error: {code, message}`; failure codes include the provider codes,
-`provider_not_configured`, `step_limit`, `output_truncated`,
-`content_filtered`, `no_reply`, `internal_error` and `interrupted`. A
+and `canceled`. A task waits in `waiting_approval` when one of its tool calls
+needs the owner's answer; its slot is freed while it waits, its checkpoint is
+kept, a `progress` event `Asked you: <title>` is recorded, and answering the
+approval puts it back to `queued` (progress `You approved: <title>`,
+`You said no: <title>` or `You chose: <label>`) so it resumes its transcript.
+`completed`, `failed` and `canceled` are finished states and always set
+`completedAt`. A failed task has an `error: {code, message}`; failure codes
+include the provider codes, `provider_not_configured`, `step_limit`,
+`output_truncated`, `content_filtered`, `no_reply`, `internal_error`,
+`approval_expired` (`Nobody answered within 24 hours, so nothing was done.`)
+and `interrupted`. A
 completed task's stored result is cut to 50000 characters with `… [cut]`; a
 missing summary defaults to the result with whitespace collapsed and cut to
 500 the same way.
@@ -722,20 +775,26 @@ in ascending `id` order.
 
 `POST /v1/tasks/:id/cancel` needs no body. A `queued`, `running` or
 `waiting_approval` task becomes `canceled` at once; a running task's provider
-call is aborted and can never write a later state over `canceled`. Canceling
-a finished task is 409 `task_finished` (`The task has already finished.`);
+call is aborted and can never write a later state over `canceled`. Canceling a
+task also cancels its pending approval and marks an approved-but-not-started
+action `skipped` in the same transaction. Canceling a finished task is 409
+`task_finished` (`The task has already finished.`);
 an unknown id is 404. `DELETE /v1/tasks/:id` is only for finished tasks:
 unfinished ones are 409 `task_active` (`The task has not finished. Cancel it
 first.`), unknown ones are 404, and a finished one is removed with its events
 and returns 204. Wrong methods get 405 with `Allow`.
 
-When the server restarts, tasks left `running` are failed with code
-`interrupted` and message `The server restarted while the task was running.`
-They are never run again, because their work may already have had side
-effects. `queued` tasks resume and `waiting_approval` tasks are left alone.
-On shutdown, running tasks are failed as `interrupted` with `The server
-stopped while the task was running.`, their streams close, queued tasks stay
-queued, and new tasks are refused with 503 `shutting_down`.
+When the server restarts, a `running` task that still has its checkpoint goes
+back to `queued` (nothing has happened since) and resumes; other running tasks
+are failed with code `interrupted` and message `The server restarted while the
+task was running.`, and never run again, because their work may already have
+had side effects. An approval in execution `running` becomes `unknown`. `queued`
+tasks resume and `waiting_approval` tasks and pending approvals survive. On
+shutdown, running tasks with a checkpoint go back to `queued`, other running
+tasks are failed as `interrupted` with `The server stopped while the task was
+running.`, their streams close, queued tasks stay queued, and new tasks are
+refused with 503 `shutting_down`. A corrupt checkpoint fails the task with
+`internal_error` and executes nothing.
 
 ### Task events (SSE)
 
@@ -751,7 +810,13 @@ task.progress  {type, taskId, botId, chatId, event: TaskEventRecord}
 task.completed {type, task}
 task.failed    {type, task}
 task.canceled  {type, task}
+approval.created {type, approval}   approval = Approval shape
+approval.updated {type, approval}
 ```
+
+Approval events use the approval's `taskId`, `botId` and `chatId` for stream
+filters, apply to both `/v1/tasks/events` and `/v1/tasks/:id/events`, and never
+close a stream.
 
 `GET /v1/tasks/events?botId=&chatId=` streams live events for all matching
 tasks with no first state and stays open. `GET /v1/tasks/:id/events` first
@@ -821,6 +886,77 @@ returns `{revisions}` newest version first without content, with `limit`
 `GET /v1/pages/:id/revisions/:version` returns `{revision}` with content;
 unknown pages and unknown or non-numeric versions are 404. Wrong methods
 return 405 with `Allow`, and unknown sub-paths are 404.
+
+## Approvals
+
+The model cannot perform a gated connector action or ask a multiple-choice
+question without the owner's answer. Every pending approval lives in
+`/v1/approvals`; the app shows its card from that list and the model is told
+that nothing has been done yet. A card is generated by the server from the real
+tool name and arguments, never from the model's wording:
+
+- `title` is the human tool name (tool title, else the tool name with
+  separators and camelCase turned into spaces, dropping a leading connector
+  word) followed by `?`, at most 120 characters.
+- `actionLabel` is the first word when it is a known verb, else `Do it`; final
+  verbs append the count when exactly one argument is an array of 2+ items.
+- `facts` has one `{ label, value }` per argument (arrays of scalars become one
+  fact per item, nested objects flatten up to depth 3 then use compact JSON,
+  `from`/`to` and `old_`/`new_` pairs become `old → new`), capped at 60 facts
+  and 2000 characters per value. If anything was cut `factsCut` is `true` and
+  `risk` is `permanent`; permanent tools also have `risk: "permanent"` and
+  detail `Can't be undone`.
+- `detail` is the first two facts joined with ` · ` (newlines collapsed, each
+  cut at 60 with `…`, whole max 160), plus `+N more` when there are more facts;
+  without facts it is the connector name.
+- Choice cards (`kind: "choice"`, from the `ask_choice` tool) have `question`
+  as `title`, optional `detail`, 2–6 `options` with ids `1`..`6`, optional
+  `recommendedOptionId`, and `execution: "none"`.
+
+`GET /v1/approvals` returns `{approvals}` of `Approval` shapes. `status` is one
+of `pending`, `approved`, `denied`, `expired`, `canceled` or `answered`
+(everything except `pending`); bad values are 400. `botId`, `chatId` and
+`taskId` filter, `limit` is 1–200 (default 50). `pending` is oldest first;
+everything else newest first. `GET /v1/approvals/:id` returns `{approval}` and
+adds `arguments` (the exact stored argument object) for actions.
+`POST /v1/approvals/:id/answer` takes `{decision: "approve" | "deny",
+optionId?}` and returns `{approval}`:
+
+- Approving an action sets `status: "approved"`, `execution: "ready"`; it is
+  executed once by a background task (for a chat-origin approval, a
+  continuation task in the same chat is created and posts the result back) and
+  becomes `succeeded` or `failed`. Before running, the server re-checks that
+  the connector still exists, is enabled, its connection address is unchanged
+  and the tool is still offered; otherwise nothing is run. If the answer is
+  more than 24 hours old at that point, execution becomes `skipped` with an
+  error for the model. If the call was sent but its answer never arrived
+  (timeout, lost connection, abort), execution becomes `unknown`.
+- Approving a choice requires a valid `optionId`, stores `selectedOptionId`,
+  and leaves `execution: "none"`; the chosen answer is passed back to the
+  model. Denying uses no `optionId`; on an action or a deny, giving
+  `optionId` is 400. Approve or deny on a chat-origin approval writes one
+  visible assistant record line with an `approval` block (title without `?`,
+  `answeredAt`, and `choice` for a chosen option) before any continuation
+  task; denying never runs anything. Canceled approvals write no line.
+- `POST /v1/approvals/:id/cancel` cancels a pending approval. Its task origin
+  also cancels the waiting task; a chat origin only cancels the approval.
+- Conflicts are 409 `approval_answered` (already answered), `approval_expired`
+  (past `expiresAt`, or swept first if due) and `approval_canceled`; a second
+  answer racing the first gets one 200 and one 409. Unknown ids are 404 and
+  while the server is shutting down answers are 503 `shutting_down`.
+- Pending approvals are capped at 50 per bot; above that no approval is
+  created and the model gets an error text instead. The same pending chat
+  action (same chat, connector, tool and equal arguments) is not created twice.
+- Expiry is 24 hours after creation. An expired approval is never executed and
+  writes a record line with `state: "denied", outcome: "expired"`; a
+  task-origin task fails with `approval_expired`.
+- Events `approval.created` and `approval.updated` are emitted after commit on
+  the task event streams. Ordering, duplicate-answer and restart safety are
+  enforced by conditional database updates and a checkpoint deleted in the same
+  transaction in which an approved action claims its execution, so an
+  approved action runs at most once even across restarts.
+- Wrong methods get 405 with `Allow` (`GET` on collection/item, `POST` on
+  answer/cancel); unknown sub-paths are 404.
 
 ## Listing messages
 
@@ -967,16 +1103,43 @@ and unfinished-call checks. A connector call never ends the turn, even beside
 a valid `send_message` call; a content-filtered reply runs no connector call.
 Calls and results are stored in the same hidden internal message as memory and
 task calls and are never returned by the message API or the event stream.
-`isError` results come back with an `error: ` prefix. If a connector is deleted
-or disabled mid-turn the model gets a fixed safe error; timeout, aborted,
-unreachable and RPC errors are also tool errors and the turn continues. An
-expired HTTP session is reconnected once and the call repeated once; no other
-failure repeats a call because it may have had side effects. Aborting during a
-connector call records the attempt and ends the turn promptly as aborted.
+`isError` results come back with an `error: ` prefix. If a connector call needs
+the owner's approval, the connector is not contacted; the model receives a
+waiting message (`Waiting for the user's approval. This has NOT been done
+yet...`) as the tool result, the turn continues and can send its message, and
+the approval appears in `/v1/approvals`. Approving it later runs the action
+from a background task and posts the result in the chat. If a connector is
+deleted or disabled mid-turn the model gets a fixed safe error; timeout,
+aborted, unreachable and RPC errors are also tool errors and the turn
+continues. An expired HTTP session is reconnected once and the call repeated
+once; no other failure repeats a call because it may have had side effects.
+Aborting during a connector call records the attempt and ends the turn
+promptly as aborted.
+
+`ask_choice` is offered in chat turns and background tasks when approvals are
+available. Its arguments are `{question (1–200 characters), detail? (≤300),
+options: 2–6 of {label (1–80), detail? (≤160)}, recommended? (1-based index),
+actionLabel? (1–20, default "Choose")}`; unknown fields and duplicate labels
+are rejected. Use it only when the user must decide between concrete
+alternatives; use `send_message` for open questions. A choice is a pending
+approval with `kind: "choice"`; the model gets a waiting message, the user
+picks on a card, and the chosen answer continues the request in a background
+task (or resumes the waiting task). If a chat has approvals, each turn's
+system prompt adds a short JSON section with the newest 10 (`title`, `status`,
+`choice`, `execution`) so the model does not ask again or claim something was
+done; without approvals the prompt is unchanged.
 
 Background tasks get connector tools the same way: prepared once when the run
 starts and appended after their own tools. A connector result is returned to
-the model in the task conversation; tasks do not store tool-call blocks.
-Canceling a task during a connector call leaves it canceled and stops the run.
-Command-line providers are offered connector tools through the same JSON reply
-protocol as the built-in tools; their own MCP support stays off.
+the model in the task conversation; tasks do not store tool-call blocks. A
+task that needs an answer checkpoints its transcript and waits in
+`waiting_approval`; its answer resumes the same reply, continuing with
+remaining calls. `finish_task` in a reply that also waited is rejected with
+`error: an action was waiting for an answer, so the task is not finished. Look
+at the results and call finish_task again.`. When a task created from a chat
+approval finishes, one visible assistant message is posted in the chat (the
+result, or a fixed note when the action was done but no summary could be
+written, failed, was interrupted or was not done). Canceling a task during a
+connector call leaves it canceled and stops the run. Command-line providers are
+offered connector tools through the same JSON reply protocol as the built-in
+tools; their own MCP support stays off.

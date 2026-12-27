@@ -131,6 +131,7 @@ final class AsyncGate: Sendable {
 
 final class FakeTapsService: TapsService {
     let connectors = FakeConnectorStore()
+    let approvals = FakeApprovalStore()
     let assistant: FakeAssistantService
     let pageStore = FakePageStore()
 
