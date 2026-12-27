@@ -43,8 +43,8 @@ struct DesignTokenTests {
         }
     }
 
-    @Test func glassSurfacesAreTheFourAllowedPlaces() {
-        #expect(GlassSurface.allCases.count == 4)
+    @Test func glassSurfacesAreTheFiveAllowedPlaces() {
+        #expect(GlassSurface.allCases.count == 5)
     }
 
     @Test func motionTokens() {
@@ -52,6 +52,8 @@ struct DesignTokenTests {
         #expect(Motion.pillTrailingEdge == SpringToken(duration: 0.34, bounce: 0))
         #expect(Motion.attachMenu == SpringToken(duration: 0.27, bounce: 0.12))
         #expect(Motion.menuToCamera == SpringToken(duration: 0.34, bounce: 0))
+        #expect(Motion.cameraOptions == SpringToken(duration: 0.3, bounce: 0.2))
+        #expect(Motion.cameraOptionsClose == SpringToken(duration: 0.2, bounce: 0))
         #expect(Motion.sheet == SpringToken(duration: 0.38, bounce: 0))
         #expect(Motion.sheetAfterFlick == SpringToken(duration: 0.38, bounce: 0.15))
         #expect(Motion.tabLabelVisible == .seconds(1))

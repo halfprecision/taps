@@ -416,12 +416,15 @@ Stopping a turn means closing the HTTP connection to the stream; the server
 aborts the turn when it sees the disconnect. The minimum deployment targets are
 iOS 26, iPadOS 26, and macOS 26.
 
-Pictures from Photos or the camera are staged in `ChatModel`, uploaded to
-`/v1/attachments` when the message is sent, and stay staged until the server
-has stored it. Pictures in other formats are sent as JPEG. The transcript lists
-attachments by name and size. Not in the interface yet: thumbnails and a
-viewer, choosing other files, sending a picture without text from the send
-button, and attaching on the Mac.
+The + menu in the message field opens the camera, the photo grid, the
+document picker or the connectors list in one panel. Pictures and files are
+staged in `ChatModel` and appear as removable previews above the message text,
+so a message can carry attachments without text. Uploads go to
+`/v1/attachments` when the message is sent and stay staged until the server has
+stored them. Pictures in other formats are sent as JPEG, camera pictures are
+cropped to the chosen format, and PDFs are marked as unreadable for now. The
+transcript lists attachments by name and size. There is no attachment viewer
+yet, and the Mac has no way to add attachments.
 
 State lives in `TapsCore`, in `apple/Core/State`: `AppModel` owns the launch
 phases, the server connection and the navigation model; `SessionModel` owns the

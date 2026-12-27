@@ -3,6 +3,7 @@ import SwiftUI
 #if os(iOS)
 import Combine
 import UIKit
+import UniformTypeIdentifiers
 #endif
 
 struct PhoneShell: View {
@@ -17,11 +18,20 @@ struct PhoneShell: View {
     @State private var sidebarDrag: CGFloat = 0
     @State private var plusFrame: CGRect = .zero
     @State private var tabBarFrame: CGRect?
+    @State private var attachTarget: ChatModel?
+    @State private var isFileImporterPresented = false
 
     var body: some View {
         #if os(iOS)
         phoneContent
             .approvalSheet(session: session)
+            .fileImporter(
+                isPresented: $isFileImporterPresented,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                handleFiles(result)
+            }
             .onReceive(
                 NotificationCenter.default.publisher(
                     for: UIResponder.keyboardWillShowNotification
@@ -76,6 +86,7 @@ struct PhoneShell: View {
                                 model: chatModel,
                                 connectorSearch: $connectorSearch,
                                 onAddPicture: {
+                                    attachTarget = chatModel
                                     withAnimation(
                                         Motion.attachMenu.animation(reduceMotion: reduceMotion)
                                     ) {
@@ -84,7 +95,8 @@ struct PhoneShell: View {
                                 },
                                 onPlusFrame: { newFrame in
                                     plusFrame = newFrame
-                                }
+                                },
+                                isAttachOpen: isAttachOpen
                             )
                             .frame(maxWidth: Metrics.columnWidthPad)
                             .frame(maxWidth: .infinity)
@@ -122,14 +134,21 @@ struct PhoneShell: View {
                     AttachPanel(
                         isPresented: $isAttachOpen,
                         buttonFrame: plusFrame,
+                        attachmentLimit: max(
+                            0,
+                            ChatModel.maxAttachments
+                                - (attachTarget?.waitingAttachments.count ?? 0)
+                        ),
                         onPick: { result in
-                            session.chatModel(for: app.navigation.chatPlace)?.stage(result)
+                            attachTarget?.stage(result)
+                        },
+                        onOpenFiles: {
+                            isFileImporterPresented = true
                         },
                         openConnectors: {
                             app.navigation.select(.connectors)
                         }
                     )
-                    .transition(.opacity)
                 }
                 #endif
                 if navigation.overlay == .search {
@@ -219,6 +238,32 @@ struct PhoneShell: View {
             }
         }
     }
+
+    #if os(iOS)
+    private func handleFiles(_ result: Result<[URL], any Error>) {
+        guard case .success(let urls) = result,
+              !urls.isEmpty,
+              let target = attachTarget else {
+            return
+        }
+        Task { @MainActor in
+            var outcomes: [Result<AttachmentDraft, AttachmentProblem>] = []
+            for url in urls {
+                do {
+                    let draft = try await Task.detached(priority: .userInitiated) {
+                        try AttachmentDraft.file(at: url)
+                    }.value
+                    outcomes.append(.success(draft))
+                } catch {
+                    outcomes.append(.failure(AttachmentProblem(error)))
+                }
+            }
+            for outcome in outcomes {
+                target.stage(outcome)
+            }
+        }
+    }
+    #endif
 
     private var settingsSheetBinding: Binding<Bool> {
         Binding(

@@ -58,4 +58,6 @@ public enum GlassSurface: CaseIterable, Sendable {
     case phoneSidebar
     case connectorSearch
     case searchAndSettings
+    /// The menu that opens from the + button.
+    case attachMenu
 }

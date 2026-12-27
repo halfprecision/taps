@@ -6,6 +6,7 @@ struct ChatComposer: View {
     let model: ChatModel
     let onAddPicture: (() -> Void)?
     var onPlusFrame: ((CGRect) -> Void)? = nil
+    var isAttachOpen: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -19,7 +20,8 @@ struct ChatComposer: View {
             MessageField(
                 model: model,
                 onAddPicture: onAddPicture,
-                onPlusFrame: onPlusFrame
+                onPlusFrame: onPlusFrame,
+                isAttachOpen: isAttachOpen
             )
         }
         .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: approvals.map(\.id))
@@ -34,6 +36,7 @@ struct ContextSlot: View {
     @Binding var connectorSearch: String
     let onAddPicture: () -> Void
     let onPlusFrame: (CGRect) -> Void
+    let isAttachOpen: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -46,7 +49,8 @@ struct ContextSlot: View {
                         session: session,
                         model: model,
                         onAddPicture: onAddPicture,
-                        onPlusFrame: onPlusFrame
+                        onPlusFrame: onPlusFrame,
+                        isAttachOpen: isAttachOpen
                     )
                 }
             case .tasks:

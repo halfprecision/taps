@@ -1,9 +1,7 @@
+import Foundation
+import SwiftUI
 import TapsCore
 #if os(iOS)
-import AVFoundation
-import PhotosUI
-import SwiftUI
-import UIKit
 
 struct AttachPanel: View {
     enum Page: Equatable {
@@ -14,21 +12,23 @@ struct AttachPanel: View {
 
     @Binding var isPresented: Bool
     let buttonFrame: CGRect
+    let attachmentLimit: Int
     let onPick: (Result<AttachmentDraft, AttachmentProblem>) -> Void
+    let onOpenFiles: () -> Void
     let openConnectors: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page: Page = .menu
+    @State private var lastMediaPage: Page = .camera
     @State private var shapeRect: CGRect = .zero
     @State private var shapeRadius: CGFloat = 20
+    @State private var menuVisibility: CGFloat = 0
+    @State private var mediaVisibility: CGFloat = 0
+    @State private var showsMediaContent = false
     @State private var panelGlobalFrame: CGRect = .zero
-    @State private var menuContentHeight: CGFloat = 232
+    @State private var containerSize: CGSize = .zero
+    @State private var menuContentHeight: CGFloat = Metrics.attachMenuHeight
     @State private var isClosing = false
-    @State private var photoItem: PhotosPickerItem?
-    @State private var isLoadingPhoto = false
-    @State private var loadTask: Task<Void, Never>?
-    @State private var showsCamera = false
-    @State private var cameraResult: Result<AttachmentDraft, AttachmentProblem>?
     @AccessibilityFocusState private var panelFocused: Bool
 
     var body: some View {
@@ -36,40 +36,30 @@ struct AttachPanel: View {
             let displayedRect = effectiveRect
             let displayedRadius = effectiveRadius
             ZStack(alignment: .topLeading) {
-                Palette.background.color
-                    .opacity(0.22)
+                Color.clear
+                    .contentShape(Rectangle())
                     .ignoresSafeArea()
                     .onTapGesture {
                         close()
                     }
                     .accessibilityHidden(true)
-                RoundedRectangle(cornerRadius: displayedRadius, style: .continuous)
-                    .fill(Palette.surfaceRaised.color)
-                    .frame(width: displayedRect.width, height: displayedRect.height)
-                    .position(x: displayedRect.midX, y: displayedRect.midY)
-                content(size: geometry.size)
-                    .frame(
-                        width: displayedRect.width,
-                        height: displayedRect.height,
-                        alignment: .topLeading
-                    )
-                    .clipShape(
-                        RoundedRectangle(cornerRadius: displayedRadius, style: .continuous)
-                    )
-                    .position(x: displayedRect.midX, y: displayedRect.midY)
+                panelShape(rect: displayedRect, radius: displayedRadius)
+                panelContent(
+                    container: geometry.size,
+                    rect: displayedRect,
+                    radius: displayedRadius
+                )
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .onAppear {
+                containerSize = geometry.size
                 open(in: geometry.size)
             }
+            .onChange(of: geometry.size) { _, newSize in
+                handleSizeChange(newSize)
+            }
             .onChange(of: menuContentHeight) { _, _ in
-                guard page == .menu, !isClosing else {
-                    return
-                }
-                withAnimation(Motion.attachMenu.animation(reduceMotion: reduceMotion)) {
-                    shapeRect = menuRect(in: geometry.size)
-                    shapeRadius = Metrics.attachMenuRadius
-                }
+                updateMenuShape(in: geometry.size, animated: true)
             }
         }
         .ignoresSafeArea()
@@ -81,23 +71,11 @@ struct AttachPanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityFocused($panelFocused)
         .accessibilityAction(.escape) {
-            close()
+            backOrClose()
         }
         .onKeyPress(.escape) {
-            close()
+            backOrClose()
             return .handled
-        }
-        .fullScreenCover(isPresented: $showsCamera, onDismiss: finishCamera) {
-            CameraPicker(
-                onImage: { image in
-                    cameraResult = cameraDraft(from: image)
-                    showsCamera = false
-                },
-                onCancel: {
-                    showsCamera = false
-                }
-            )
-            .ignoresSafeArea()
         }
     }
 
@@ -118,164 +96,148 @@ struct AttachPanel: View {
         shapeRect == .zero ? 20 : shapeRadius
     }
 
-    private var canUseCamera: Bool {
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            return false
+    private var panelShapeOpacity: Double {
+        if showsMediaContent {
+            return 1
         }
-        let status = AVCaptureDevice.authorizationStatus(for: .video)
-        return status != .denied && status != .restricted
+        let value = Double(menuVisibility)
+        return min(1, max(0, value / 0.33))
     }
 
-    private var cameraCopy: (title: String, text: String) {
-        if !UIImagePickerController.isSourceTypeAvailable(.camera) {
-            return (
-                "No camera here",
-                "Taps can't find a camera on this device. You can still pick a picture from Photos."
-            )
+    private var menuOpacity: Double {
+        let value = Double(menuVisibility)
+        if page == .menu {
+            let fade = showsMediaContent ? 0.4 : 0.33
+            return min(1, max(0, value / fade))
         }
-        return (
-            "Taps can't use the camera",
-            "Allow the camera for Taps in the Settings app, or pick a picture from Photos."
-        )
+        return min(1, max(0, (value - 0.6) / 0.4))
     }
 
-    private func menuRect(in size: CGSize) -> CGRect {
-        let closed = closedRect
-        let maxHeight = max(120, closed.maxY - 60)
-        let height = min(max(menuContentHeight, 64), maxHeight)
-        return CGRect(
-            x: closed.minX,
-            y: closed.maxY - height,
-            width: Metrics.attachMenuWidth,
-            height: height
-        )
+    private var mediaOpacity: Double {
+        let value = Double(mediaVisibility)
+        if page == .menu {
+            return min(1, max(0, (value - 0.6) / 0.4))
+        }
+        return min(1, max(0, value / 0.4))
     }
 
-    private func mediaRect(in size: CGSize) -> CGRect {
-        let inset: CGFloat = Metrics.mediaPanelInset
-        let maxWidth: CGFloat = size.width > 600 ? min(480, size.width - inset * 2) : size.width - inset * 2
-        let height = min(
-            Metrics.mediaPanelHeight,
-            max(120, size.height - 60 - inset)
-        )
-        let x = (size.width - maxWidth) / 2
-        let y = size.height - inset - height
-        return CGRect(x: x, y: y, width: max(0, maxWidth), height: max(0, height))
+    private var menuBlur: CGFloat {
+        (1 - menuVisibility) * 12
     }
 
-    private func open(in size: CGSize) {
-        guard !isClosing else {
-            return
-        }
-        panelFocused = true
-        if shapeRect == .zero {
-            shapeRect = closedRect
-            shapeRadius = 20
-        }
-        let target = menuRect(in: size)
-        if reduceMotion {
-            page = .menu
-            shapeRect = target
-            shapeRadius = Metrics.attachMenuRadius
-        } else {
-            withAnimation(Motion.attachMenu.animation(reduceMotion: false)) {
-                page = .menu
-                shapeRect = target
-                shapeRadius = Metrics.attachMenuRadius
-            }
-        }
+    private var mediaBlur: CGFloat {
+        (1 - mediaVisibility) * 12
     }
 
-    private func show(_ newPage: Page, in size: CGSize) {
-        guard !isClosing else {
-            return
-        }
-        let target: CGRect
-        let radius: CGFloat
-        if newPage == .menu {
-            target = menuRect(in: size)
-            radius = Metrics.attachMenuRadius
-        } else {
-            // The panel sits at the bottom, where the keyboard would cover it.
-            UIApplication.shared.sendAction(
-                #selector(UIResponder.resignFirstResponder),
-                to: nil,
-                from: nil,
-                for: nil
-            )
-            target = mediaRect(in: size)
-            radius = Metrics.mediaPanelRadius
-        }
-        if reduceMotion {
-            page = newPage
-            shapeRect = target
-            shapeRadius = radius
-        } else {
-            withAnimation(Motion.menuToCamera.animation(reduceMotion: false)) {
-                page = newPage
-                shapeRect = target
-                shapeRadius = radius
-            }
-        }
+    private var currentMediaPage: Page {
+        page == .menu ? lastMediaPage : page
     }
 
-    private func close(completion: (() -> Void)? = nil) {
-        guard !isClosing else {
-            return
-        }
-        isClosing = true
-        cancelPhotoLoad()
-        if reduceMotion {
-            isPresented = false
-            completion?()
-            return
-        }
-        let target = closedRect
-        withAnimation(
-            Motion.attachMenu.animation,
-            completionCriteria: .logicallyComplete
-        ) {
-            shapeRect = target
-            shapeRadius = 20
-        } completion: {
-            isPresented = false
-            completion?()
-        }
+    private func panelShape(rect: CGRect, radius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(Palette.surface.color.opacity(0.72))
+            .frame(width: rect.width, height: rect.height)
+            .tapsGlass(.attachMenu, cornerRadius: radius)
+            .opacity(panelShapeOpacity)
+            .position(x: rect.midX, y: rect.midY)
     }
 
-    @ViewBuilder
-    private func content(size: CGSize) -> some View {
+    private func panelContent(
+        container: CGSize,
+        rect: CGRect,
+        radius: CGFloat
+    ) -> some View {
         ZStack(alignment: .topLeading) {
-            if page == .menu {
-                menuContent(size: size)
-                    .transition(.opacity)
-            } else {
-                mediaContent(page: page, size: size)
-                    .transition(.opacity)
+            menuLayer(container: container, rect: rect)
+                .opacity(menuOpacity)
+                .blur(radius: menuBlur)
+                .allowsHitTesting(page == .menu && !isClosing)
+                .accessibilityHidden(page != .menu || isClosing)
+            if showsMediaContent {
+                mediaLayer(container: container)
+                    .frame(width: rect.width, height: rect.height, alignment: .topLeading)
+                    .opacity(mediaOpacity)
+                    .blur(radius: mediaBlur)
+                    .allowsHitTesting(page != .menu && !isClosing)
+                    .accessibilityHidden(page == .menu || isClosing)
             }
         }
+        .frame(width: rect.width, height: rect.height, alignment: .topLeading)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .position(x: rect.midX, y: rect.midY)
     }
 
-    private func menuContent(size: CGSize) -> some View {
+    private func menuLayer(container: CGSize, rect: CGRect) -> some View {
+        let scale = max(0.01, rect.width / Metrics.attachMenuWidth)
+        let layoutHeight = menuTargetHeight(container: container)
+        return menuContent(container: container)
+            .frame(
+                width: Metrics.attachMenuWidth,
+                height: layoutHeight,
+                alignment: .topLeading
+            )
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: rect.width, height: rect.height, alignment: .topLeading)
+    }
+
+    private func mediaLayer(container: CGSize) -> some View {
+        Group {
+            switch currentMediaPage {
+            case .camera:
+                CameraPage(
+                    isActive: page == .camera && !isClosing,
+                    onBack: {
+                        show(.menu, in: container)
+                    },
+                    onCapture: { result in
+                        close {
+                            onPick(result)
+                        }
+                    }
+                )
+            case .photos:
+                PhotosPage(
+                    isActive: page == .photos && !isClosing,
+                    attachmentLimit: attachmentLimit,
+                    onBack: {
+                        show(.menu, in: container)
+                    },
+                    onResults: { results in
+                        close {
+                            for result in results {
+                                onPick(result)
+                            }
+                        }
+                    }
+                )
+            case .menu:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func menuContent(container: CGSize) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 menuRow(symbol: "camera", title: "Camera") {
-                    if canUseCamera {
-                        showsCamera = true
-                    } else {
-                        show(.camera, in: size)
+                    show(.camera, in: container)
+                }
+                menuRow(symbol: "photo", title: "Photos") {
+                    show(.photos, in: container)
+                }
+                menuRow(symbol: "paperclip", title: "Files") {
+                    close {
+                        onOpenFiles()
                     }
                 }
-                menuRow(symbol: "photo.on.rectangle", title: "Photos") {
-                    show(.photos, in: size)
-                }
                 menuRow(symbol: "powerplug", title: "Connectors") {
-                    close(completion: {
+                    close {
                         openConnectors()
-                    })
+                    }
                 }
             }
-            .padding(.vertical, 20)
+            .padding(.vertical, 12)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height
             } action: { newHeight in
@@ -295,173 +257,203 @@ struct AttachPanel: View {
         Button(action: action) {
             HStack(spacing: 16) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .regular))
+                    .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(Palette.textPrimary.color)
-                    .frame(width: 44, height: 44)
+                    .frame(
+                        width: Metrics.attachMenuRowCircle,
+                        height: Metrics.attachMenuRowCircle
+                    )
                     .background(Palette.selection.color, in: Circle())
                 Text(title)
-                    .font(TypeToken.sectionTitle.font)
+                    .font(TypeToken.sectionTitle.font.weight(.regular))
                     .foregroundStyle(Palette.textPrimary.color)
                     .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 64)
+            .padding(.leading, Metrics.attachMenuRowInset)
+            .padding(.trailing, Metrics.attachMenuRowInset)
+            .frame(minHeight: Metrics.attachMenuRowPitch)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
-    @ViewBuilder
-    private func mediaContent(page: Page, size: CGSize) -> some View {
-        if page == .photos {
-            photosContent(size: size)
+    private func menuTargetHeight(container: CGSize) -> CGFloat {
+        AttachPanelLayout.menuRect(
+            button: closedRect,
+            contentHeight: menuContentHeight,
+            container: container
+        )
+        .height
+    }
+
+    private func open(in size: CGSize) {
+        guard !isClosing else {
+            return
+        }
+        panelFocused = true
+        if shapeRect == .zero {
+            shapeRect = closedRect
+            shapeRadius = 20
+            menuVisibility = 0
+            mediaVisibility = 0
+        }
+        let target = AttachPanelLayout.menuRect(
+            button: closedRect,
+            contentHeight: menuContentHeight,
+            container: size
+        )
+        if reduceMotion {
+            page = .menu
+            shapeRect = target
+            shapeRadius = Metrics.attachMenuRadius
+            menuVisibility = 1
+            mediaVisibility = 0
         } else {
-            cameraFallbackContent(size: size)
+            withAnimation(Motion.attachMenu.animation) {
+                page = .menu
+                shapeRect = target
+                shapeRadius = Metrics.attachMenuRadius
+                menuVisibility = 1
+                mediaVisibility = 0
+            }
         }
     }
 
-    private func panelHeader(size: CGSize, showsProgress: Bool) -> some View {
-        HStack(spacing: 8) {
-            RoundButton(
-                systemName: "chevron.left",
-                label: "Back",
-                fill: Palette.surface.color,
-                action: {
-                    cancelPhotoLoad()
-                    show(.menu, in: size)
-                }
-            )
-            Spacer(minLength: 0)
-            if showsProgress {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Palette.textSecondary.color)
-                Spacer(minLength: 0)
-            }
-            RoundButton(
-                systemName: "xmark",
-                label: "Close",
-                fill: Palette.surface.color,
-                action: {
-                    close()
-                }
-            )
-        }
-    }
-
-    private func photosContent(size: CGSize) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            panelHeader(size: size, showsProgress: isLoadingPhoto)
-            PhotosPicker(
-                selection: $photoItem,
-                matching: .images,
-                preferredItemEncoding: .compatible
-            ) {
-                EmptyView()
-            }
-            .photosPickerStyle(.inline)
-            .photosPickerDisabledCapabilities(.selectionActions)
-            .disabled(isLoadingPhoto)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: photoItem) { _, item in
-                guard let item else {
-                    return
-                }
-                loadPhoto(item)
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private func cameraFallbackContent(size: CGSize) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                panelHeader(size: size, showsProgress: false)
-                Image(systemName: "camera")
-                    .font(.system(size: 44, weight: .regular))
-                    .foregroundStyle(Palette.textPrimary.color)
-                    .frame(minHeight: 56)
-                Text(cameraCopy.title)
-                    .font(TypeToken.sectionTitle.font)
-                    .foregroundStyle(Palette.textPrimary.color)
-                    .accessibilityAddTraits(.isHeader)
-                Text(cameraCopy.text)
-                    .font(TypeToken.body.font)
-                    .foregroundStyle(Palette.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private func loadPhoto(_ item: PhotosPickerItem) {
-        guard !isLoadingPhoto else {
+    private func show(_ newPage: Page, in size: CGSize) {
+        guard !isClosing else {
             return
         }
-        isLoadingPhoto = true
-        loadTask?.cancel()
-        loadTask = Task { @MainActor in
-            var loaded: Data? = nil
-            do {
-                loaded = try await item.loadTransferable(type: Data.self)
-            } catch {
-                loaded = nil
-            }
-            if Task.isCancelled || isClosing {
-                return
-            }
-            let result: Result<AttachmentDraft, AttachmentProblem>
-            if let loaded {
-                do {
-                    let draft = try await Task.detached(priority: .userInitiated) {
-                        try AttachmentDraft.picture(data: loaded)
-                    }.value
-                    result = .success(draft)
-                } catch {
-                    result = .failure(AttachmentProblem(error))
-                }
-            } else {
-                result = .failure(.unreadable)
-            }
-            if Task.isCancelled || isClosing {
-                return
-            }
-            close {
-                onPick(result)
-            }
-        }
-    }
-
-    private func cancelPhotoLoad() {
-        loadTask?.cancel()
-        loadTask = nil
-        photoItem = nil
-        isLoadingPhoto = false
-    }
-
-    private func finishCamera() {
-        guard let result = cameraResult else {
+        if newPage == .menu {
+            showMenu(in: size)
             return
         }
-        cameraResult = nil
-        close {
-            onPick(result)
+        dismissKeyboard()
+        let target = AttachPanelLayout.mediaRect(container: size)
+        lastMediaPage = newPage
+        showsMediaContent = true
+        if reduceMotion {
+            page = newPage
+            shapeRect = target
+            shapeRadius = Metrics.mediaPanelRadius
+            menuVisibility = 0
+            mediaVisibility = 1
+        } else {
+            withAnimation(Motion.menuToCamera.animation) {
+                page = newPage
+                shapeRect = target
+                shapeRadius = Metrics.mediaPanelRadius
+                menuVisibility = 0
+                mediaVisibility = 1
+            }
         }
     }
 
-    private func cameraDraft(from image: UIImage) -> Result<AttachmentDraft, AttachmentProblem> {
-        guard let data = image.jpegData(compressionQuality: 0.9) else {
-            return .failure(.unreadable)
+    private func showMenu(in size: CGSize) {
+        let target = AttachPanelLayout.menuRect(
+            button: closedRect,
+            contentHeight: menuContentHeight,
+            container: size
+        )
+        if reduceMotion {
+            page = .menu
+            shapeRect = target
+            shapeRadius = Metrics.attachMenuRadius
+            menuVisibility = 1
+            mediaVisibility = 0
+            showsMediaContent = false
+            return
         }
-        do {
-            return .success(try AttachmentDraft.picture(data: data))
-        } catch {
-            return .failure(AttachmentProblem(error))
+        withAnimation(
+            Motion.menuToCamera.animation,
+            completionCriteria: .logicallyComplete
+        ) {
+            page = .menu
+            shapeRect = target
+            shapeRadius = Metrics.attachMenuRadius
+            menuVisibility = 1
+            mediaVisibility = 0
+        } completion: {
+            if page == .menu {
+                showsMediaContent = false
+            }
+        }
+    }
+
+    private func close(completion: (() -> Void)? = nil) {
+        guard !isClosing else {
+            return
+        }
+        isClosing = true
+        if reduceMotion {
+            showsMediaContent = false
+            isPresented = false
+            completion?()
+            return
+        }
+        let target = closedRect
+        withAnimation(
+            Motion.attachMenu.animation,
+            completionCriteria: .logicallyComplete
+        ) {
+            shapeRect = target
+            shapeRadius = 20
+            menuVisibility = 0
+            mediaVisibility = 0
+        } completion: {
+            showsMediaContent = false
+            isPresented = false
+            completion?()
+        }
+    }
+
+    private func updateMenuShape(in size: CGSize, animated: Bool) {
+        guard page == .menu, !isClosing, !showsMediaContent else {
+            return
+        }
+        let target = AttachPanelLayout.menuRect(
+            button: closedRect,
+            contentHeight: menuContentHeight,
+            container: size
+        )
+        guard target != shapeRect else {
+            return
+        }
+        if animated && !reduceMotion {
+            withAnimation(Motion.attachMenu.animation) {
+                shapeRect = target
+                shapeRadius = Metrics.attachMenuRadius
+            }
+        } else {
+            shapeRect = target
+            shapeRadius = Metrics.attachMenuRadius
+        }
+    }
+
+    private func handleSizeChange(_ newSize: CGSize) {
+        containerSize = newSize
+        guard !isClosing else {
+            return
+        }
+        if page == .menu && !showsMediaContent {
+            updateMenuShape(in: newSize, animated: !reduceMotion)
+        } else if page != .menu {
+            shapeRect = AttachPanelLayout.mediaRect(container: newSize)
+            shapeRadius = Metrics.mediaPanelRadius
+        }
+    }
+
+    private func backOrClose() {
+        guard !isClosing else {
+            return
+        }
+        if page != .menu, containerSize.width > 0 {
+            showMenu(in: containerSize)
+        } else {
+            close()
         }
     }
 }
