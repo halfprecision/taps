@@ -144,24 +144,31 @@ struct WideShell: View {
         case .chat:
             if let model = session.chatModel(for: app.navigation.chatPlace) {
                 Group {
-                    ChatScreen(model: model, maxColumnWidth: maxColumnWidth)
-                        .id(ObjectIdentifier(model))
-                        .safeAreaInset(edge: .bottom, spacing: 0) {
-                            ChatComposer(
-                                session: session,
-                                model: model,
-                                onAddPicture: addPictureAction(for: model),
-                                onPlusFrame: { newFrame in
-                                    plusFrame = newFrame
-                                },
-                                isAttachOpen: isAttachOpen,
-                                isPasteEnabled: app.navigation.overlay == nil
-                                    && session.pendingDecision == nil
-                            )
-                            .frame(maxWidth: maxColumnWidth)
-                            .frame(maxWidth: .infinity)
-                            .padding(.bottom, 12)
+                    ChatScreen(
+                        model: model,
+                        maxColumnWidth: maxColumnWidth,
+                        targetMessageId: app.navigation.targetMessageId,
+                        onTargetMessageShown: {
+                            app.navigation.targetMessageId = nil
                         }
+                    )
+                    .id(ObjectIdentifier(model))
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        ChatComposer(
+                            session: session,
+                            model: model,
+                            onAddPicture: addPictureAction(for: model),
+                            onPlusFrame: { newFrame in
+                                plusFrame = newFrame
+                            },
+                            isAttachOpen: isAttachOpen,
+                            isPasteEnabled: app.navigation.overlay == nil
+                                && session.pendingDecision == nil
+                        )
+                        .frame(maxWidth: maxColumnWidth)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 12)
+                    }
                 }
                 #if os(macOS)
                 .dropDestination(for: MacDroppedItem.self) { items, _ in

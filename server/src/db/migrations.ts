@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -530,6 +530,122 @@ const VERSION_11: Migration = {
   },
 };
 
+const VERSION_12: Migration = {
+  version: 12,
+  up(db) {
+    db.run(`CREATE VIRTUAL TABLE chats_fts USING fts5(
+      title,
+      content='chats',
+      content_rowid='rowid'
+    )`);
+    db.run("INSERT INTO chats_fts (chats_fts, rank) VALUES ('secure-delete', 1)");
+    db.run("INSERT INTO chats_fts (chats_fts) VALUES ('rebuild')");
+    db.run(`CREATE TRIGGER chats_fts_after_insert AFTER INSERT ON chats BEGIN
+      INSERT INTO chats_fts (rowid, title) VALUES (new.rowid, new.title);
+    END`);
+    db.run(`CREATE TRIGGER chats_fts_after_delete AFTER DELETE ON chats BEGIN
+      INSERT INTO chats_fts (chats_fts, rowid, title) VALUES ('delete', old.rowid, old.title);
+    END`);
+    db.run(`CREATE TRIGGER chats_fts_after_update AFTER UPDATE ON chats BEGIN
+      INSERT INTO chats_fts (chats_fts, rowid, title) VALUES ('delete', old.rowid, old.title);
+      INSERT INTO chats_fts (rowid, title) VALUES (new.rowid, new.title);
+    END`);
+
+    db.run(`CREATE VIRTUAL TABLE pages_fts USING fts5(
+      title,
+      summary,
+      content,
+      content='pages',
+      content_rowid='rowid'
+    )`);
+    db.run("INSERT INTO pages_fts (pages_fts, rank) VALUES ('secure-delete', 1)");
+    db.run("INSERT INTO pages_fts (pages_fts) VALUES ('rebuild')");
+    db.run(`CREATE TRIGGER pages_fts_after_insert AFTER INSERT ON pages BEGIN
+      INSERT INTO pages_fts (rowid, title, summary, content) VALUES (new.rowid, new.title, new.summary, new.content);
+    END`);
+    db.run(`CREATE TRIGGER pages_fts_after_delete AFTER DELETE ON pages BEGIN
+      INSERT INTO pages_fts (pages_fts, rowid, title, summary, content)
+      VALUES ('delete', old.rowid, old.title, old.summary, old.content);
+    END`);
+    db.run(`CREATE TRIGGER pages_fts_after_update AFTER UPDATE ON pages BEGIN
+      INSERT INTO pages_fts (pages_fts, rowid, title, summary, content)
+      VALUES ('delete', old.rowid, old.title, old.summary, old.content);
+      INSERT INTO pages_fts (rowid, title, summary, content) VALUES (new.rowid, new.title, new.summary, new.content);
+    END`);
+
+    db.run(`CREATE VIRTUAL TABLE tasks_fts USING fts5(
+      title,
+      prompt,
+      summary,
+      result,
+      content='tasks',
+      content_rowid='rowid'
+    )`);
+    db.run("INSERT INTO tasks_fts (tasks_fts, rank) VALUES ('secure-delete', 1)");
+    db.run("INSERT INTO tasks_fts (tasks_fts) VALUES ('rebuild')");
+    db.run(`CREATE TRIGGER tasks_fts_after_insert AFTER INSERT ON tasks BEGIN
+      INSERT INTO tasks_fts (rowid, title, prompt, summary, result)
+      VALUES (new.rowid, new.title, new.prompt, new.summary, new.result);
+    END`);
+    db.run(`CREATE TRIGGER tasks_fts_after_delete AFTER DELETE ON tasks BEGIN
+      INSERT INTO tasks_fts (tasks_fts, rowid, title, prompt, summary, result)
+      VALUES ('delete', old.rowid, old.title, old.prompt, old.summary, old.result);
+    END`);
+    db.run(`CREATE TRIGGER tasks_fts_after_update AFTER UPDATE ON tasks BEGIN
+      INSERT INTO tasks_fts (tasks_fts, rowid, title, prompt, summary, result)
+      VALUES ('delete', old.rowid, old.title, old.prompt, old.summary, old.result);
+      INSERT INTO tasks_fts (rowid, title, prompt, summary, result)
+      VALUES (new.rowid, new.title, new.prompt, new.summary, new.result);
+    END`);
+
+    db.run(`CREATE VIRTUAL TABLE message_blocks_fts USING fts5(
+      message_id UNINDEXED,
+      position UNINDEXED,
+      body
+    )`);
+    db.run("INSERT INTO message_blocks_fts (message_blocks_fts, rank) VALUES ('secure-delete', 1)");
+    db.run(`INSERT INTO message_blocks_fts (rowid, message_id, position, body)
+      SELECT mb.rowid, mb.message_id, mb.position, COALESCE(json_extract(mb.data, '$.text'), '')
+      FROM message_blocks mb
+      JOIN messages m ON m.id = mb.message_id
+      WHERE mb.type = 'text' AND m.visibility = 'visible'`);
+    db.run(`CREATE TRIGGER message_blocks_fts_after_insert AFTER INSERT ON message_blocks
+      WHEN new.type = 'text' AND EXISTS (
+        SELECT 1 FROM messages m WHERE m.id = new.message_id AND m.visibility = 'visible'
+      )
+      BEGIN
+        INSERT INTO message_blocks_fts (rowid, message_id, position, body)
+        VALUES (new.rowid, new.message_id, new.position, COALESCE(json_extract(new.data, '$.text'), ''));
+      END`);
+    db.run(`CREATE TRIGGER message_blocks_fts_after_delete AFTER DELETE ON message_blocks BEGIN
+      DELETE FROM message_blocks_fts WHERE rowid = old.rowid;
+    END`);
+    db.run(`CREATE TRIGGER message_blocks_fts_after_update AFTER UPDATE ON message_blocks BEGIN
+      DELETE FROM message_blocks_fts WHERE rowid = old.rowid;
+      INSERT INTO message_blocks_fts (rowid, message_id, position, body)
+      SELECT new.rowid, new.message_id, new.position, COALESCE(json_extract(new.data, '$.text'), '')
+      WHERE new.type = 'text' AND EXISTS (
+        SELECT 1 FROM messages m WHERE m.id = new.message_id AND m.visibility = 'visible'
+      );
+    END`);
+    db.run(`CREATE TRIGGER messages_fts_after_visibility_update AFTER UPDATE OF visibility ON messages BEGIN
+      DELETE FROM message_blocks_fts
+      WHERE message_id = old.id
+        AND old.visibility = 'visible'
+        AND new.visibility != 'visible';
+      INSERT INTO message_blocks_fts (rowid, message_id, position, body)
+      SELECT mb.rowid, mb.message_id, mb.position, COALESCE(json_extract(mb.data, '$.text'), '')
+      FROM message_blocks mb
+      JOIN messages m ON m.id = mb.message_id
+      WHERE mb.message_id = new.id
+        AND mb.type = 'text'
+        AND m.visibility = 'visible'
+        AND old.visibility != 'visible'
+        AND new.visibility = 'visible';
+    END`);
+  },
+};
+
 export const MIGRATIONS: readonly Migration[] = [
   VERSION_1,
   VERSION_2,
@@ -542,6 +658,7 @@ export const MIGRATIONS: readonly Migration[] = [
   VERSION_9,
   VERSION_10,
   VERSION_11,
+  VERSION_12,
 ];
 
 function currentVersion(db: Database): number {

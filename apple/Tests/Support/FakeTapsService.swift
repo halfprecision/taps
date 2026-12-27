@@ -71,6 +71,20 @@ struct TaskCreateCall: Equatable, Sendable {
     let chatId: String?
 }
 
+struct SearchCall: Equatable, Sendable {
+    let query: String
+    let types: [SearchResultType]?
+    let limit: Int?
+    let adminToken: String?
+}
+
+typealias SearchHandler = @Sendable (
+    String,
+    [SearchResultType]?,
+    Int?,
+    String?
+) async throws -> SearchResponse
+
 enum TaskServiceCall: Equatable, Sendable {
     case list(botId: String?, status: TaskStatus?, limit: Int?)
     case get(id: String)
@@ -187,6 +201,11 @@ final class FakeTapsService: TapsService {
         var checkProviderError: TapsClientError?
         var checkProviderGate: AsyncGate?
         var checkProviderCalls: [ProviderCheckCall] = []
+        var searchHandler: SearchHandler?
+        var searchResponse: SearchResponse?
+        var searchError: TapsClientError?
+        var searchGate: AsyncGate?
+        var searchCalls: [SearchCall] = []
     }
 
     private struct TaskState: Sendable {
@@ -230,6 +249,10 @@ final class FakeTapsService: TapsService {
 
     var healthCalls: Int {
         extra.withLock { $0.healthCalls }
+    }
+
+    var searchCalls: [SearchCall] {
+        extra.withLock { $0.searchCalls }
     }
 
     var messageCalls: [MessageCall] {
@@ -416,6 +439,56 @@ final class FakeTapsService: TapsService {
 
     func setCheckProviderGate(_ gate: AsyncGate?) {
         extra.withLock { $0.checkProviderGate = gate }
+    }
+
+    func setSearchResponse(_ response: SearchResponse?) {
+        extra.withLock { $0.searchResponse = response }
+    }
+
+    func setSearchResults(_ results: [SearchResult], query: String = "") {
+        extra.withLock { $0.searchResponse = SearchResponse(query: query, results: results) }
+    }
+
+    func setSearchError(_ error: TapsClientError?) {
+        extra.withLock { $0.searchError = error }
+    }
+
+    func setSearchGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.searchGate = gate }
+    }
+
+    func setSearchHandler(_ handler: SearchHandler?) {
+        extra.withLock { $0.searchHandler = handler }
+    }
+
+    func search(
+        query: String,
+        types: [SearchResultType]? = nil,
+        limit: Int? = nil,
+        adminToken: String? = nil
+    ) async throws -> SearchResponse {
+        let outcome = extra.withLock { state -> (AsyncGate?, SearchHandler?, SearchResponse?, TapsClientError?) in
+            state.searchCalls.append(
+                SearchCall(query: query, types: types, limit: limit, adminToken: adminToken)
+            )
+            return (state.searchGate, state.searchHandler, state.searchResponse, state.searchError)
+        }
+        if let gate = outcome.0 {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let handler = outcome.1 {
+            return try await handler(query, types, limit, adminToken)
+        }
+        if let error = outcome.3 {
+            throw error
+        }
+        if let response = outcome.2 {
+            return response
+        }
+        return SearchResponse(query: query, results: [])
     }
 
     func providers() async throws -> [Provider] {

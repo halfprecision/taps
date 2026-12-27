@@ -58,6 +58,7 @@ import {
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
 import { PageRoutes } from "./pages.ts";
 import { RoutineRoutes } from "./routines.ts";
+import { SearchRoutes } from "./search.ts";
 import {
   detectedProvidersResponse,
   ProviderCheckLimiter,
@@ -164,6 +165,7 @@ export class Router {
   private readonly providerDetector: ProviderDetector;
   private readonly approvals: ApprovalService | undefined;
   private readonly memoryRoutes: MemoryRoutes;
+  private readonly searchRoutes: SearchRoutes;
   private readonly web: WebService;
   private readonly providerCheckLimiter = new ProviderCheckLimiter();
 
@@ -195,6 +197,10 @@ export class Router {
       providers: deps.providers,
       adminToken: deps.adminToken,
     });
+    this.searchRoutes = new SearchRoutes({
+      db: deps.db,
+      adminToken: deps.adminToken,
+    });
   }
 
   async handle(request: Request, server?: Server<undefined>): Promise<Response> {
@@ -218,6 +224,9 @@ export class Router {
     }
 
     if (segments.length === 2) {
+      if (resource === "search") {
+        return this.searchRoutes.handle(request, url, method);
+      }
       if (resource === "web") {
         if (method !== "GET") throw methodNotAllowed(["GET"]);
         return Response.json(this.web.publicConfig());

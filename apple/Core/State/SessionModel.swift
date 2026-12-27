@@ -23,6 +23,7 @@ public final class SessionModel {
     public let tasks: TasksModel
     public let approvals: ApprovalsModel
     public let routines: RoutinesModel
+    public let search: SearchModel
     public private(set) var sideChats: [Chat] = []
     public private(set) var sideChatsProblem: ConnectionProblem?
     /// Always empty now: the server has no routes for pages yet.
@@ -36,9 +37,14 @@ public final class SessionModel {
     @ObservationIgnored private var cache: [String: ChatModel] = [:]
     @ObservationIgnored private var draft: ChatModel?
 
-    public init(assistant: Assistant, service: any TapsService) {
+    public init(
+        assistant: Assistant,
+        service: any TapsService,
+        adminToken: @escaping @MainActor () -> String? = { nil }
+    ) {
         self.assistant = assistant
         self.service = service
+        self.search = SearchModel(service: service, adminToken: adminToken)
         let library = PagesModel(botId: assistant.bot.id, service: service)
         self.pageLibrary = library
         self.pageEditor = PageEditor(pageLibrary: library)

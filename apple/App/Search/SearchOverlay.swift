@@ -6,13 +6,22 @@ struct SearchOverlay: View {
     let app: AppModel
     let session: SessionModel
 
-    @State private var query = ""
+    @State private var selectedMemory: SearchResult?
     @FocusState private var searchFocused: Bool
 
-    private struct Item: Identifiable {
-        let id: String
-        let title: String
-        let isMain: Bool
+    private var search: SearchModel {
+        session.search
+    }
+
+    private var trimmedQuery: String {
+        search.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchBinding: Binding<String> {
+        Binding(
+            get: { search.query },
+            set: { search.updateQuery($0) }
+        )
     }
 
     var body: some View {
@@ -21,7 +30,7 @@ struct SearchOverlay: View {
                 .opacity(0.6)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    app.navigation.closeOverlay()
+                    close()
                 }
                 .accessibilityHidden(true)
             card
@@ -29,8 +38,14 @@ struct SearchOverlay: View {
                 .padding(.horizontal, Metrics.controlMargin)
         }
         .onKeyPress(.escape) {
-            app.navigation.closeOverlay()
+            close()
             return .handled
+        }
+        .onDisappear {
+            search.clear()
+        }
+        .sheet(item: $selectedMemory) { memory in
+            MemoryPreviewSheet(memory: memory, app: app)
         }
     }
 
@@ -40,10 +55,11 @@ struct SearchOverlay: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(Palette.textSecondary.color)
+                    .accessibilityHidden(true)
                 TextField(
-                    "Search chats",
-                    text: $query,
-                    prompt: Text("Search chats")
+                    "Search chats, pages, tasks, memories",
+                    text: searchBinding,
+                    prompt: Text("Search chats, pages, tasks, memories")
                         .foregroundStyle(Palette.textHint.color)
                 )
                 .font(TypeToken.body.font)
@@ -51,13 +67,13 @@ struct SearchOverlay: View {
                 .tint(Palette.action.color)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
-                .accessibilityLabel("Search chats")
+                .accessibilityLabel("Search chats, pages, tasks, memories")
                 RoundButton(
                     systemName: "xmark",
                     label: "Close",
                     fill: Palette.surfaceRaised.color,
                     action: {
-                        app.navigation.closeOverlay()
+                        close()
                     }
                 )
             }
@@ -67,31 +83,18 @@ struct SearchOverlay: View {
                 Palette.surfaceRaised.color,
                 in: RoundedRectangle(cornerRadius: 24, style: .continuous)
             )
-            Text("Looks in chat titles only.")
-                .font(TypeToken.secondary.font)
-                .foregroundStyle(Palette.textHint.color)
-            if !filteredItems.isEmpty {
+            if trimmedQuery.isEmpty {
+                Text("Search across chats, messages, pages, tasks, and memories.")
+                    .font(TypeToken.secondary.font)
+                    .foregroundStyle(Palette.textHint.color)
+                    .padding(.horizontal, 4)
+            } else {
                 CardSeparator()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(filteredItems) { item in
-                            Button {
-                                open(item)
-                            } label: {
-                                Text(item.title)
-                                    .font(TypeToken.body.font)
-                                    .foregroundStyle(Palette.textPrimary.color)
-                                    .lineLimit(1)
-                                    .padding(.vertical, 12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    SearchResultsList(search: search, onSelect: handleResult)
                 }
                 .dismissesKeyboardOnScroll()
-                .frame(maxHeight: 320)
+                .frame(maxHeight: 360)
             }
         }
         .padding(16)
@@ -104,36 +107,31 @@ struct SearchOverlay: View {
         }
     }
 
-    private var allItems: [Item] {
-        let main = session.assistant.mainChat
-        var items: [Item] = [
-            Item(id: main.id, title: main.displayTitle, isMain: true)
-        ]
-        for chat in session.sideChats {
-            items.append(Item(id: chat.id, title: chat.displayTitle, isMain: false))
+    private func handleResult(_ result: SearchResult) {
+        let mainChatId = session.assistant.mainChat.id
+        if result.type == .memory {
+            SearchNavigation.dispatch(
+                result: result,
+                navigation: app.navigation,
+                mainChatId: mainChatId,
+                onShowMemory: { memory in
+                    selectedMemory = memory
+                }
+            )
+            return
         }
-        return items
+        SearchNavigation.dispatch(
+            result: result,
+            navigation: app.navigation,
+            mainChatId: mainChatId,
+            onShowMemory: { _ in }
+        )
+        close()
     }
 
-    private var filteredItems: [Item] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return allItems
-        }
-        let needle = folded(trimmed)
-        return allItems.filter { folded($0.title).contains(needle) }
-    }
-
-    private func folded(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-    }
-
-    private func open(_ item: Item) {
-        if item.isMain {
-            app.navigation.openMainChat()
-        } else {
-            app.navigation.openSideChat(id: item.id)
-        }
+    private func close() {
+        search.clear()
+        app.navigation.closeOverlay()
     }
 }
 

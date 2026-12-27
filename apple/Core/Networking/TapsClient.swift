@@ -198,7 +198,7 @@ public struct TapsClient: Sendable {
         return try await send(request, as: PageRevisionEnvelope.self).revision
     }
 
-    private static func pageURL(_ base: URL, queryItems: [URLQueryItem]) -> URL {
+    static func pageURL(_ base: URL, queryItems: [URLQueryItem]) -> URL {
         guard !queryItems.isEmpty else {
             return base
         }
@@ -678,7 +678,7 @@ public struct TapsClient: Sendable {
         _ = try await perform(request)
     }
 
-    private func makeRequest(
+    func makeRequest(
         method: String,
         url: URL,
         queryItems: [URLQueryItem] = [],
@@ -731,7 +731,7 @@ public struct TapsClient: Sendable {
         return (data, response)
     }
 
-    private func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+    func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
         let (data, _) = try await perform(request)
         do {
             return try JSONCoding.makeDecoder().decode(type, from: data)

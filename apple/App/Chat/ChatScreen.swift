@@ -4,14 +4,23 @@ import SwiftUI
 struct ChatScreen: View {
     let model: ChatModel
     let maxColumnWidth: CGFloat
+    let targetMessageId: String?
+    let onTargetMessageShown: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAtBottom = true
     @State private var pendingAnchor: String?
 
-    init(model: ChatModel, maxColumnWidth: CGFloat = .infinity) {
+    init(
+        model: ChatModel,
+        maxColumnWidth: CGFloat = .infinity,
+        targetMessageId: String? = nil,
+        onTargetMessageShown: @escaping () -> Void = {}
+    ) {
         self.model = model
         self.maxColumnWidth = maxColumnWidth
+        self.targetMessageId = targetMessageId
+        self.onTargetMessageShown = onTargetMessageShown
     }
 
     var body: some View {
@@ -51,6 +60,13 @@ struct ChatScreen: View {
                         if isAtBottom || model.pendingText != nil {
                             proxy.scrollTo("chatEnd", anchor: .bottom)
                         }
+                        scrollToTarget(proxy)
+                    }
+                    .onChange(of: targetMessageId) { _, _ in
+                        scrollToTarget(proxy)
+                    }
+                    .onAppear {
+                        scrollToTarget(proxy)
                     }
                     .onChange(of: model.pendingText) { _, newValue in
                         if newValue != nil {
@@ -166,6 +182,7 @@ struct ChatScreen: View {
                 maxBubbleWidth: bubbleWidth,
                 messages: messages
             )
+            .id(message.id)
         }
         if let pending = model.pendingText,
            !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -181,6 +198,15 @@ struct ChatScreen: View {
                     .foregroundStyle(Palette.textSecondary.color)
             }
         }
+    }
+
+    private func scrollToTarget(_ proxy: ScrollViewProxy) {
+        guard let targetId = targetMessageId,
+              model.transcript.messages.contains(where: { $0.id == targetId }) else {
+            return
+        }
+        proxy.scrollTo(targetId, anchor: .center)
+        onTargetMessageShown()
     }
 
     private var showsEmptyPrompt: Bool {

@@ -321,7 +321,16 @@ public final class AppModel {
     }
 
     private func makeSession(assistant: Assistant, service: any TapsService) {
-        let newSession = SessionModel(assistant: assistant, service: service)
+        let newSession = SessionModel(
+            assistant: assistant,
+            service: service,
+            adminToken: { [weak self] in
+                guard let self, let address = self.serverAddress else {
+                    return nil
+                }
+                return self.adminTokenStore.token(for: address)
+            }
+        )
         newSession.onChatCreated = { [weak self] chat in
             guard let self else {
                 return
