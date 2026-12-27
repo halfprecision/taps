@@ -1518,4 +1518,176 @@ struct TapsClientTests {
         }
         #expect(recorder.wasCancelled)
     }
+
+    @Test func deleteTaskSendsDeleteAndMapsErrors() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let transport = ScriptedTransport(data: { request in
+            if request.url.path == "/v1/tasks/missing" {
+                return (
+                    Data(#"{"error":"not_found","message":"Not found."}"#.utf8),
+                    makeHTTPResponse(url: request.url, status: 404)
+                )
+            }
+            return (Data(), makeHTTPResponse(url: request.url, status: 204))
+        })
+        let client = TapsClient(address: address, transport: transport)
+        try await client.deleteTask(id: "t1")
+        do {
+            try await client.deleteTask(id: "missing")
+            Issue.record("Expected not found")
+        } catch let error as TapsClientError {
+            #expect(error == .server(status: 404, code: "not_found", message: "Not found."))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        let requests = transport.requests
+        #expect(requests.count == 2)
+        #expect(requests[0].method == "DELETE")
+        #expect(requests[0].url.path == "/v1/tasks/t1")
+        #expect(requests[0].body.isEmpty)
+        #expect(requests[0].headers["Content-Type"] == nil)
+    }
+
+    @Test func routineRequestsQueriesBodiesAndDecoding() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let routineJSON = """
+        {"id":"r1","botId":"b1","title":"Morning","prompt":"Summarize","schedule":{"type":"cron","expression":"0 7 * * *"},"timeZone":"Europe/Oslo","enabled":true,"nextRunAt":"2026-01-03T06:00:00Z","lastRun":null,"createdAt":"2026-01-01T10:00:00Z","updatedAt":"2026-01-01T10:00:00Z"}
+        """
+        let runJSON = """
+        {"id":"run1","routineId":"r1","taskId":"t1","trigger":"scheduled","status":"skipped","scheduledFor":"2026-01-02T06:00:00Z","skipReason":"still_running","summary":null,"errorMessage":null,"startedAt":"2026-01-02T06:00:01Z","completedAt":"2026-01-02T06:00:01Z"}
+        """
+        let taskJSON = fixtureTaskRecordJSON(
+            id: "t9",
+            title: "Morning",
+            status: "queued",
+            prompt: "Summarize",
+            routineId: "r1"
+        )
+        let transport = ScriptedTransport(data: { request in
+            let method = request.method
+            let path = request.url.path
+            switch (method, path) {
+            case ("GET", "/v1/routines"):
+                return (Data("{\"routines\":[\(routineJSON)]}".utf8), makeHTTPResponse(url: request.url))
+            case ("POST", "/v1/routines"):
+                return (
+                    Data("{\"routine\":\(routineJSON)}".utf8),
+                    makeHTTPResponse(url: request.url, status: 201)
+                )
+            case ("GET", "/v1/routines/r1"):
+                return (Data("{\"routine\":\(routineJSON)}".utf8), makeHTTPResponse(url: request.url))
+            case ("PATCH", "/v1/routines/r1"):
+                return (Data("{\"routine\":\(routineJSON)}".utf8), makeHTTPResponse(url: request.url))
+            case ("DELETE", "/v1/routines/r1"):
+                return (Data(), makeHTTPResponse(url: request.url, status: 204))
+            case ("POST", "/v1/routines/r1/run"):
+                return (
+                    Data("{\"task\":\(taskJSON)}".utf8),
+                    makeHTTPResponse(url: request.url, status: 201)
+                )
+            case ("GET", "/v1/routines/r1/runs"):
+                return (Data("{\"runs\":[\(runJSON)]}".utf8), makeHTTPResponse(url: request.url))
+            default:
+                return (
+                    Data(#"{"error":"not_found","message":"Not found."}"#.utf8),
+                    makeHTTPResponse(url: request.url, status: 404)
+                )
+            }
+        })
+        let client = TapsClient(address: address, transport: transport)
+
+        let routines = try await client.listRoutines(botId: "b1", limit: 10)
+        #expect(routines.map(\.id) == ["r1"])
+        let single = try await client.getRoutine(id: "r1")
+        #expect(single.id == "r1")
+        let created = try await client.createRoutine(RoutineCreate(
+            botId: "b1",
+            title: "Morning",
+            prompt: "Summarize",
+            schedule: .cron(expression: "0 7 * * *"),
+            timeZone: "Europe/Oslo"
+        ))
+        #expect(created.schedule == .cron(expression: "0 7 * * *"))
+        let updated = try await client.updateRoutine(
+            id: "r1",
+            RoutinePatch(title: "Renamed", enabled: false)
+        )
+        #expect(updated.id == "r1")
+        try await client.deleteRoutine(id: "r1")
+        let task = try await client.runRoutine(id: "r1")
+        #expect(task.id == "t9")
+        #expect(task.item.routineId == "r1")
+        #expect(task.prompt == "Summarize")
+        let runs = try await client.listRoutineRuns(id: "r1", limit: 5)
+        #expect(runs.map(\.id) == ["run1"])
+        #expect(runs.first?.status == .skipped)
+        #expect(runs.first?.skipReason == .stillRunning)
+
+        let requests = transport.requests
+        #expect(requests.count == 7)
+
+        #expect(requests[0].method == "GET")
+        #expect(requests[0].url.path == "/v1/routines")
+        let listQuery = try #require(URLComponents(url: requests[0].url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(listQuery.count == 2)
+        #expect(listQuery[0].name == "botId")
+        #expect(listQuery[0].value == "b1")
+        #expect(listQuery[1].name == "limit")
+        #expect(listQuery[1].value == "10")
+        #expect(requests[0].headers["Accept"] == "application/json")
+
+        #expect(requests[1].method == "GET")
+        #expect(requests[1].url.path == "/v1/routines/r1")
+
+        #expect(requests[2].method == "POST")
+        #expect(requests[2].url.path == "/v1/routines")
+        #expect(requests[2].headers["Content-Type"] == "application/json")
+        let createBody = try decodeJSONObject(requests[2].body)
+        #expect(createBody == [
+            "botId": .string("b1"),
+            "title": .string("Morning"),
+            "prompt": .string("Summarize"),
+            "schedule": .object([
+                "type": .string("cron"),
+                "expression": .string("0 7 * * *"),
+            ]),
+            "timeZone": .string("Europe/Oslo"),
+        ])
+
+        #expect(requests[3].method == "PATCH")
+        #expect(requests[3].url.path == "/v1/routines/r1")
+        let patchBody = try decodeJSONObject(requests[3].body)
+        #expect(patchBody == [
+            "title": .string("Renamed"),
+            "enabled": .bool(false),
+        ])
+
+        #expect(requests[4].method == "DELETE")
+        #expect(requests[4].url.path == "/v1/routines/r1")
+        #expect(requests[4].body.isEmpty)
+
+        #expect(requests[5].method == "POST")
+        #expect(requests[5].url.path == "/v1/routines/r1/run")
+        #expect(requests[5].body.isEmpty)
+
+        #expect(requests[6].method == "GET")
+        #expect(requests[6].url.path == "/v1/routines/r1/runs")
+        let runQuery = try #require(URLComponents(url: requests[6].url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(runQuery.count == 1)
+        #expect(runQuery[0].name == "limit")
+        #expect(runQuery[0].value == "5")
+    }
+
+    @Test func routineListOmitsEmptyQuery() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let transport = ScriptedTransport(data: { request in
+            (Data("{\"routines\":[]}".utf8), makeHTTPResponse(url: request.url))
+        })
+        let client = TapsClient(address: address, transport: transport)
+        let routines = try await client.listRoutines()
+        #expect(routines.isEmpty)
+        let request = try #require(transport.requests.first)
+        #expect(request.url.absoluteString == "http://example.test:8787/v1/routines")
+        #expect(request.url.query == nil)
+    }
 }

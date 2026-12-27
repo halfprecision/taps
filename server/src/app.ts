@@ -7,6 +7,7 @@ import { ConnectorManager, type ConnectorLimits } from "./mcp/manager.ts";
 import { ProviderDetector } from "./providers/detect.ts";
 import { ProviderManager } from "./providers/manager.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
+import { RoutineScheduler } from "./routines/scheduler.ts";
 import type { AttachmentFiles } from "./store/attachment-files.ts";
 import { handleRequest } from "./server.ts";
 import { TaskEvents } from "./tasks/events.ts";
@@ -40,6 +41,11 @@ export interface AppOptions {
     readonly now?: (() => string | Date) | undefined;
     readonly ttlMs?: number | undefined;
     readonly sweepMs?: number | undefined;
+  } | undefined;
+  readonly routines?: {
+    readonly now?: (() => string | Date) | undefined;
+    readonly tickMs?: number | undefined;
+    readonly graceMs?: number | undefined;
   } | undefined;
 }
 
@@ -77,6 +83,11 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     approvals: approvalService,
   });
   approvalService.attach(taskRunner);
+  const routineScheduler = new RoutineScheduler({
+    db: options.db,
+    tasks: taskRunner,
+    ...options.routines,
+  });
   const runner = new TurnRunner({
     db: options.db,
     providers: options.providers,
@@ -112,6 +123,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     attachments: options.attachments,
     providerDetector,
     approvals: approvalService,
+    routineScheduler,
   });
   return {
     fetch(request, server) {
@@ -123,6 +135,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     },
     shutdown: async () => {
       try {
+        routineScheduler.stop();
         approvalService.stop();
         await Promise.all([runner.shutdown(), taskRunner.shutdown()]);
       } finally {
@@ -133,6 +146,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     recoverTasks: () => {
       taskRunner.recover();
       approvalService.start();
+      routineScheduler.start();
     },
     startConnectors: () => connectorManager.start(),
   };

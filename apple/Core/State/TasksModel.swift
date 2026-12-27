@@ -13,6 +13,7 @@ public final class TasksModel {
     public private(set) var actionProblem: String?
     public private(set) var detail: TaskDetail?
     public private(set) var detailProblem: String?
+    @ObservationIgnored public var onRoutineTaskChanged: (@MainActor (String) -> Void)?
 
     private let botId: String
     private let service: any TapsService
@@ -44,6 +45,13 @@ public final class TasksModel {
             return WorkItem(task: task)
         }
         return nil
+    }
+
+    public func task(id: String) -> TaskListItem? {
+        if let detail, detail.task.id == id {
+            return detail.task.item
+        }
+        return tasks.first(where: { $0.id == id })
     }
 
     public func load() async {
@@ -183,6 +191,91 @@ public final class TasksModel {
         }
     }
 
+    public func delete(id: String) async -> Bool {
+        guard !isWorking else {
+            return false
+        }
+        isWorking = true
+        actionProblem = nil
+        defer {
+            isWorking = false
+        }
+        let routineId = task(id: id)?.routineId
+        do {
+            try await service.deleteTask(id: id)
+            if Task.isCancelled {
+                return false
+            }
+            pendingUpsertIDs.remove(id)
+            removeTask(id: id)
+            if let routineId {
+                onRoutineTaskChanged?(routineId)
+            }
+            return true
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                return false
+            }
+            if Self.isNotFound(error) {
+                actionProblem = "That task no longer exists."
+                pendingUpsertIDs.remove(id)
+                removeTask(id: id)
+                if let routineId {
+                    onRoutineTaskChanged?(routineId)
+                }
+                return false
+            }
+            actionProblem = Self.problemText(for: error)
+            return false
+        }
+    }
+
+    public func clearFinished() async -> Bool {
+        guard !isWorking else {
+            return false
+        }
+        let finished = tasks.filter { $0.status.isFinished }
+        guard !finished.isEmpty else {
+            return true
+        }
+        isWorking = true
+        actionProblem = nil
+        defer {
+            isWorking = false
+        }
+        for item in finished {
+            if Task.isCancelled {
+                return false
+            }
+            do {
+                try await service.deleteTask(id: item.id)
+                if Task.isCancelled {
+                    return false
+                }
+                pendingUpsertIDs.remove(item.id)
+                removeTask(id: item.id)
+                if let routineId = item.routineId {
+                    onRoutineTaskChanged?(routineId)
+                }
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    return false
+                }
+                if Self.isNotFound(error) {
+                    pendingUpsertIDs.remove(item.id)
+                    removeTask(id: item.id)
+                    if let routineId = item.routineId {
+                        onRoutineTaskChanged?(routineId)
+                    }
+                    continue
+                }
+                actionProblem = Self.problemText(for: error)
+                return false
+            }
+        }
+        return true
+    }
+
     public func clearActionProblem() {
         actionProblem = nil
     }
@@ -223,6 +316,16 @@ public final class TasksModel {
                         delay = .seconds(1)
                         if let item = event.task {
                             upsert(item)
+                        } else if case .deleted(let taskId, let botId, _) = event {
+                            guard botId == self.botId else {
+                                continue
+                            }
+                            let routineId = task(id: taskId)?.routineId
+                            pendingUpsertIDs.remove(taskId)
+                            removeTask(id: taskId)
+                            if let routineId {
+                                onRoutineTaskChanged?(routineId)
+                            }
                         }
                     }
                 } catch {
@@ -360,6 +463,15 @@ public final class TasksModel {
                             }
                             terminalFetchFailed = true
                         }
+                    case .deleted(let taskId, _, _):
+                        guard taskId == id else {
+                            break
+                        }
+                        pendingUpsertIDs.remove(id)
+                        removeTask(id: id)
+                        detailProblem = nil
+                        opened.stop()
+                        return
                     case .approvalCreated, .approvalUpdated, .unknown:
                         break
                     }
@@ -400,6 +512,9 @@ public final class TasksModel {
             merged = mergedForDetail
         }
         pendingUpsertIDs.insert(merged.id)
+        if let routineId = merged.routineId {
+            onRoutineTaskChanged?(routineId)
+        }
         if let statusFilter, merged.status != statusFilter {
             tasks.removeAll { $0.id == merged.id }
             return

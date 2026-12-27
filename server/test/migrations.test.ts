@@ -20,11 +20,14 @@ function tableExists(db: Database, name: string): boolean {
   );
 }
 
+const TASK_COLUMNS_BEFORE_V10 =
+  "id, bot_id, chat_id, title, prompt, status, summary, result, error_code, error_message, created_at, updated_at, started_at, completed_at";
+
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(9);
-    expect(migrationRows(db)).toEqual([9]);
+    expect(schemaVersion(db)).toBe(10);
+    expect(migrationRows(db)).toEqual([10]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
@@ -42,8 +45,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(9);
-      expect(migrationRows(db)).toEqual([1, 9]);
+      expect(schemaVersion(db)).toBe(10);
+      expect(migrationRows(db)).toEqual([1, 10]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -58,7 +61,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([9]);
+      expect(migrationRows(second)).toEqual([10]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -217,7 +220,7 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(9);
+      expect(schemaVersion(db)).toBe(10);
       expect(tableExists(db, "tasks")).toBe(true);
       expect(tableExists(db, "task_events")).toBe(true);
       expect(db.query("SELECT * FROM bots").all()).toEqual([
@@ -352,18 +355,18 @@ describe("migrate", () => {
       ]);
       const before = {
         bots: hand.query("SELECT * FROM bots").all(),
-        tasks: hand.query("SELECT * FROM tasks").all(),
+        tasks: hand.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         events: hand.query("SELECT * FROM task_events").all(),
       };
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(9);
-      expect(migrationRows(db)).toEqual([4, 9]);
+      expect(schemaVersion(db)).toBe(10);
+      expect(migrationRows(db)).toEqual([4, 10]);
       expect(tableExists(db, "managed_providers")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
-        tasks: db.query("SELECT * FROM tasks").all(),
+        tasks: db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         events: db.query("SELECT * FROM task_events").all(),
       }).toEqual(before);
       db.run(
@@ -451,18 +454,23 @@ describe("migrate", () => {
         "image",
         '{"attachmentId":"att_old","mimeType":"image/png","filename":"photo.png","sizeBytes":3}',
       ]);
-      const tables = ["bots", "chats", "turns", "messages", "message_blocks", "memory_nodes", "tasks", "task_events", "managed_providers", "attachments"];
-      const before = Object.fromEntries(
-        tables.map((table) => [table, hand.query(`SELECT * FROM ${table} ORDER BY rowid`).all()]),
+      const tables = ["bots", "chats", "turns", "messages", "message_blocks", "memory_nodes", "task_events", "managed_providers", "attachments"];
+      const columnsFor = (table: string): string => (table === "tasks" ? TASK_COLUMNS_BEFORE_V10 : "*");
+      const taskSnapshot = (db: Database) =>
+        db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks ORDER BY rowid`).all();
+      const before: Record<string, unknown[]> = Object.fromEntries(
+        tables.map((table) => [table, hand.query(`SELECT ${columnsFor(table)} FROM ${table} ORDER BY rowid`).all()]),
       );
+      before["tasks"] = taskSnapshot(hand);
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(9);
-      expect(migrationRows(db)).toEqual([6, 9]);
+      expect(schemaVersion(db)).toBe(10);
+      expect(migrationRows(db)).toEqual([6, 10]);
       for (const table of tables) {
-        expect(db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(), table).toEqual(before[table] ?? []);
+        expect(db.query(`SELECT ${columnsFor(table)} FROM ${table} ORDER BY rowid`).all(), table).toEqual(before[table] ?? []);
       }
+      expect(taskSnapshot(db), "tasks").toEqual(before["tasks"] ?? []);
 
       const at2 = "2025-02-01T00:00:00.000Z";
       const insertPage = (id: string, chatId: string | null): void => {
@@ -648,15 +656,15 @@ describe("migration version 6", () => {
       }
       const providersBefore = from >= 5 ? hand.query("SELECT * FROM managed_providers ORDER BY id").all() : [];
       expect(providersBefore).toHaveLength(from >= 5 ? 2 : 0);
-      const tasksBefore = hand.query("SELECT * FROM tasks").all();
+      const tasksBefore = hand.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all();
       const eventsBefore = hand.query("SELECT * FROM task_events").all();
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(9);
-      expect(migrationRows(db)).toEqual([from, 9]);
+      expect(schemaVersion(db)).toBe(10);
+      expect(migrationRows(db)).toEqual([from, 10]);
       expect(db.query("SELECT * FROM managed_providers ORDER BY id").all()).toEqual(providersBefore);
-      expect(db.query("SELECT * FROM tasks").all()).toEqual(tasksBefore);
+      expect(db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all()).toEqual(tasksBefore);
       expect(db.query("SELECT * FROM task_events").all()).toEqual(eventsBefore);
       const rows = db
         .query<{ message_id: string; position: number; type: string; data: string }, []>(
@@ -820,7 +828,7 @@ describe("migration version 8", () => {
         turns: hand.query("SELECT * FROM turns").all(),
         messages: hand.query("SELECT * FROM messages").all(),
         blocks: hand.query("SELECT * FROM message_blocks ORDER BY position").all(),
-        tasks: hand.query("SELECT * FROM tasks").all(),
+        tasks: hand.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         taskEvents: hand.query("SELECT * FROM task_events").all(),
         providers: hand.query("SELECT * FROM managed_providers").all(),
         attachments: hand.query("SELECT * FROM attachments").all(),
@@ -830,8 +838,8 @@ describe("migration version 8", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(9);
-      expect(migrationRows(db)).toEqual([7, 9]);
+      expect(schemaVersion(db)).toBe(10);
+      expect(migrationRows(db)).toEqual([7, 10]);
       expect(tableExists(db, "mcp_connectors")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -839,7 +847,7 @@ describe("migration version 8", () => {
         turns: db.query("SELECT * FROM turns").all(),
         messages: db.query("SELECT * FROM messages").all(),
         blocks: db.query("SELECT * FROM message_blocks ORDER BY position").all(),
-        tasks: db.query("SELECT * FROM tasks").all(),
+        tasks: db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         taskEvents: db.query("SELECT * FROM task_events").all(),
         providers: db.query("SELECT * FROM managed_providers").all(),
         attachments: db.query("SELECT * FROM attachments").all(),
@@ -944,22 +952,22 @@ describe("migration version 9", () => {
         turns: hand.query("SELECT * FROM turns").all(),
         messages: hand.query("SELECT * FROM messages").all(),
         blocks: hand.query("SELECT * FROM message_blocks").all(),
-        tasks: hand.query("SELECT * FROM tasks").all(),
+        tasks: hand.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         taskEvents: hand.query("SELECT * FROM task_events").all(),
         connectors: hand.query("SELECT id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at FROM mcp_connectors").all(),
       };
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(9);
-      expect(migrationRows(db)).toEqual([8, 9]);
+      expect(schemaVersion(db)).toBe(10);
+      expect(migrationRows(db)).toEqual([8, 10]);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
         chats: db.query("SELECT * FROM chats").all(),
         turns: db.query("SELECT * FROM turns").all(),
         messages: db.query("SELECT * FROM messages").all(),
         blocks: db.query("SELECT * FROM message_blocks").all(),
-        tasks: db.query("SELECT * FROM tasks").all(),
+        tasks: db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         taskEvents: db.query("SELECT * FROM task_events").all(),
         connectors: db.query("SELECT id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at FROM mcp_connectors").all(),
       }).toEqual(before);
@@ -1047,6 +1055,279 @@ describe("migration version 9", () => {
       expect(db.query("SELECT * FROM task_checkpoints").all()).toEqual([]);
       expect(db.query("SELECT task_id FROM approvals WHERE id = 'a_choice'").get()).toEqual({ task_id: null });
       db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("migration version 10", () => {
+  test("upgrades a version 9 file preserving data and enforcing routine constraints and cascades", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.filter((item) => item.version <= 9)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (9)");
+
+      const now = "2025-03-04T05:06:07.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_v9", "Bot", "Be kind.", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_v9", "bot_v9", "Old chat", now, now],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn_v9", "chat_v9", "completed", "mock", "m", now, now],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_v9", "chat_v9", "turn_v9", 1, "assistant", "visible", "complete", now, now],
+      );
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_v9",
+        0,
+        "text",
+        JSON.stringify({ text: "hello" }),
+      ]);
+      hand.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["task_v9", "bot_v9", "chat_v9", "Task", "Do it.", "queued", now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_v9",
+        "created",
+        "",
+        now,
+      ]);
+      hand.run(
+        `INSERT INTO pages (id, bot_id, chat_id, title, summary, content_type, content, version, created_at, updated_at)
+         VALUES ('page_v9', 'bot_v9', 'chat_v9', 'Page', '', 'markdown', 'body', 1, ?, ?)`,
+        [now, now],
+      );
+      hand.run(
+        `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+         VALUES ('page_v9', 1, 'Page', '', 'markdown', 'body', 'user', ?)`,
+        [now],
+      );
+      hand.run(
+        `INSERT INTO mcp_connectors (id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+        ["notes_v9", "Notes", "streamable-http", "https://example.com/mcp", "{}", 1, now, now],
+      );
+      hand.run(
+        `INSERT INTO approvals (
+          id, bot_id, chat_id, task_id, turn_id, origin, kind, title, detail,
+          facts_json, facts_cut, options_json, recommended_option_id, selected_option_id, action_label, risk,
+          connector_id, connector_name, tool_name, arguments_json, connection_hash,
+          call_id, call_name, call_arguments, status, execution, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "approval_v9",
+          "bot_v9",
+          "chat_v9",
+          "task_v9",
+          null,
+          "task",
+          "choice",
+          "Which?",
+          "",
+          "[]",
+          0,
+          "[]",
+          null,
+          null,
+          "Choose",
+          "normal",
+          null,
+          null,
+          null,
+          null,
+          null,
+          "call_1",
+          "ask_choice",
+          "{}",
+          "pending",
+          "none",
+          now,
+          "2025-03-05T05:06:07.000Z",
+        ],
+      );
+      hand.run("INSERT INTO task_checkpoints (task_id, approval_id, state_json, updated_at) VALUES (?, ?, ?, ?)", [
+        "task_v9",
+        "approval_v9",
+        "{}",
+        now,
+      ]);
+      const before = {
+        bots: hand.query("SELECT * FROM bots ORDER BY id").all(),
+        chats: hand.query("SELECT * FROM chats ORDER BY id").all(),
+        turns: hand.query("SELECT * FROM turns ORDER BY id").all(),
+        messages: hand.query("SELECT * FROM messages ORDER BY id").all(),
+        blocks: hand.query("SELECT * FROM message_blocks ORDER BY position").all(),
+        tasks: hand.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks ORDER BY id`).all(),
+        taskEvents: hand.query("SELECT * FROM task_events ORDER BY id").all(),
+        pages: hand.query("SELECT * FROM pages ORDER BY id").all(),
+        revisions: hand.query("SELECT * FROM page_revisions ORDER BY page_id, version").all(),
+        connectors: hand.query("SELECT id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at FROM mcp_connectors ORDER BY id").all(),
+        approvals: hand.query("SELECT * FROM approvals ORDER BY id").all(),
+        checkpoints: hand.query("SELECT * FROM task_checkpoints ORDER BY task_id").all(),
+      };
+      hand.close();
+
+      const db = openDatabase(path);
+      try {
+        expect(schemaVersion(db)).toBe(10);
+        expect(migrationRows(db)).toEqual([9, 10]);
+        expect({
+          bots: db.query("SELECT * FROM bots ORDER BY id").all(),
+          chats: db.query("SELECT * FROM chats ORDER BY id").all(),
+          turns: db.query("SELECT * FROM turns ORDER BY id").all(),
+          messages: db.query("SELECT * FROM messages ORDER BY id").all(),
+          blocks: db.query("SELECT * FROM message_blocks ORDER BY position").all(),
+          tasks: db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks ORDER BY id`).all(),
+          taskEvents: db.query("SELECT * FROM task_events ORDER BY id").all(),
+          pages: db.query("SELECT * FROM pages ORDER BY id").all(),
+          revisions: db.query("SELECT * FROM page_revisions ORDER BY page_id, version").all(),
+          connectors: db.query("SELECT id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at FROM mcp_connectors ORDER BY id").all(),
+          approvals: db.query("SELECT * FROM approvals ORDER BY id").all(),
+          checkpoints: db.query("SELECT * FROM task_checkpoints ORDER BY task_id").all(),
+        }).toEqual(before);
+        expect(db.query("SELECT routine_id FROM tasks WHERE id = 'task_v9'").get()).toEqual({ routine_id: null });
+        expect(tableExists(db, "routines")).toBe(true);
+        expect(tableExists(db, "routine_runs")).toBe(true);
+        const indexNames = db
+          .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index'")
+          .all()
+          .map((row) => row.name);
+        for (const index of [
+          "routines_bot_created",
+          "routines_enabled_next",
+          "tasks_routine_created",
+          "routine_runs_routine_started",
+          "routine_runs_task",
+          "routine_runs_unique_slot",
+        ]) {
+          expect(indexNames, index).toContain(index);
+        }
+
+        const insertRoutine = (
+          id: string,
+          botId: string,
+          scheduleType: string,
+          cron: string | null,
+          interval: number | null,
+          enabled: number,
+        ): void => {
+          db.run(
+            `INSERT INTO routines
+               (id, bot_id, title, prompt, schedule_type, cron_expression, interval_minutes, time_zone, enabled, next_run_at, created_at, updated_at)
+             VALUES (?, ?, 'Title', 'Prompt', ?, ?, ?, 'UTC', ?, NULL, ?, ?)`,
+            [id, botId, scheduleType, cron, interval, enabled, now, now],
+          );
+        };
+        insertRoutine("r_cron", "bot_v9", "cron", "0 9 * * *", null, 1);
+        insertRoutine("r_interval", "bot_v9", "interval", null, 15, 0);
+        expect(db.query("SELECT id, schedule_type, cron_expression, interval_minutes FROM routines ORDER BY id").all()).toEqual([
+          { id: "r_cron", schedule_type: "cron", cron_expression: "0 9 * * *", interval_minutes: null },
+          { id: "r_interval", schedule_type: "interval", cron_expression: null, interval_minutes: 15 },
+        ]);
+
+        expect(() => insertRoutine("bad_type", "bot_v9", "once", null, 15, 1)).toThrow();
+        expect(() => insertRoutine("bad_cron_missing", "bot_v9", "cron", null, null, 1)).toThrow();
+        expect(() => insertRoutine("bad_cron_extra", "bot_v9", "cron", "0 9 * * *", 15, 1)).toThrow();
+        expect(() => insertRoutine("bad_interval_missing", "bot_v9", "interval", null, null, 1)).toThrow();
+        expect(() => insertRoutine("bad_interval_extra", "bot_v9", "interval", "0 9 * * *", 15, 1)).toThrow();
+        expect(() => insertRoutine("bad_interval_small", "bot_v9", "interval", null, 14, 1)).toThrow();
+        expect(() => insertRoutine("bad_enabled", "bot_v9", "interval", null, 15, 2)).toThrow();
+        expect(() => insertRoutine("bad_bot", "bot_missing", "interval", null, 15, 1)).toThrow();
+
+        db.run(
+          `INSERT INTO tasks (id, bot_id, chat_id, routine_id, title, prompt, status, created_at, updated_at)
+           VALUES ('task_linked', 'bot_v9', NULL, 'r_cron', 'Linked', 'Prompt', 'queued', ?, ?)`,
+          [now, now],
+        );
+        const insertRun = (
+          id: string,
+          routineId: string,
+          taskId: string | null,
+          trigger: string,
+          status: string,
+          scheduledFor: string | null,
+          skipReason: string | null,
+          extra?: { startedAt?: string; completedAt?: string | null },
+        ): void => {
+          db.run(
+            `INSERT INTO routine_runs
+               (id, routine_id, task_id, trigger, status, scheduled_for, skip_reason, summary, error_message, started_at, completed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+            [
+              id,
+              routineId,
+              taskId,
+              trigger,
+              status,
+              scheduledFor,
+              skipReason,
+              extra?.startedAt ?? now,
+              extra?.completedAt ?? now,
+            ],
+          );
+        };
+        insertRun("run_skipped", "r_cron", null, "scheduled", "skipped", "2025-03-05T09:00:00.000Z", "server_offline");
+        insertRun("run_queued", "r_cron", "task_linked", "scheduled", "queued", "2025-03-06T09:00:00.000Z", null, {
+          completedAt: null,
+        });
+        insertRun("run_manual_1", "r_cron", null, "manual", "queued", null, null, { completedAt: null });
+        insertRun("run_manual_2", "r_cron", null, "manual", "queued", null, null, { completedAt: null });
+
+        expect(() =>
+          insertRun("run_duplicate", "r_cron", null, "scheduled", "skipped", "2025-03-05T09:00:00.000Z", "still_running"),
+        ).toThrow();
+        expect(() => insertRun("bad_trigger", "r_cron", null, "later", "queued", null, null)).toThrow();
+        expect(() => insertRun("bad_status", "r_cron", null, "manual", "paused", null, null)).toThrow();
+        expect(() => insertRun("bad_reason", "r_cron", null, "scheduled", "skipped", "2025-03-07T09:00:00.000Z", "other")).toThrow();
+        expect(() => insertRun("skip_no_reason", "r_cron", null, "scheduled", "skipped", "2025-03-08T09:00:00.000Z", null)).toThrow();
+        expect(() => insertRun("reason_not_skipped", "r_cron", null, "scheduled", "queued", "2025-03-09T09:00:00.000Z", "still_running")).toThrow();
+        expect(() => insertRun("skip_with_task", "r_cron", "task_linked", "scheduled", "skipped", "2025-03-10T09:00:00.000Z", "still_running")).toThrow();
+        expect(() => insertRun("bad_task", "r_cron", "task_missing", "manual", "queued", null, null)).toThrow();
+        expect(() => insertRun("bad_routine", "routine_missing", null, "manual", "queued", null, null)).toThrow();
+
+        db.run("DELETE FROM tasks WHERE id = 'task_linked'");
+        expect(db.query("SELECT task_id FROM routine_runs WHERE id = 'run_queued'").get()).toEqual({ task_id: null });
+        db.run("DELETE FROM routines WHERE id = 'r_cron'");
+        expect(
+          db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM routine_runs WHERE routine_id = 'r_cron'").get()?.n,
+        ).toBe(0);
+
+        db.run(
+          `INSERT INTO tasks (id, bot_id, chat_id, routine_id, title, prompt, status, created_at, updated_at)
+           VALUES ('task_linked_2', 'bot_v9', NULL, 'r_interval', 'Linked', 'Prompt', 'completed', ?, ?)`,
+          [now, now],
+        );
+        insertRun("run_interval", "r_interval", "task_linked_2", "manual", "completed", null, null);
+        db.run("DELETE FROM routines WHERE id = 'r_interval'");
+        expect(db.query("SELECT routine_id FROM tasks WHERE id = 'task_linked_2'").get()).toEqual({ routine_id: null });
+        expect(db.query("SELECT * FROM routine_runs WHERE id = 'run_interval'").all()).toEqual([]);
+
+        insertRoutine("r_bot", "bot_v9", "interval", null, 30, 1);
+        insertRun("run_bot", "r_bot", null, "manual", "completed", null, null);
+        db.run("DELETE FROM bots WHERE id = 'bot_v9'");
+        expect(db.query("SELECT * FROM routines").all()).toEqual([]);
+        expect(db.query("SELECT * FROM routine_runs").all()).toEqual([]);
+        expect(db.query<{ ok: number }, []>("PRAGMA foreign_key_check").all()).toEqual([]);
+      } finally {
+        db.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

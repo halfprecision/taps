@@ -35,10 +35,18 @@ public protocol TapsService: AssistantService {
     func getTask(id: String) async throws -> TaskDetail
     func createTask(botId: String, title: String, prompt: String, chatId: String?) async throws -> TaskRecord
     func cancelTask(id: String) async throws -> TaskRecord
+    func deleteTask(id: String) async throws
     func streamTaskEvents(id: String) async throws -> TaskEventStream
     func streamAllTaskEvents(botId: String?) async throws -> TaskEventStream
     func listApprovals(botId: String?, status: ApprovalStatus?, limit: Int?) async throws -> [Approval]
     func answerApproval(id: String, _ answer: ApprovalAnswer) async throws -> Approval
+    func listRoutines(botId: String?, limit: Int?) async throws -> [Routine]
+    func getRoutine(id: String) async throws -> Routine
+    func createRoutine(_ routine: RoutineCreate) async throws -> Routine
+    func updateRoutine(id: String, _ patch: RoutinePatch) async throws -> Routine
+    func deleteRoutine(id: String) async throws
+    func runRoutine(id: String) async throws -> TaskRecord
+    func listRoutineRuns(id: String, limit: Int?) async throws -> [RoutineRun]
 }
 
 extension TapsClient: TapsService {}

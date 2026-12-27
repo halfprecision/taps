@@ -77,6 +77,8 @@ struct PhoneShell: View {
                             session: session,
                             title: headerTitle(chatModel: chatModel),
                             isSideChat: isSideChat,
+                            leftSystemName: headerLeftSystemName,
+                            leftLabel: headerLeftLabel,
                             onLeft: headerLeftAction
                         )
                     }
@@ -216,9 +218,34 @@ struct PhoneShell: View {
         app.navigation.displayedSection == .chat && app.navigation.chatPlace != .main
     }
 
+    private var tasksHeader: TasksHeaderState {
+        tasksHeaderState(navigation: app.navigation, session: session)
+    }
+
+    private var headerLeftSystemName: String? {
+        guard app.navigation.displayedSection == .tasks,
+              app.navigation.section == .tasks,
+              tasksHeader.showsBack else {
+            return nil
+        }
+        return "chevron.left"
+    }
+
+    private var headerLeftLabel: String? {
+        guard app.navigation.displayedSection == .tasks,
+              app.navigation.section == .tasks,
+              tasksHeader.showsBack else {
+            return nil
+        }
+        return "Back"
+    }
+
     private func headerTitle(chatModel: ChatModel?) -> String {
         let navigation = app.navigation
         let displayed = navigation.displayedSection
+        if displayed == .tasks {
+            return navigation.section == .tasks ? tasksHeader.title : displayed.title
+        }
         guard displayed == .chat else {
             return displayed.title
         }
@@ -233,6 +260,10 @@ struct PhoneShell: View {
     }
 
     private func headerLeftAction() {
+        if app.navigation.section == .tasks, let back = tasksBackAction(app: app) {
+            back()
+            return
+        }
         if isSideChat {
             app.navigation.openMainChat()
         } else {

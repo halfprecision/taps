@@ -70,6 +70,7 @@ const CHAT_MESSAGE_MAX = 32_000;
 export interface CreateTaskInput {
   readonly botId: string;
   readonly chatId?: string | null | undefined;
+  readonly routineId?: string | null | undefined;
   readonly title: string;
   readonly prompt: string;
 }
@@ -171,12 +172,18 @@ export class TaskRunner {
     const task = taskStore.insertTask(this.db, {
       botId: input.botId,
       chatId: input.chatId ?? null,
+      routineId: input.routineId ?? null,
       title: input.title,
       prompt: input.prompt,
     });
+    this.notifyCreated(task);
+    return task;
+  }
+
+  /** Emits a task created outside this runner (for example by a routine) and wakes the pump. */
+  notifyCreated(task: Task): void {
     this.events.emit({ type: "task.created", task: toTaskListItem(task) });
     queueMicrotask(() => this.pump());
-    return task;
   }
 
   cancel(id: string): Task | null {
@@ -213,7 +220,16 @@ export class TaskRunner {
     if (!isFinished(existing.status)) {
       throw new ApiError(409, "task_active", "The task has not finished. Cancel it first.");
     }
-    return taskStore.removeTask(this.db, id);
+    const removed = taskStore.removeTask(this.db, id);
+    if (removed) {
+      this.events.emit({
+        type: "task.deleted",
+        taskId: existing.id,
+        botId: existing.botId,
+        chatId: existing.chatId,
+      });
+    }
+    return removed;
   }
 
   usesProvider(id: string): boolean {

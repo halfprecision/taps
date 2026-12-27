@@ -123,6 +123,64 @@ struct NavigationModelTests {
         #expect(navigation.visibleTabLabel == nil)
     }
 
+    @Test func routineNavigationClearsOnTabSwitchesAndReset() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.select(.tasks)
+        navigation.showingAllRoutines = true
+        navigation.openRoutineId = "r1"
+        navigation.taskReturnRoutineId = "r1"
+        navigation.taskSheetMode = .editRoutine(id: "r1")
+        navigation.select(.chat)
+        #expect(!navigation.showingAllRoutines)
+        #expect(navigation.openRoutineId == nil)
+        #expect(navigation.taskReturnRoutineId == nil)
+        #expect(navigation.taskSheetMode == nil)
+
+        navigation.select(.tasks)
+        navigation.showingAllRoutines = true
+        navigation.openRoutineId = "r1"
+        navigation.taskReturnRoutineId = "r1"
+        navigation.openMainChat()
+        #expect(!navigation.showingAllRoutines)
+        #expect(navigation.openRoutineId == nil)
+        #expect(navigation.taskReturnRoutineId == nil)
+
+        navigation.select(.tasks)
+        navigation.showingAllRoutines = true
+        navigation.openRoutineId = "r1"
+        navigation.taskReturnRoutineId = "r1"
+        navigation.openSideChat(id: "c1")
+        #expect(!navigation.showingAllRoutines)
+        #expect(navigation.openRoutineId == nil)
+        #expect(navigation.taskReturnRoutineId == nil)
+
+        navigation.select(.tasks)
+        navigation.showingAllRoutines = true
+        navigation.openRoutineId = "r1"
+        navigation.taskReturnRoutineId = "r1"
+        navigation.openDraft()
+        #expect(!navigation.showingAllRoutines)
+        #expect(navigation.openRoutineId == nil)
+        #expect(navigation.taskReturnRoutineId == nil)
+
+        navigation.select(.tasks)
+        navigation.showingAllRoutines = true
+        navigation.openRoutineId = "r1"
+        navigation.taskReturnRoutineId = "r1"
+        navigation.taskSheetMode = .new
+        navigation.reset()
+        #expect(!navigation.showingAllRoutines)
+        #expect(navigation.openRoutineId == nil)
+        #expect(navigation.taskReturnRoutineId == nil)
+        #expect(navigation.taskSheetMode == nil)
+    }
+
+    @Test func taskSheetModeIsIdentifiable() {
+        #expect(TaskSheetMode.new.id == "new")
+        #expect(TaskSheetMode.editRoutine(id: "r1").id == "edit-r1")
+        #expect(TaskSheetMode.new != TaskSheetMode.editRoutine(id: "r1"))
+    }
+
     @Test func hoveredTabBeatsTheShownLabel() {
         let navigation = NavigationModel(pause: { _ in })
         navigation.select(.tasks)

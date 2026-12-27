@@ -13,6 +13,12 @@ export type TaskStreamEvent =
       readonly chatId: string | null;
       readonly event: TaskEventRecord;
     }
+  | {
+      readonly type: "task.deleted";
+      readonly taskId: string;
+      readonly botId: string;
+      readonly chatId: string | null;
+    }
   | { readonly type: "approval.created"; readonly approval: ApprovalView }
   | { readonly type: "approval.updated"; readonly approval: ApprovalView };
 
@@ -37,7 +43,7 @@ function fieldsOf(event: TaskStreamEvent): {
   readonly botId: string;
   readonly chatId: string | null;
 } {
-  if (event.type === "task.progress") {
+  if (event.type === "task.progress" || event.type === "task.deleted") {
     return { taskId: event.taskId, botId: event.botId, chatId: event.chatId };
   }
   if (event.type === "approval.created" || event.type === "approval.updated") {

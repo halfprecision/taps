@@ -35,6 +35,7 @@ import * as taskStore from "../store/tasks.ts";
 import * as turns from "../store/turns.ts";
 import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/events.ts";
 import type { TaskRunner } from "../tasks/runner.ts";
+import { RoutineScheduler } from "../routines/scheduler.ts";
 import type { TurnRunner } from "../turns/runner.ts";
 import { handleAttachmentCollection, handleAttachmentItem } from "./attachments.ts";
 import {
@@ -53,6 +54,7 @@ import {
 } from "./connectors.ts";
 import { ApiError, errorResponse, methodNotAllowed, notFound } from "./errors.ts";
 import { PageRoutes } from "./pages.ts";
+import { RoutineRoutes } from "./routines.ts";
 import {
   detectedProvidersResponse,
   ProviderCheckLimiter,
@@ -92,6 +94,7 @@ export interface RouterDeps {
   readonly attachments?: AttachmentFiles | undefined;
   readonly providerDetector?: ProviderDetector | undefined;
   readonly approvals?: ApprovalService | undefined;
+  readonly routineScheduler?: RoutineScheduler | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
@@ -149,6 +152,7 @@ export class Router {
   private readonly pingIntervalMs: number | undefined;
   private readonly attachments: AttachmentFiles | undefined;
   private readonly pages: PageRoutes;
+  private readonly routines: RoutineRoutes;
   private readonly providerDetector: ProviderDetector;
   private readonly approvals: ApprovalService | undefined;
   private readonly providerCheckLimiter = new ProviderCheckLimiter();
@@ -165,6 +169,9 @@ export class Router {
     this.attachments = deps.attachments;
     this.approvals = deps.approvals;
     this.pages = new PageRoutes(deps.db);
+    const routineScheduler =
+      deps.routineScheduler ?? new RoutineScheduler({ db: deps.db, tasks: deps.tasks });
+    this.routines = new RoutineRoutes(deps.db, routineScheduler, () => routineScheduler.nowIso());
     this.providerDetector =
       deps.providerDetector ??
       new ProviderDetector({
@@ -229,6 +236,11 @@ export class Router {
       if (resource === "pages") {
         if (method === "GET") return this.pages.list(url);
         if (method === "POST") return this.pages.create(request);
+        throw methodNotAllowed(["GET", "POST"]);
+      }
+      if (resource === "routines") {
+        if (method === "GET") return this.routines.list(url);
+        if (method === "POST") return this.routines.create(request);
         throw methodNotAllowed(["GET", "POST"]);
       }
       if (resource === "approvals") {
@@ -300,6 +312,12 @@ export class Router {
         if (method === "DELETE") return this.pages.remove(id);
         throw methodNotAllowed(["GET", "PATCH", "DELETE"]);
       }
+      if (resource === "routines") {
+        if (method === "GET") return this.routines.get(id);
+        if (method === "PATCH") return this.routines.update(request, id);
+        if (method === "DELETE") return this.routines.remove(id);
+        throw methodNotAllowed(["GET", "PATCH", "DELETE"]);
+      }
       if (resource === "approvals") {
         if (method !== "GET") throw methodNotAllowed(["GET"]);
         return getApprovalResponse(id, { approvals: this.requireApprovals() });
@@ -341,6 +359,18 @@ export class Router {
       if (sub === "cancel") {
         if (method !== "POST") throw methodNotAllowed(["POST"]);
         return cancelApproval(id, { approvals: this.requireApprovals() });
+      }
+      throw notFound();
+    }
+
+    if (segments.length === 4 && resource === "routines" && id !== undefined && sub !== undefined) {
+      if (sub === "run") {
+        if (method !== "POST") throw methodNotAllowed(["POST"]);
+        return this.routines.runNow(id);
+      }
+      if (sub === "runs") {
+        if (method !== "GET") throw methodNotAllowed(["GET"]);
+        return this.routines.listRuns(url, id);
       }
       throw notFound();
     }
@@ -539,8 +569,9 @@ export class Router {
     }
     const botId = readQueryParam(url.searchParams, "botId");
     const chatId = readQueryParam(url.searchParams, "chatId");
+    const routineId = readQueryParam(url.searchParams, "routineId");
     const limit = readLimit(url.searchParams);
-    return Response.json({ tasks: taskStore.listTasks(this.db, { status, botId, chatId, limit }) });
+    return Response.json({ tasks: taskStore.listTasks(this.db, { status, botId, chatId, routineId, limit }) });
   }
 
   private async createTask(request: Request): Promise<Response> {
@@ -636,7 +667,10 @@ export class Router {
       openComment: "connected",
       isLast: (event) =>
         closeOnFinal &&
-        (event.type === "task.completed" || event.type === "task.failed" || event.type === "task.canceled"),
+        (event.type === "task.completed" ||
+          event.type === "task.failed" ||
+          event.type === "task.canceled" ||
+          event.type === "task.deleted"),
       onCancel: cleanup,
       onClose: cleanup,
     });

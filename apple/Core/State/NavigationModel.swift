@@ -2,6 +2,20 @@ import CoreGraphics
 import Foundation
 import Observation
 
+public enum TaskSheetMode: Hashable, Sendable, Identifiable {
+    case new
+    case editRoutine(id: String)
+
+    public var id: String {
+        switch self {
+        case .new:
+            return "new"
+        case .editRoutine(let id):
+            return "edit-\(id)"
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class NavigationModel {
@@ -24,6 +38,10 @@ public final class NavigationModel {
     public var openTaskId: String?
     public var openPageId: String?
     public var isAddingConnector: Bool = false
+    public var showingAllRoutines: Bool = false
+    public var openRoutineId: String?
+    public var taskReturnRoutineId: String?
+    public var taskSheetMode: TaskSheetMode?
     public private(set) var shownTabLabel: AppSection?
     public private(set) var hoveredTab: AppSection?
     public private(set) var tabScrubProgress: CGFloat?
@@ -154,6 +172,7 @@ public final class NavigationModel {
         openTaskId = nil
         openPageId = nil
         isAddingConnector = false
+        clearRoutineNavigation()
         shownTabLabel = nil
     }
 
@@ -172,6 +191,7 @@ public final class NavigationModel {
         isSidebarOpen = false
         openTaskId = nil
         openPageId = nil
+        clearRoutineNavigation()
         overlay = nil
         self.section = section
         if section == .chat {
@@ -201,6 +221,7 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        clearRoutineNavigation()
     }
 
     private func openSideChatNow(id: String) {
@@ -212,6 +233,7 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        clearRoutineNavigation()
     }
 
     private func openDraftNow() {
@@ -223,11 +245,13 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        clearRoutineNavigation()
     }
 
     private func openPageNow(id: String) {
         cancelTabLabel()
         isAddingConnector = false
+        clearRoutineNavigation()
         section = .pages
         isSidebarOpen = false
         overlay = nil
@@ -238,6 +262,13 @@ public final class NavigationModel {
     private func closePageNow() {
         cancelTabLabel()
         openPageId = nil
+    }
+
+    private func clearRoutineNavigation() {
+        showingAllRoutines = false
+        openRoutineId = nil
+        taskReturnRoutineId = nil
+        taskSheetMode = nil
     }
 
     private func waitAndClearTabLabel(

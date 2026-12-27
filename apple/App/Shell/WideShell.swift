@@ -217,6 +217,7 @@ private struct WideHeader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let tasks = tasksHeaderState(navigation: app.navigation, session: session)
         Group {
             if PageHeader.isShown(
                 navigation: app.navigation,
@@ -225,9 +226,23 @@ private struct WideHeader: View {
                 pageHeader
             } else {
                 ShellHeader(title: title) {
-                    sidebarButton
+                    if app.navigation.section == .tasks, let back = tasksBackAction(app: app) {
+                        HStack(spacing: 8) {
+                            sidebarButton
+                            RoundButton(
+                                systemName: "chevron.left",
+                                label: "Back",
+                                fill: Palette.surface.color,
+                                action: back
+                            )
+                        }
+                    } else {
+                        sidebarButton
+                    }
                 } trailing: {
-                    if showsAddConnector {
+                    if app.navigation.section == .tasks {
+                        TasksHeaderTrailing(app: app, session: session, kind: tasks.trailing)
+                    } else if showsAddConnector {
                         RoundButton(
                             systemName: "plus",
                             label: "Add a connector",
@@ -295,6 +310,9 @@ private struct WideHeader: View {
 
     private var title: String {
         let navigation = app.navigation
+        if navigation.section == .tasks {
+            return tasksHeaderState(navigation: navigation, session: session).title
+        }
         guard navigation.section == .chat else {
             return navigation.section.title
         }

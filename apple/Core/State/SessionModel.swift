@@ -22,6 +22,7 @@ public final class SessionModel {
     public let mainChat: ChatModel
     public let tasks: TasksModel
     public let approvals: ApprovalsModel
+    public let routines: RoutinesModel
     public private(set) var sideChats: [Chat] = []
     public private(set) var sideChatsProblem: ConnectionProblem?
     /// Always empty now: the server has no routes for pages yet.
@@ -54,11 +55,30 @@ public final class SessionModel {
             botId: assistant.bot.id,
             service: service
         )
+        self.routines = RoutinesModel(
+            botId: assistant.bot.id,
+            service: service
+        )
+        self.tasks.onRoutineTaskChanged = { [weak self] routineId in
+            self?.routineTaskDidChange(routineId)
+        }
         self.approvals.onChatChanged = { [weak self] chatId in
             self?.reloadLoadedChat(id: chatId)
         }
         self.approvals.onReconnect = { [weak self] in
             self?.reloadLoadedChats()
+        }
+    }
+
+    func routineTaskDidChange(_ routineId: String) {
+        Task { [weak self] in
+            guard let self else {
+                return
+            }
+            await self.routines.load()
+            if self.routines.openRoutine?.id == routineId {
+                await self.routines.loadDetail(id: routineId)
+            }
         }
     }
 
@@ -100,7 +120,7 @@ public final class SessionModel {
         draft
     }
 
-    public func refresh() async {
+    public func refresh(includingRoutines: Bool = true) async {
         do {
             let chats = try await service.chats(botId: assistant.bot.id)
             let mainId = mainChat.chat?.id ?? assistant.mainChat.id
@@ -118,6 +138,9 @@ public final class SessionModel {
         }
         if pageLibrary.hasLoaded {
             await pageLibrary.load()
+        }
+        if includingRoutines && routines.hasLoaded {
+            await routines.load()
         }
     }
 

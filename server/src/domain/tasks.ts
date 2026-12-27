@@ -26,6 +26,7 @@ export interface TaskListItem {
   readonly id: string;
   readonly botId: string;
   readonly chatId: string | null;
+  readonly routineId: string | null;
   readonly title: string;
   readonly status: TaskStatus;
   readonly summary: string | null;
@@ -63,6 +64,7 @@ export function toTaskListItem(task: Task): TaskListItem {
     id: task.id,
     botId: task.botId,
     chatId: task.chatId,
+    routineId: task.routineId,
     title: task.title,
     status: task.status,
     summary: task.summary,

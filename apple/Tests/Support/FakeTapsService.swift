@@ -76,6 +76,7 @@ enum TaskServiceCall: Equatable, Sendable {
     case get(id: String)
     case create(botId: String, title: String, prompt: String, chatId: String?)
     case cancel(id: String)
+    case delete(id: String)
     case streamTask(id: String)
     case streamAll(botId: String?)
 }
@@ -134,6 +135,7 @@ final class FakeTapsService: TapsService {
     let approvals = FakeApprovalStore()
     let assistant: FakeAssistantService
     let pageStore = FakePageStore()
+    let routineStore = FakeRoutineStore()
 
     private struct ExtraState: Sendable {
         var health = ServerHealth(status: "ok", version: "0.1.0", uptimeSeconds: 1)
@@ -203,6 +205,9 @@ final class FakeTapsService: TapsService {
         var cancelError: TapsClientError?
         var cancelHandler: (@Sendable (String) async throws -> TaskRecord)?
         var cancelGate: AsyncGate?
+        var deleteError: TapsClientError?
+        var deleteHandler: (@Sendable (String) async throws -> Void)?
+        var deleteGate: AsyncGate?
         var taskStreamPlans: [StreamPlan] = []
         var taskStreamGate: AsyncGate?
         var allTaskStreamPlans: [StreamPlan] = []
@@ -827,6 +832,18 @@ final class FakeTapsService: TapsService {
         taskExtra.withLock { $0.cancelCalls }
     }
 
+    var deleteTaskCalls: [String] {
+        taskExtra.withLock { state in
+            var ids: [String] = []
+            for call in state.calls {
+                if case .delete(let id) = call {
+                    ids.append(id)
+                }
+            }
+            return ids
+        }
+    }
+
     var taskListCalls: [TaskListCall] {
         taskExtra.withLock { state in
             var calls: [TaskListCall] = []
@@ -955,6 +972,18 @@ final class FakeTapsService: TapsService {
         taskExtra.withLock { $0.cancelGate = gate }
     }
 
+    func setDeleteTaskError(_ error: TapsClientError?) {
+        taskExtra.withLock { $0.deleteError = error }
+    }
+
+    func setDeleteTaskHandler(_ handler: (@Sendable (String) async throws -> Void)?) {
+        taskExtra.withLock { $0.deleteHandler = handler }
+    }
+
+    func setDeleteTaskGate(_ gate: AsyncGate?) {
+        taskExtra.withLock { $0.deleteGate = gate }
+    }
+
     func enqueueTaskStream(_ plan: StreamPlan) {
         taskExtra.withLock { $0.taskStreamPlans.append(plan) }
     }
@@ -1072,6 +1101,40 @@ final class FakeTapsService: TapsService {
             return value
         }
         throw TapsClientError.invalidResponse("No cancelled task scripted.")
+    }
+
+    func deleteTask(id: String) async throws {
+        let gate = taskExtra.withLock { state -> AsyncGate? in
+            state.calls.append(.delete(id: id))
+            return state.deleteGate
+        }
+        if let gate {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        let handler = taskExtra.withLock { $0.deleteHandler }
+        if let handler {
+            try await handler(id)
+            taskExtra.withLock { state in
+                state.listValue.removeAll { $0.id == id }
+            }
+            return
+        }
+        try taskExtra.withLock { state in
+            if let error = state.deleteError {
+                throw error
+            }
+            guard state.listValue.contains(where: { $0.id == id }) else {
+                throw TapsClientError.server(
+                    status: 404,
+                    code: "not_found",
+                    message: "Not found."
+                )
+            }
+            state.listValue.removeAll { $0.id == id }
+        }
     }
 
     func streamTaskEvents(id: String) async throws -> TaskEventStream {
