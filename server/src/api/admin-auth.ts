@@ -22,14 +22,11 @@ function missingTokenMessage(subject: AdminSubject): string {
 }
 
 /**
- * Refuses read-only servers and checks an admin token when one is set.
- * Both bearer and X-Taps-Admin-Token headers are accepted.
+ * Checks an admin token when one is set. Both bearer and X-Taps-Admin-Token
+ * headers are accepted; missing or wrong tokens get 401 with WWW-Authenticate.
  */
-export function authorizeAdmin(request: Request, options: AdminAuthOptions): void {
-  if (options.readonly) {
-    throw new ApiError(403, "config_readonly", readonlyMessage(options.subject));
-  }
-  if (options.adminToken === undefined) return;
+export function authorizeToken(request: Request, adminToken: string | undefined, missingMessage: string): void {
+  if (adminToken === undefined) return;
   const presented: string[] = [];
   const authorization = request.headers.get("authorization");
   if (authorization !== null) {
@@ -39,11 +36,11 @@ export function authorizeAdmin(request: Request, options: AdminAuthOptions): voi
   const header = request.headers.get("x-taps-admin-token");
   if (header !== null) presented.push(header);
   if (presented.length === 0) {
-    throw new ApiError(401, "admin_token_required", missingTokenMessage(options.subject), {
+    throw new ApiError(401, "admin_token_required", missingMessage, {
       "WWW-Authenticate": "Bearer",
     });
   }
-  const expected = createHash("sha256").update(options.adminToken).digest();
+  const expected = createHash("sha256").update(adminToken).digest();
   for (const value of presented) {
     const digest = createHash("sha256").update(value).digest();
     if (timingSafeEqual(digest, expected)) return;
@@ -51,4 +48,15 @@ export function authorizeAdmin(request: Request, options: AdminAuthOptions): voi
   throw new ApiError(401, "admin_token_invalid", "The admin token is not correct.", {
     "WWW-Authenticate": "Bearer",
   });
+}
+
+/**
+ * Refuses read-only servers and checks an admin token when one is set.
+ * Both bearer and X-Taps-Admin-Token headers are accepted.
+ */
+export function authorizeAdmin(request: Request, options: AdminAuthOptions): void {
+  if (options.readonly) {
+    throw new ApiError(403, "config_readonly", readonlyMessage(options.subject));
+  }
+  authorizeToken(request, options.adminToken, missingTokenMessage(options.subject));
 }

@@ -4,6 +4,27 @@ export const MAX_PATH_SEGMENTS = 8;
 export const MAX_TITLE_LENGTH = 200;
 export const MAX_BODY_LENGTH = 4000;
 export const MAX_QUERY_LENGTH = 500;
+export const MAX_SOURCE_QUOTE_LENGTH = 400;
+
+export const MEMORY_STATUSES = ["active", "archived"] as const;
+export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+
+export const MEMORY_CONFIDENCES = ["confirmed", "inferred"] as const;
+export type MemoryConfidence = (typeof MEMORY_CONFIDENCES)[number];
+
+export const MEMORY_ORIGINS = ["user", "tool", "auto", "import"] as const;
+export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
+
+export const MEMORY_ARCHIVE_REASONS = [
+  "manual",
+  "expired",
+  "duplicate",
+  "superseded",
+  "obsolete",
+  "contradicted",
+  "stale",
+] as const;
+export type MemoryArchiveReason = (typeof MEMORY_ARCHIVE_REASONS)[number];
 
 export type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string };
 
@@ -75,4 +96,77 @@ export function parseMemoryBody(value: unknown): ParseResult<string> {
 
 export function parseMemoryQuery(value: unknown, field = "query"): ParseResult<string> {
   return parseTrimmedString(value, field, MAX_QUERY_LENGTH);
+}
+
+export function parseMemoryStatus(value: unknown, field = "status"): ParseResult<MemoryStatus> {
+  if (typeof value !== "string") return { ok: false, reason: `Field "${field}" must be a string.` };
+  const trimmed = value.trim();
+  if (!(MEMORY_STATUSES as readonly string[]).includes(trimmed)) {
+    return { ok: false, reason: `Field "${field}" must be one of ${MEMORY_STATUSES.join(", ")}.` };
+  }
+  return { ok: true, value: trimmed as MemoryStatus };
+}
+
+export function parseMemoryConfidence(value: unknown, field = "confidence"): ParseResult<MemoryConfidence> {
+  if (typeof value !== "string") return { ok: false, reason: `Field "${field}" must be a string.` };
+  const trimmed = value.trim();
+  if (!(MEMORY_CONFIDENCES as readonly string[]).includes(trimmed)) {
+    return { ok: false, reason: `Field "${field}" must be one of ${MEMORY_CONFIDENCES.join(", ")}.` };
+  }
+  return { ok: true, value: trimmed as MemoryConfidence };
+}
+
+const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isRealCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
+function parseIsoDateParts(value: string): boolean {
+  const match = DATE_ONLY_PATTERN.exec(value.slice(0, 10));
+  if (match === null) return false;
+  return isRealCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+}
+
+export function parseMemoryExpiresAt(value: unknown, field = "expiresAt"): ParseResult<string | null> {
+  if (value === null) return { ok: true, value: null };
+  if (typeof value !== "string") {
+    return { ok: false, reason: `Field "${field}" must be a date string or null.` };
+  }
+  const trimmed = value.trim();
+  const dateOnly = DATE_ONLY_PATTERN.exec(trimmed);
+  if (dateOnly !== null) {
+    if (!isRealCalendarDate(Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3]))) {
+      return { ok: false, reason: `Field "${field}" must be a real calendar date.` };
+    }
+    return { ok: true, value: `${trimmed}T23:59:59.999Z` };
+  }
+  if (!ISO_DATETIME_PATTERN.test(trimmed) || !parseIsoDateParts(trimmed)) {
+    return { ok: false, reason: `Field "${field}" must be a YYYY-MM-DD date or an ISO 8601 datetime.` };
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, reason: `Field "${field}" must be a valid date and time.` };
+  }
+  return { ok: true, value: new Date(parsed).toISOString() };
+}
+
+const DISALLOWED_QUOTE_CHAR = /[^\P{Cc}\t\n]/u;
+
+export function parseSourceQuote(value: unknown, field = "sourceQuote"): ParseResult<string> {
+  if (typeof value !== "string") return { ok: false, reason: `Field "${field}" must be a string.` };
+  const trimmed = value.trim().toWellFormed();
+  if (trimmed.length === 0 || trimmed.length > MAX_SOURCE_QUOTE_LENGTH) {
+    return { ok: false, reason: `Field "${field}" must be 1 to ${MAX_SOURCE_QUOTE_LENGTH} characters.` };
+  }
+  if (DISALLOWED_QUOTE_CHAR.test(trimmed)) {
+    return { ok: false, reason: `Field "${field}" must not contain control characters.` };
+  }
+  return { ok: true, value: trimmed };
 }

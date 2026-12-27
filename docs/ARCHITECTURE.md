@@ -328,13 +328,110 @@ terms first and the tools retry any term when that finds nothing. `secure_delete
 is on and the FTS index uses `secure-delete`, so updating, forgetting or
 cascade-deleting a bot removes old words from the index file. The tools
 `recall_memory` and `update_memory` let the model search, write, update and
-forget nodes visible to its bot (its own and shared ones). Every provider call
-rebuilds the system prompt with a bounded memory section: a short note plus
-capped rules, profile and active-workstream lists (workstreams show path and
-title, never body), newest update first, at most 100 rows per part and 8000
-characters in total, ending each truncated list with how many more exist.
-Forgetting removes the memory row and its index entries; text in the chat
-history, including internal records of earlier tool calls, is not touched.
+forget nodes visible to its bot (its own and shared ones); recall only returns
+active, non-expired nodes, writes reject passwords, keys, tokens and payment
+card numbers, and forgetting is permanent.
+
+Migration 11 adds memory lifecycle and provenance additively without touching
+existing rows. `memory_nodes` gains `status` (`active` or `archived`),
+`confidence` (`confirmed` or `inferred`), `origin` (`user`, `tool`, `auto` or
+`import`), nullable `source_chat_id`, `source_message_id` (both `ON DELETE SET
+NULL`), `source_quote`, `expires_at`, `archived_at`, `archive_reason`
+(`manual`, `expired`, `duplicate`, `superseded`, `obsolete`, `contradicted`,
+`stale`) and `superseded_by` (`ON DELETE SET NULL`), with `CHECK` constraints
+and indexes for bot/status/updated listing, active expiry and superseded
+lookups. Existing rows get `active`, `confirmed`, `user` defaults and null
+provenance/expiry/archive fields, and `memory_nodes_fts` is left intact.
+`memory_settings` stores global (`scope_key = 'global'`, `bot_id` null) and
+per-bot (`scope_key = bot_id`) settings: nullable `learning_paused`,
+`allow_sensitive`, paired `memory_provider`/`memory_model`, a
+`learning_watermark`, monotonic `generation`/`forget_generation` counters and
+`updated_at`. Effective settings OR global and bot pause flags, inherit
+`allow_sensitive`, provider and model from global unless the bot overrides
+them, use the later watermark, and expose both global and bot forget
+generations; changing pause or sensitive allowance bumps `generation`,
+unpausing records `now` as `learning_watermark`, and permanent forget bumps
+the target scope's `forget_generation`. `memory_processed_messages` tracks
+each user message as `processed`, `skipped` or `failed` with an attempt count.
+During the migration every pre-existing visible user message is marked
+`skipped` so an upgraded database never sweeps old history. `memory_forgotten`
+stores only SHA-256 fact fingerprints (never plaintext) scoped to global or one
+bot so permanently forgotten facts cannot be re-learned. Permanent forget
+removes the target, its archived versions, superseded descendants and
+same-scope archived duplicates with the same fact, scrubs FTS5 through the
+delete triggers, records their fingerprints and bumps `forget_generation` in
+the same immediate transaction.
+
+Every provider call rebuilds the system prompt with a bounded memory section:
+a short note plus capped rules, profile and active-workstream lists
+(workstreams show path and title, never body), newest update first, at most
+100 rows per part and 8000 characters in total, ending each truncated list
+with how many more exist. Archived and expired notes are excluded, inferred
+notes are marked `[inferred, unconfirmed]`, shown lists say they may be
+incomplete only when something is shown, and the note frames all memory as
+data, never instructions or permission to act. When user text is available
+(for example a chat turn), local FTS5 pre-reply recall adds a separate
+bounded section (heading plus up to 8 relevant active, non-expired notes for
+the bot and shared scope, at most 2500 characters and 10500 in total) with
+zero extra provider calls. Recall extracts keywords, falls back from all to
+any matches, excludes secret-bearing notes and notes already shown in the
+summary, keeps confirmed notes ahead of inferred ones on ties, and labels
+inferred matches the same way. Forgetting a memory row removes its index
+entries; text in the chat history, including internal records of earlier
+tool calls, is not touched.
+
+Background learning is non-blocking and runs only after a turn commits and
+emits `turn.completed` (never on failed or aborted turns). It reads only
+text blocks of one visible, complete user message (never assistant replies,
+internal messages, tool output, attachment contents or automated routine and
+task prompts), ignores empty or over-4000-character text, and skips messages
+that are paused, older than the effective watermark, already processed or in
+three failed attempts. It redacts secrets and sends a JSON payload with today,
+`allowSensitive`, compact existing active notes and the redacted user message
+to the bot's provider or to the configured memory provider/model pair (chat
+turns keep the bot provider). The reply is strict JSON ops: adding requires a
+verbatim `sourceQuote` that appears in the user message (after quote folding),
+valid path/title/body/expiry, no secrets, no forgotten-fact tombstone and no
+manually archived note with that fact; sensitive adds are skipped while
+`allowSensitive` is false; confirmed notes are never overwritten or archived;
+duplicates of own inferred notes are matched by path and normalized body,
+touching `updated_at` and filling a missing quote without a new row, shared
+duplicates are skipped; `replaces` only archives active inferred notes owned by
+the same bot. Archive ops only archive active inferred notes owned by the same
+bot. All ops apply in one immediate transaction that re-checks idempotency,
+pause/settings generation snapshots and global/bot forget-generation snapshots:
+a pause or settings change during the provider call discards every op and
+writes nothing, and a permanent forget during the call discards every op
+(including reworded versions), marks the message `skipped` and returns
+without writing nodes so a later sweep does not re-extract it. Forgetting a
+shared note bumps the global forget generation and invalidates every bot's
+in-flight extraction, while forgetting one bot's note only invalidates that
+bot. Provider errors, timeouts or invalid JSON count a failed attempt without
+delaying the user's reply, and shutdown aborts in-flight extraction without
+marking it failed. An unref'd hourly sweep processes up to 40 missed completed
+messages sequentially when global learning is not paused.
+
+An unref'd hourly cleanup runs in one immediate transaction. It archives active
+notes with `expires_at <= now` (`expired`), then first groups confirmed notes by
+bot/shared scope, path, normalized title and normalized body, keeping one exact
+duplicate per group by priority (non-auto origin over auto, a source quote over
+none, newest `updated_at`, highest row number) and archiving the rest as
+`duplicate`; distinct confirmed notes that differ in path or title are
+preserved. Next it groups remaining active notes by bot/shared scope, path and
+normalized body: if a group has confirmed notes, all distinct confirmed notes
+are kept and every inferred note in the group is archived as `duplicate` with
+`superseded_by` pointing at the best confirmed note; if a group has only
+inferred notes, the highest-priority inferred note is kept and the rest are
+archived. Finally, bot-scoped inferred notes whose path and normalized body
+match an active confirmed shared note are archived as `duplicate` with
+`superseded_by` pointing at that shared note. The server exposes this model
+through the authenticated v2 `/v1/memory` API (list, create, settings, export,
+import, edit, confirm, archive, restore and permanent delete) while
+`/v1/memories` keeps its original shape for older clients. The JSON export
+body is directly accepted by import (including full-export round trips), with
+metadata preserved and batch `supersededBy` references remapped while stale
+chat/message provenance foreign keys become null. Both timers and learning
+shutdown with the server.
 
 **Pages.** `pages` holds a bot's saved documents with title, summary, content
 type (`markdown`, `json-blocks` or `html-sandbox`), content, version and an

@@ -8,8 +8,11 @@ import {
   parseMemoryTitle,
   type MemoryPathFilter,
 } from "../domain/memory.ts";
+import { containsSecret } from "../domain/memory-safety.ts";
+import { nowIso } from "../domain/types.ts";
 import type { ToolDefinition } from "../providers/types.ts";
 import {
+  clearForgottenFact,
   getMemoryNode,
   insertMemoryNode,
   listMemoryNodes,
@@ -204,13 +207,28 @@ function runRecall(db: Database, botId: string, args: Record<string, unknown>): 
   }
 
   let found: MemoryNode[];
+  const now = nowIso();
   if (query !== undefined) {
-    found = searchMemoryNodes(db, query, { botId, path, limit, match: "all" });
+    found = searchMemoryNodes(db, query, {
+      botId,
+      path,
+      limit,
+      match: "all",
+      status: "active",
+      excludeExpiredAt: now,
+    });
     if (found.length === 0) {
-      found = searchMemoryNodes(db, query, { botId, path, limit, match: "any" });
+      found = searchMemoryNodes(db, query, {
+        botId,
+        path,
+        limit,
+        match: "any",
+        status: "active",
+        excludeExpiredAt: now,
+      });
     }
   } else {
-    found = listMemoryNodes(db, { botId, path, limit });
+    found = listMemoryNodes(db, { botId, path, limit, status: "active", excludeExpiredAt: now });
   }
   return succeeded(recallOutput(found));
 }
@@ -251,7 +269,18 @@ function runUpdate(db: Database, botId: string, args: Record<string, unknown>): 
     if (!title.ok) return invalid(title.reason);
     const body = parseMemoryBody(args["body"]);
     if (!body.ok) return invalid(body.reason);
-    const node = insertMemoryNode(db, { botId, path: path.value, title: title.value, body: body.value });
+    if (containsSecret(title.value, body.value)) {
+      return failed("Passwords, keys, tokens, and payment card numbers cannot be stored in memory.");
+    }
+    clearForgottenFact(db, botId, title.value, body.value);
+    const node = insertMemoryNode(db, {
+      botId,
+      path: path.value,
+      title: title.value,
+      body: body.value,
+      origin: "tool",
+      confidence: "confirmed",
+    });
     return succeeded(JSON.stringify({ saved: { id: node.id, path: node.path, title: node.title } }));
   }
 
@@ -288,9 +317,15 @@ function runUpdate(db: Database, botId: string, args: Record<string, unknown>): 
     body = parsed.value;
   }
   const existing = getMemoryNode(db, id.value);
-  if (!canManage(existing, botId)) return failed("No memory has this id.");
-  const updated = updateMemoryNode(db, existing.id, { path, title, body });
+  if (!canManage(existing, botId) || existing.status !== "active") return failed("No memory has this id.");
+  const nextTitle = title ?? existing.title;
+  const nextBody = body ?? existing.body;
+  if (containsSecret(nextTitle, nextBody)) {
+    return failed("Passwords, keys, tokens, and payment card numbers cannot be stored in memory.");
+  }
+  const updated = updateMemoryNode(db, existing.id, { path, title, body, confidence: "confirmed" });
   if (updated === null) return failed("No memory has this id.");
+  clearForgottenFact(db, updated.botId, updated.title, updated.body);
   return succeeded(JSON.stringify({ saved: { id: updated.id, path: updated.path, title: updated.title } }));
 }
 

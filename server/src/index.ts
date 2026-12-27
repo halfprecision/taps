@@ -42,6 +42,7 @@ function main(): void {
   app.recoverInterruptedTurns();
   app.recoverTasks();
   app.startConnectors();
+  app.startMemory();
   const server = startServer(config, config.port, app);
   console.log(`Taps server listening on http://${config.host}:${server.port} (schema v${schemaVersion(db)})`);
 

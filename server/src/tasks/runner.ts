@@ -555,7 +555,10 @@ export class TaskRunner {
         const request: ProviderRequest = {
           model: bot.model,
           // Rebuilt every step so a memory written in an earlier step reaches the next prompt.
-          system: `${taskSystemPrompt(bot, this.approvals !== null)}\n\n${memoryPrompt(this.db, bot.id)}`,
+          system: `${taskSystemPrompt(bot, this.approvals !== null)}\n\n${memoryPrompt(this.db, bot.id, {
+            query: `${task.title} ${task.prompt}`,
+            chatId: task.chatId ?? undefined,
+          })}`,
           messages: [...transcript],
           tools: [
             REPORT_PROGRESS_TOOL,

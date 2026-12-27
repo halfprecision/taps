@@ -1,6 +1,8 @@
 import type { Server } from "bun";
 import type { Database } from "bun:sqlite";
 import { Router } from "./api/router.ts";
+import { MemoryCleanupService } from "./memory/cleanup.ts";
+import { MemoryLearningService } from "./memory/learning.ts";
 import { ApprovalService } from "./approvals/service.ts";
 import type { Connector } from "./domain/connectors.ts";
 import { ConnectorManager, type ConnectorLimits } from "./mcp/manager.ts";
@@ -48,6 +50,12 @@ export interface AppOptions {
     readonly tickMs?: number | undefined;
     readonly graceMs?: number | undefined;
   } | undefined;
+  readonly memory?: {
+    readonly now?: (() => string | Date) | undefined;
+    readonly sweepMs?: number | undefined;
+    readonly cleanupMs?: number | undefined;
+    readonly timeoutMs?: number | undefined;
+  } | undefined;
 }
 
 export interface App {
@@ -56,9 +64,10 @@ export interface App {
   recoverInterruptedTurns(): void;
   recoverTasks(): void;
   startConnectors?(): void;
+  startMemory?(): void;
 }
 
-export function createApp(options: AppOptions): App & { startConnectors(): void } {
+export function createApp(options: AppOptions): App & { startConnectors(): void; startMemory(): void } {
   const connectorManager = new ConnectorManager({
     db: options.db,
     config: options.connectors?.config,
@@ -89,6 +98,18 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     tasks: taskRunner,
     ...options.routines,
   });
+  const memoryLearning = new MemoryLearningService({
+    db: options.db,
+    providers: options.providers,
+    now: options.memory?.now,
+    sweepMs: options.memory?.sweepMs,
+    timeoutMs: options.memory?.timeoutMs,
+  });
+  const memoryCleanup = new MemoryCleanupService({
+    db: options.db,
+    now: options.memory?.now,
+    intervalMs: options.memory?.cleanupMs,
+  });
   const runner = new TurnRunner({
     db: options.db,
     providers: options.providers,
@@ -97,6 +118,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     tasks: taskRunner,
     connectors: connectorManager,
     approvals: approvalService,
+    onTurnCompleted: (info) => memoryLearning.onTurnCompleted(info),
   });
   const providerManager = new ProviderManager({
     db: options.db,
@@ -126,6 +148,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     providerDetector,
     approvals: approvalService,
     routineScheduler,
+    adminToken: options.providerManagement?.adminToken,
   });
   return {
     fetch(request, server) {
@@ -139,7 +162,8 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
       try {
         routineScheduler.stop();
         approvalService.stop();
-        await Promise.all([runner.shutdown(), taskRunner.shutdown()]);
+        memoryCleanup.stop();
+        await Promise.all([runner.shutdown(), taskRunner.shutdown(), memoryLearning.stop()]);
       } finally {
         await connectorManager.shutdown();
       }
@@ -151,5 +175,9 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
       routineScheduler.start();
     },
     startConnectors: () => connectorManager.start(),
+    startMemory: () => {
+      memoryLearning.start();
+      memoryCleanup.start();
+    },
   };
 }

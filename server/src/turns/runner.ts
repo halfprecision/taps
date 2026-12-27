@@ -51,8 +51,17 @@ interface TurnContext {
   readonly chat: Chat;
   readonly bot: Bot;
   readonly turn: Turn;
+  readonly userMessageId: string;
+  readonly userText: string;
   readonly signal: AbortSignal;
   readonly emit: (event: TurnEvent) => void;
+}
+
+export interface CompletedTurnInfo {
+  readonly bot: Bot;
+  readonly chat: Chat;
+  readonly turn: Turn;
+  readonly userMessageId: string;
 }
 
 interface StreamingCall {
@@ -213,6 +222,7 @@ export class TurnRunner {
   private readonly tasks: TaskRunner | null;
   private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   private readonly approvals: ApprovalService | null;
+  private readonly onTurnCompleted: ((info: CompletedTurnInfo) => void) | undefined;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly shutdownController = new AbortController();
   private shuttingDown = false;
@@ -226,6 +236,7 @@ export class TurnRunner {
     tasks?: TaskRunner | undefined;
     connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
     approvals?: ApprovalService | null | undefined;
+    onTurnCompleted?: ((info: CompletedTurnInfo) => void) | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
@@ -234,6 +245,7 @@ export class TurnRunner {
     this.tasks = options.tasks ?? null;
     this.connectors = options.connectors;
     this.approvals = options.approvals ?? null;
+    this.onTurnCompleted = options.onTurnCompleted;
   }
 
   get isShuttingDown(): boolean {
@@ -325,6 +337,8 @@ export class TurnRunner {
       chat: args.chat,
       bot: args.bot,
       turn,
+      userMessageId: userMessage.id,
+      userText: args.text,
       signal: controller.signal,
       emit: args.emit,
     };
@@ -436,7 +450,10 @@ export class TurnRunner {
         }
 
         // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
-        const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id)}${approvalPrompt(this.db, ctx.chat.id)}`;
+        const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id, {
+          query: ctx.userText,
+          chatId: ctx.chat.id,
+        })}${approvalPrompt(this.db, ctx.chat.id)}`;
         const tools = [
           SEND_MESSAGE_TOOL,
           ...MEMORY_TOOLS,
@@ -1067,6 +1084,16 @@ export class TurnRunner {
       const turn = turns.finishTurn(this.db, ctx.turn.id, "completed", null, null);
       if (turn !== null) chats.touchChat(this.db, ctx.chat.id, turn.finishedAt ?? nowIso());
       safeEmit(ctx.emit, { type: "turn.completed", turnId: ctx.turn.id });
+      try {
+        this.onTurnCompleted?.({
+          bot: ctx.bot,
+          chat: ctx.chat,
+          turn: ctx.turn,
+          userMessageId: ctx.userMessageId,
+        });
+      } catch (error) {
+        console.error("post-turn hook failed", error);
+      }
     } catch (error) {
       console.error("could not finalise the completed turn", error);
       this.forceRelease(ctx);

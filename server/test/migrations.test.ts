@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase, schemaVersion } from "../src/db/database.ts";
 import { MIGRATIONS, migrate } from "../src/db/migrations.ts";
+import { MemoryLearningService } from "../src/memory/learning.ts";
+import { ProviderRegistry } from "../src/providers/registry.ts";
+import { insertMessage } from "../src/store/messages.ts";
+import { MockDriver, textThenFinish } from "./support/mock-driver.ts";
 
 function migrationRows(db: Database): number[] {
   return db
@@ -22,12 +26,14 @@ function tableExists(db: Database, name: string): boolean {
 
 const TASK_COLUMNS_BEFORE_V10 =
   "id, bot_id, chat_id, title, prompt, status, summary, result, error_code, error_message, created_at, updated_at, started_at, completed_at";
+const MEMORY_COLUMNS_BEFORE_V11 =
+  "num, id, bot_id, path, title, body, created_at, updated_at";
 
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(10);
-    expect(migrationRows(db)).toEqual([10]);
+    expect(schemaVersion(db)).toBe(11);
+    expect(migrationRows(db)).toEqual([11]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
@@ -45,8 +51,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(10);
-      expect(migrationRows(db)).toEqual([1, 10]);
+      expect(schemaVersion(db)).toBe(11);
+      expect(migrationRows(db)).toEqual([1, 11]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -61,7 +67,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([10]);
+      expect(migrationRows(second)).toEqual([11]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -220,7 +226,7 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(10);
+      expect(schemaVersion(db)).toBe(11);
       expect(tableExists(db, "tasks")).toBe(true);
       expect(tableExists(db, "task_events")).toBe(true);
       expect(db.query("SELECT * FROM bots").all()).toEqual([
@@ -361,8 +367,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(10);
-      expect(migrationRows(db)).toEqual([4, 10]);
+      expect(schemaVersion(db)).toBe(11);
+      expect(migrationRows(db)).toEqual([4, 11]);
       expect(tableExists(db, "managed_providers")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -455,7 +461,8 @@ describe("migrate", () => {
         '{"attachmentId":"att_old","mimeType":"image/png","filename":"photo.png","sizeBytes":3}',
       ]);
       const tables = ["bots", "chats", "turns", "messages", "message_blocks", "memory_nodes", "task_events", "managed_providers", "attachments"];
-      const columnsFor = (table: string): string => (table === "tasks" ? TASK_COLUMNS_BEFORE_V10 : "*");
+      const columnsFor = (table: string): string =>
+        table === "tasks" ? TASK_COLUMNS_BEFORE_V10 : table === "memory_nodes" ? MEMORY_COLUMNS_BEFORE_V11 : "*";
       const taskSnapshot = (db: Database) =>
         db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks ORDER BY rowid`).all();
       const before: Record<string, unknown[]> = Object.fromEntries(
@@ -465,8 +472,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(10);
-      expect(migrationRows(db)).toEqual([6, 10]);
+      expect(schemaVersion(db)).toBe(11);
+      expect(migrationRows(db)).toEqual([6, 11]);
       for (const table of tables) {
         expect(db.query(`SELECT ${columnsFor(table)} FROM ${table} ORDER BY rowid`).all(), table).toEqual(before[table] ?? []);
       }
@@ -661,8 +668,8 @@ describe("migration version 6", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(10);
-      expect(migrationRows(db)).toEqual([from, 10]);
+      expect(schemaVersion(db)).toBe(11);
+      expect(migrationRows(db)).toEqual([from, 11]);
       expect(db.query("SELECT * FROM managed_providers ORDER BY id").all()).toEqual(providersBefore);
       expect(db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all()).toEqual(tasksBefore);
       expect(db.query("SELECT * FROM task_events").all()).toEqual(eventsBefore);
@@ -838,8 +845,8 @@ describe("migration version 8", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(10);
-      expect(migrationRows(db)).toEqual([7, 10]);
+      expect(schemaVersion(db)).toBe(11);
+      expect(migrationRows(db)).toEqual([7, 11]);
       expect(tableExists(db, "mcp_connectors")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -959,8 +966,8 @@ describe("migration version 9", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(10);
-      expect(migrationRows(db)).toEqual([8, 10]);
+      expect(schemaVersion(db)).toBe(11);
+      expect(migrationRows(db)).toEqual([8, 11]);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
         chats: db.query("SELECT * FROM chats").all(),
@@ -1186,8 +1193,8 @@ describe("migration version 10", () => {
 
       const db = openDatabase(path);
       try {
-        expect(schemaVersion(db)).toBe(10);
-        expect(migrationRows(db)).toEqual([9, 10]);
+        expect(schemaVersion(db)).toBe(11);
+        expect(migrationRows(db)).toEqual([9, 11]);
         expect({
           bots: db.query("SELECT * FROM bots ORDER BY id").all(),
           chats: db.query("SELECT * FROM chats ORDER BY id").all(),
@@ -1328,6 +1335,440 @@ describe("migration version 10", () => {
       } finally {
         db.close();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("migration version 11", () => {
+  test("fresh database creates schema v11 tables, memory columns and indexes", () => {
+    const db = openDatabase(":memory:");
+    expect(schemaVersion(db)).toBe(11);
+    expect(migrationRows(db)).toEqual([11]);
+    expect(tableExists(db, "memory_settings")).toBe(true);
+    expect(tableExists(db, "memory_processed_messages")).toBe(true);
+    expect(tableExists(db, "memory_forgotten")).toBe(true);
+    const columns = db
+      .query<{ name: string }, []>("PRAGMA table_info(memory_nodes)")
+      .all()
+      .map((row) => row.name);
+    for (const column of [
+      "status",
+      "confidence",
+      "origin",
+      "source_chat_id",
+      "source_message_id",
+      "source_quote",
+      "expires_at",
+      "archived_at",
+      "archive_reason",
+      "superseded_by",
+    ]) {
+      expect(columns, column).toContain(column);
+    }
+    const settingsColumns = db
+      .query<{ name: string }, []>("PRAGMA table_info(memory_settings)")
+      .all()
+      .map((row) => row.name);
+    expect(settingsColumns).toContain("forget_generation");
+    const indexes = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .all()
+      .map((row) => row.name);
+    for (const index of [
+      "memory_nodes_bot_status_updated",
+      "memory_nodes_status_expires",
+      "memory_nodes_superseded_by",
+      "memory_processed_bot_status",
+      "memory_forgotten_scope",
+    ]) {
+      expect(indexes, index).toContain(index);
+    }
+    db.close();
+  });
+
+  test("upgrades a version 10 file preserving rows and FTS, with memory constraints and cascades", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.filter((item) => item.version <= 10)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (10)");
+      const now = "2025-06-01T00:00:00.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_v10", "Bot", "Be kind.", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_v10", "bot_v10", "Chat", now, now],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn_v10", "chat_v10", "completed", "mock", "m", now, now],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_v10", "chat_v10", "turn_v10", 1, "user", "visible", "complete", now, now],
+      );
+      hand.run(
+        "INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)",
+        ["msg_v10", 0, "text", JSON.stringify({ text: "hello" })],
+      );
+      hand.run(
+        "INSERT INTO memory_nodes (id, bot_id, path, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["mem_v10", "bot_v10", "rules", "Old rule", "keep legacy words", now, now],
+      );
+      hand.run(
+        "INSERT INTO memory_nodes (id, bot_id, path, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["mem_shared_v10", null, "notes", "Shared old", "shared legacy words", now, now],
+      );
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(11);
+      expect(migrationRows(db)).toEqual([10, 11]);
+      expect(
+        db
+          .query<{ message_id: string; bot_id: string; chat_id: string; status: string; attempts: number }, []>(
+            "SELECT message_id, bot_id, chat_id, status, attempts FROM memory_processed_messages WHERE message_id = 'msg_v10'",
+          )
+          .get(),
+      ).toEqual({
+        message_id: "msg_v10",
+        bot_id: "bot_v10",
+        chat_id: "chat_v10",
+        status: "skipped",
+        attempts: 1,
+      });
+      const upgradeDriver = new MockDriver(
+        [
+          {
+            events: textThenFinish(
+              JSON.stringify({
+                ops: [
+                  {
+                    op: "add",
+                    path: "profile",
+                    title: "Pottery",
+                    body: "The user started pottery after the upgrade.",
+                    sourceQuote: "I started pottery.",
+                  },
+                ],
+              }),
+            ),
+          },
+        ],
+        "mock",
+      );
+      const upgradeLearning = new MemoryLearningService({
+        db,
+        providers: new ProviderRegistry([upgradeDriver]),
+        now: () => now,
+      });
+      const postUpgradeMessage = insertMessage(db, {
+        chatId: "chat_v10",
+        turnId: "turn_v10",
+        role: "user",
+        visibility: "visible",
+        status: "complete",
+        blocks: [{ type: "text", text: "After upgrade I started pottery." }],
+      });
+      expect(await upgradeLearning.sweep()).toEqual({ processed: 1, applied: 1 });
+      expect(upgradeDriver.requests).toHaveLength(1);
+      expect(upgradeDriver.requests[0]?.messages[0]).toMatchObject({
+        role: "user",
+        text: expect.stringContaining("After upgrade I started pottery."),
+      });
+      expect(upgradeDriver.requests[0]?.messages[0]).not.toMatchObject({
+        text: expect.stringContaining('"hello"'),
+      });
+      expect(
+        db
+          .query<{ status: string }, [string]>("SELECT status FROM memory_processed_messages WHERE message_id = ?")
+          .get(postUpgradeMessage.id),
+      ).toEqual({ status: "processed" });
+      expect(
+        db
+          .query<{ status: string }, []>("SELECT status FROM memory_processed_messages WHERE message_id = 'msg_v10'")
+          .get(),
+      ).toEqual({ status: "skipped" });
+      await upgradeLearning.stop();
+      expect(
+        db
+          .query(
+            `SELECT id, bot_id, path, title, body, status, confidence, origin,
+                    source_chat_id, source_message_id, source_quote, expires_at,
+                    archived_at, archive_reason, superseded_by, created_at, updated_at
+             FROM memory_nodes WHERE id IN ('mem_v10', 'mem_shared_v10') ORDER BY id`,
+          )
+          .all(),
+      ).toEqual([
+        {
+          id: "mem_shared_v10",
+          bot_id: null,
+          path: "notes",
+          title: "Shared old",
+          body: "shared legacy words",
+          status: "active",
+          confidence: "confirmed",
+          origin: "user",
+          source_chat_id: null,
+          source_message_id: null,
+          source_quote: null,
+          expires_at: null,
+          archived_at: null,
+          archive_reason: null,
+          superseded_by: null,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: "mem_v10",
+          bot_id: "bot_v10",
+          path: "rules",
+          title: "Old rule",
+          body: "keep legacy words",
+          status: "active",
+          confidence: "confirmed",
+          origin: "user",
+          source_chat_id: null,
+          source_message_id: null,
+          source_quote: null,
+          expires_at: null,
+          archived_at: null,
+          archive_reason: null,
+          superseded_by: null,
+          created_at: now,
+          updated_at: now,
+        },
+      ]);
+      const ftsIds = (query: string): string[] =>
+        db
+          .query<{ id: string }, [string]>(
+            "SELECT n.id FROM memory_nodes_fts JOIN memory_nodes n ON n.num = memory_nodes_fts.rowid WHERE memory_nodes_fts MATCH ? ORDER BY n.id",
+          )
+          .all(query)
+          .map((row) => row.id);
+      expect(ftsIds('"legacy"')).toEqual(["mem_shared_v10", "mem_v10"]);
+      expect(ftsIds('"rule"')).toEqual(["mem_v10"]);
+      expect(ftsIds('"notes"')).toEqual(["mem_shared_v10"]);
+      expect(() => db.run("INSERT INTO memory_nodes_fts (memory_nodes_fts) VALUES ('integrity-check')")).not.toThrow();
+
+      expect(() => db.run("UPDATE memory_nodes SET status = 'bogus' WHERE id = 'mem_v10'")).toThrow();
+      expect(() => db.run("UPDATE memory_nodes SET confidence = 'maybe' WHERE id = 'mem_v10'")).toThrow();
+      expect(() => db.run("UPDATE memory_nodes SET origin = 'robot' WHERE id = 'mem_v10'")).toThrow();
+      expect(() => db.run("UPDATE memory_nodes SET archive_reason = 'unknown' WHERE id = 'mem_v10'")).toThrow();
+      db.run(
+        "UPDATE memory_nodes SET status = 'archived', confidence = 'inferred', origin = 'auto', archived_at = ?, archive_reason = 'manual' WHERE id = ?",
+        [now, "mem_v10"],
+      );
+      expect(
+        db
+          .query<{ status: string; confidence: string; origin: string; archive_reason: string }, []>(
+            "SELECT status, confidence, origin, archive_reason FROM memory_nodes WHERE id = 'mem_v10'",
+          )
+          .get(),
+      ).toEqual({ status: "archived", confidence: "inferred", origin: "auto", archive_reason: "manual" });
+
+      const insertSettings = (
+        scopeKey: string,
+        botId: string | null,
+        learningPaused: number | null,
+        allowSensitive: number | null,
+        provider: string | null,
+        model: string | null,
+        generation = 0,
+      ): void => {
+        db.run(
+          `INSERT INTO memory_settings
+             (scope_key, bot_id, learning_paused, allow_sensitive, memory_provider, memory_model,
+              learning_watermark, generation, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          [scopeKey, botId, learningPaused, allowSensitive, provider, model, generation, now],
+        );
+      };
+      insertSettings("global", null, 1, 0, null, null);
+      insertSettings("bot_v10", "bot_v10", 0, 1, "mock", "m", 2);
+      expect(
+        db
+          .query<{ scope_key: string; learning_paused: number; allow_sensitive: number; generation: number }, []>(
+            "SELECT scope_key, learning_paused, allow_sensitive, generation FROM memory_settings ORDER BY scope_key",
+          )
+          .all(),
+      ).toEqual([
+        { scope_key: "bot_v10", learning_paused: 0, allow_sensitive: 1, generation: 2 },
+        { scope_key: "global", learning_paused: 1, allow_sensitive: 0, generation: 0 },
+      ]);
+      expect(() => insertSettings("bot_v10", "bot_v10", null, null, null, null)).toThrow();
+      expect(() => insertSettings("global2", null, null, null, null, null)).toThrow();
+      expect(() => insertSettings("global3", "bot_v10", null, null, null, null)).toThrow();
+      expect(() => db.run("UPDATE memory_settings SET memory_provider = 'mock', memory_model = NULL WHERE scope_key = 'global'")).toThrow();
+      expect(() => db.run("UPDATE memory_settings SET learning_paused = 2 WHERE scope_key = 'global'")).toThrow();
+      expect(() => db.run("UPDATE memory_settings SET allow_sensitive = 2 WHERE scope_key = 'global'")).toThrow();
+      expect(() => db.run("UPDATE memory_settings SET generation = -1 WHERE scope_key = 'global'")).toThrow();
+      expect(() => db.run("UPDATE memory_settings SET forget_generation = -1 WHERE scope_key = 'global'")).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_settings (scope_key, bot_id, updated_at) VALUES ('ghost', 'ghost', ?)",
+          [now],
+        ),
+      ).toThrow();
+      db.run("UPDATE memory_settings SET memory_provider = 'mock', memory_model = 'm' WHERE scope_key = 'global'");
+      expect(
+        db
+          .query<{ memory_provider: string; memory_model: string }, []>(
+            "SELECT memory_provider, memory_model FROM memory_settings WHERE scope_key = 'global'",
+          )
+          .get(),
+      ).toEqual({ memory_provider: "mock", memory_model: "m" });
+
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at) VALUES ('bad_msg', 'bot_v10', 'chat_v10', 'done', 1, ?)",
+          [now],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at) VALUES ('bad_attempts', 'bot_v10', 'chat_v10', 'processed', 0, ?)",
+          [now],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at) VALUES ('missing_msg', 'bot_v10', 'chat_v10', 'processed', 1, ?)",
+          [now],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at) VALUES (NULL, 'global', 'fp_global', ?)",
+          [now],
+        ),
+      ).not.toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at) VALUES ('bot_v10', 'bot_v10', 'fp_bot', ?)",
+          [now],
+        ),
+      ).not.toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at) VALUES (NULL, 'global', 'fp_global', ?)",
+          [now],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at) VALUES ('bot_v10', 'global', 'fp_bad', ?)",
+          [now],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at) VALUES (NULL, 'bot_v10', 'fp_bad', ?)",
+          [now],
+        ),
+      ).toThrow();
+      expect(() =>
+        db.run(
+          "INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at) VALUES ('ghost', 'ghost', 'fp_bad', ?)",
+          [now],
+        ),
+      ).toThrow();
+
+      db.run(
+        `INSERT INTO memory_nodes
+           (id, bot_id, path, title, body, status, confidence, origin, source_chat_id, source_message_id, created_at, updated_at)
+         VALUES ('mem_src', 'bot_v10', 'notes', 'Source refs', 'source words', 'active', 'confirmed', 'user', 'chat_v10', 'msg_v10', ?, ?)`,
+        [now, now],
+      );
+      db.run(
+        `INSERT INTO memory_nodes
+           (id, bot_id, path, title, body, status, confidence, origin, superseded_by, created_at, updated_at)
+         VALUES ('mem_parent', 'bot_v10', 'notes', 'Parent', 'parent words', 'active', 'confirmed', 'user', NULL, ?, ?)`,
+        [now, now],
+      );
+      db.run(
+        `INSERT INTO memory_nodes
+           (id, bot_id, path, title, body, status, confidence, origin, archived_at, archive_reason, superseded_by, created_at, updated_at)
+         VALUES ('mem_child', 'bot_v10', 'notes', 'Child', 'child words', 'archived', 'inferred', 'auto', ?, 'superseded', 'mem_parent', ?, ?)`,
+        [now, now, now],
+      );
+      db.run("DELETE FROM messages WHERE id = 'msg_v10'");
+      expect(
+        db
+          .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_processed_messages WHERE message_id = 'msg_v10'")
+          .get()?.n,
+      ).toBe(0);
+      expect(
+        db
+          .query<{ source_chat_id: string | null; source_message_id: string | null }, []>(
+            "SELECT source_chat_id, source_message_id FROM memory_nodes WHERE id = 'mem_src'",
+          )
+          .get(),
+      ).toEqual({ source_chat_id: "chat_v10", source_message_id: null });
+      db.run("DELETE FROM chats WHERE id = 'chat_v10'");
+      expect(
+        db
+          .query<{ source_chat_id: string | null }, []>("SELECT source_chat_id FROM memory_nodes WHERE id = 'mem_src'")
+          .get(),
+      ).toEqual({ source_chat_id: null });
+      db.run("DELETE FROM memory_nodes WHERE id = 'mem_parent'");
+      expect(
+        db
+          .query<{ superseded_by: string | null; status: string }, []>(
+            "SELECT superseded_by, status FROM memory_nodes WHERE id = 'mem_child'",
+          )
+          .get(),
+      ).toEqual({ superseded_by: null, status: "archived" });
+
+      db.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_v11", "Second", "", "mock", "m", now, now],
+      );
+      db.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_v11", "bot_v11", "Second chat", now, now],
+      );
+      db.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn_v11", "chat_v11", "completed", "mock", "m", now, now],
+      );
+      db.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_v11", "chat_v11", "turn_v11", 1, "user", "visible", "complete", now, now],
+      );
+      db.run(
+        "INSERT INTO memory_nodes (id, bot_id, path, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["mem_v11", "bot_v11", "notes", "Cascade", "cascadeword", now, now],
+      );
+      insertSettings("bot_v11", "bot_v11", 0, 1, null, null);
+      db.run(
+        "INSERT INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ["msg_v11", "bot_v11", "chat_v11", "processed", 1, now],
+      );
+      db.run(
+        "INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at) VALUES ('bot_v11', 'bot_v11', 'fp_v11', ?)",
+        [now],
+      );
+      db.run("DELETE FROM bots WHERE id = 'bot_v11'");
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_nodes WHERE bot_id = 'bot_v11'").get()?.n).toBe(0);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_settings WHERE bot_id = 'bot_v11'").get()?.n).toBe(0);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_processed_messages WHERE bot_id = 'bot_v11'").get()?.n).toBe(0);
+      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_forgotten WHERE bot_id = 'bot_v11'").get()?.n).toBe(0);
+      expect(ftsIds('"cascadeword"')).toEqual([]);
+      expect(db.query<{ ok: number }, []>("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(() => db.run("INSERT INTO memory_nodes_fts (memory_nodes_fts) VALUES ('integrity-check')")).not.toThrow();
+      db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
