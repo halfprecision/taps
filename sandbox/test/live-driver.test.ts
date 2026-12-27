@@ -126,6 +126,19 @@ describe("verifyFixtureEndState", () => {
     expect(verifyFixtureEndState("modal-confirmation", stillOpen).ok).toBe(false);
   });
 
+  test("a dialog or listbox that is still open fails whatever role it is exposed with", () => {
+    const dialogOpen = makeSnapshot([
+      makeNode("status", "", { value: "Confirmed: confirm" }),
+      makeNode("switch", "Confirm update"),
+    ]);
+    expect(verifyFixtureEndState("modal-confirmation", dialogOpen).ok).toBe(false);
+    const listboxOpen = makeSnapshot([
+      makeNode("status", "", { value: "Selection: Pro" }),
+      makeNode("treeitem", "Pro"),
+    ]);
+    expect(verifyFixtureEndState("dropdown-selection", listboxOpen).ok).toBe(false);
+  });
+
   test("spa-list-filter-add requires selected row, count, and all buttons", () => {
     const buttons = ["Alpha report", "Beta report", "Gamma report", "New item 1"].map((name) =>
       makeNode("button", name),
@@ -136,6 +149,13 @@ describe("verifyFixtureEndState", () => {
       ...buttons,
     ]);
     expect(verifyFixtureEndState("spa-list-filter-add", pass).ok).toBe(true);
+    // Chromium reports aria-pressed buttons as toggle buttons, normalized to "switch".
+    const toggles = makeSnapshot([
+      makeNode("status", "", { value: "4 items" }),
+      makeNode("status", "", { value: "Selected: Beta report" }),
+      ...buttons.map((node) => makeNode("switch", node.name)),
+    ]);
+    expect(verifyFixtureEndState("spa-list-filter-add", toggles).ok).toBe(true);
     const missingItem = makeSnapshot([
       makeNode("status", "", { value: "4 items" }),
       makeNode("status", "", { value: "Selected: Beta report" }),

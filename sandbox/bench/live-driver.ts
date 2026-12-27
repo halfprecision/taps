@@ -40,6 +40,11 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const POLL_INTERVAL_MS = 300;
 const STABLE_DELAY_MS = 150;
 
+// Chromium exposes a button with aria-pressed as an AT-SPI toggle button, which normalizes to
+// "switch". Rows in the SPA list are such buttons.
+const PRESSABLE_ROLES = ["button", "switch"] as const;
+const SPA_INITIAL_ROWS = ["Alpha report", "Beta report", "Gamma report"] as const;
+
 function ok(detail: string): FixtureVerification {
   return { ok: true, detail };
 }
@@ -108,7 +113,7 @@ export function verifyFixtureEndState(taskId: string, snapshot: AtSpiSnapshot): 
       if (!hasStatusContaining(snapshot, "Selection: Pro")) {
         return failed(`status does not contain "Selection: Pro"; saw ${statusSummary(snapshot)}`);
       }
-      if (findNode(snapshot, { role: ["option", "listitem", "menuitem"], name: "Pro" }) !== undefined) {
+      if (findNode(snapshot, { name: "Pro" }) !== undefined) {
         return failed('option "Pro" is still visible; listbox did not close');
       }
       return ok('status contains "Selection: Pro" and option "Pro" is hidden');
@@ -117,7 +122,7 @@ export function verifyFixtureEndState(taskId: string, snapshot: AtSpiSnapshot): 
       if (!hasStatusContaining(snapshot, "Confirmed: confirm")) {
         return failed(`status does not contain "Confirmed: confirm"; saw ${statusSummary(snapshot)}`);
       }
-      if (findNode(snapshot, { role: "button", name: "Confirm update" }) !== undefined) {
+      if (findNode(snapshot, { name: "Confirm update" }) !== undefined) {
         return failed('button "Confirm update" is still visible; dialog did not close');
       }
       return ok('status contains "Confirmed: confirm" and the dialog is closed');
@@ -130,8 +135,8 @@ export function verifyFixtureEndState(taskId: string, snapshot: AtSpiSnapshot): 
       if (!hasStatusContaining(snapshot, "4 items")) {
         problems.push(`status does not contain "4 items"; saw ${statusSummary(snapshot)}`);
       }
-      for (const name of ["Alpha report", "Beta report", "Gamma report", "New item 1"]) {
-        if (findNode(snapshot, { role: "button", name }) === undefined) {
+      for (const name of [...SPA_INITIAL_ROWS, "New item 1"]) {
+        if (findNode(snapshot, { role: PRESSABLE_ROLES, name }) === undefined) {
           problems.push(`button "${name}" is missing`);
         }
       }
@@ -238,7 +243,8 @@ function captureSnapshot(ctx: FixtureContext): AtSpiSnapshot {
 }
 
 function invokeXdotool(ctx: FixtureContext, args: readonly string[]): XdotoolInvocation {
-  ctx.xdotoolActions += 1;
+  // A window search only reads state; everything else is an action.
+  if (args[0] !== "search") ctx.xdotoolActions += 1;
   const result = Bun.spawnSync(["xdotool", ...args]);
   return {
     ok: result.exitCode === 0,
@@ -494,6 +500,11 @@ function initialCondition(taskId: string, snapshot: AtSpiSnapshot): FixtureVerif
       if (findNode(snapshot, { role: "textbox", name: "Filter items" }) === undefined) {
         return failed('textbox "Filter items" is missing');
       }
+      for (const name of SPA_INITIAL_ROWS) {
+        if (findNode(snapshot, { role: PRESSABLE_ROLES, name }) === undefined) {
+          return failed(`row "${name}" is missing`);
+        }
+      }
       if (!hasStatusContaining(snapshot, "3 items")) {
         return failed(`status does not contain "3 items"; saw ${statusSummary(snapshot)}`);
       }
@@ -635,11 +646,11 @@ async function driveFixture(ctx: FixtureContext): Promise<FixtureVerification> {
         'textbox "Filter items"',
         "Beta",
       );
-      await waitForNodeAbsent(ctx, { role: "button", name: "Alpha report" }, 'button "Alpha report"');
-      await waitForNode(ctx, { role: "button", name: "Beta report" }, 'button "Beta report"');
+      await waitForNodeAbsent(ctx, { name: "Alpha report" }, 'button "Alpha report"');
+      await waitForNode(ctx, { role: PRESSABLE_ROLES, name: "Beta report" }, 'button "Beta report"');
       await clickStableNode(ctx, { role: "button", name: "Add Item" }, 'button "Add Item"');
-      await waitForNode(ctx, { role: "button", name: "New item 1" }, 'button "New item 1"');
-      await clickStableNode(ctx, { role: "button", name: "Beta report" }, 'button "Beta report"');
+      await waitForNode(ctx, { role: PRESSABLE_ROLES, name: "New item 1" }, 'button "New item 1"');
+      await clickStableNode(ctx, { role: PRESSABLE_ROLES, name: "Beta report" }, 'button "Beta report"');
       await pollSnapshot(ctx, 'status containing "Selected: Beta report"', (snapshot) => {
         if (!hasStatusContaining(snapshot, "Selected: Beta report")) {
           return failed(

@@ -132,7 +132,9 @@ if (( REMAINING_MS > 3000 )); then
   [[ "$RUNNING" == "true" ]] || fail "container stopped before idle timeout expired"
 fi
 
-DEADLINE=$((SECONDS + IDLE_TIMEOUT + 25))
+# Requests the browser makes through the egress proxy count as activity and restart the timer,
+# so allow extra time after startup.
+DEADLINE=$((SECONDS + IDLE_TIMEOUT + 45))
 RUNNING="true"
 while (( SECONDS < DEADLINE )); do
   if RUNNING="$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null)" &&
@@ -144,7 +146,7 @@ while (( SECONDS < DEADLINE )); do
   fi
   sleep 0.5
 done
-[[ "$RUNNING" == "false" ]] || fail "container did not stop within $((IDLE_TIMEOUT + 25))s"
+[[ "$RUNNING" == "false" ]] || fail "container did not stop within $((IDLE_TIMEOUT + 45))s"
 
 EXIT_CODE="$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER_NAME")"
 OOM_KILLED="$(docker inspect -f '{{.State.OOMKilled}}' "$CONTAINER_NAME")"
@@ -162,6 +164,7 @@ grep -F 'shutting down (idle_timeout)' "$HOST_TMP" >/dev/null ||
   fail "controller log did not contain 'shutting down (idle_timeout)'"
 
 echo "idle-shutdown-test: container exited after ${ELAPSED}s (timeout ${IDLE_TIMEOUT}s, exit ${EXIT_CODE}, OOMKilled ${OOM_KILLED})"
+echo "idle-shutdown-test: last /health before exit: ${LAST_HEALTH_BODY}"
 echo "idle-shutdown-test: controller log tail:"
 tail -n 20 "$HOST_TMP" || true
 echo "idle-shutdown-test: docker logs summary:"
