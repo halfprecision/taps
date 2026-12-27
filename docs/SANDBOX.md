@@ -189,13 +189,16 @@ All takeover routes require `TAPS_ADMIN_TOKEN` when configured and send
 - `GET /v1/sandbox/status` returns the current sandbox status with no secrets;
 - `POST /v1/sandbox/takeover` ensures the sandbox is running and returns a
   short-lived takeover session (`id`, raw `token`, timestamps, `ttlSeconds`,
-  `proxyPath`, `wsPath`), accepting an optional `{ "ttlSeconds": 30..3600 }`;
+  `proxyPath` pointing at `vnc.html` with the session's `path` and
+  `autoconnect=1` query parameters and no token, plus `wsPath`), accepting an
+  optional `{ "ttlSeconds": 30..3600 }`;
 - `DELETE /v1/sandbox/takeover/:id` revokes the session and closes its
   WebSockets;
 - `GET`/`HEAD` `/v1/sandbox/takeover/:id/novnc` and `/novnc/*` proxy noVNC
   assets to the container's loopback noVNC server; WebSocket upgrades on
-  `/novnc/websockify` tunnel the VNC stream through a loopback WebSocket or a
-  fixed-argv `exec` TCP-to-stdio bridge.
+  `/novnc/websockify` negotiate the `binary` subprotocol requested by noVNC and
+  tunnel the VNC stream through a loopback WebSocket or a fixed-argv `exec`
+  TCP-to-stdio bridge.
 
 Takeover tokens are random, stored only as SHA-256 hashes, bound to their
 session id and accepted from `Authorization: Bearer`, `X-Taps-Takeover-Token`,
@@ -204,9 +207,11 @@ a `?token=` query parameter that sets that cookie. Sessions expire after their
 TTL (with an unref'd sweep timer and checks on access); revocation closes open
 WebSockets with code `4001` and expiry with `4002`. Path traversal and control
 characters in proxy subpaths are rejected. While any takeover session is
-active, agent browser tools and manager browser actions fail with
-`sandbox_takeover_active` so a human and the agent never fight over the same
-desktop; they resume as soon as the session is revoked or expires.
+active, the server periodically records `human_takeover` activity so the
+in-container idle watchdog does not shut down mid-session, and agent browser
+tools and manager browser actions fail with `sandbox_takeover_active` so a
+human and the agent never fight over the same desktop; keepalive stops and
+agent actions resume as soon as the session is revoked or expires.
 
 ### Honest limitations
 

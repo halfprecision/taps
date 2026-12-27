@@ -57,6 +57,8 @@ export interface TakeoverManagerOptions {
   readonly ttlSeconds?: number;
   readonly now?: () => number;
   readonly sweepIntervalMs?: number;
+  readonly onActivity?: () => void;
+  readonly onSessionsEmpty?: () => void;
 }
 
 export type TakeoverAuthResult =
@@ -489,6 +491,8 @@ export class TakeoverManager {
   private readonly defaultTtlSeconds: number;
   private readonly now: () => number;
   private readonly sweepIntervalMs: number;
+  private readonly onActivity: (() => void) | undefined;
+  private readonly onSessionsEmpty: (() => void) | undefined;
   private readonly sessions = new Map<string, TakeoverSession>();
   private readonly bindings = new WeakMap<ServerWebSocket<TakeoverSocketData>, SocketBinding>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -498,6 +502,8 @@ export class TakeoverManager {
     this.defaultTtlSeconds = options.ttlSeconds ?? DEFAULT_TAKEOVER_TTL_SECONDS;
     this.now = options.now ?? Date.now;
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
+    this.onActivity = options.onActivity;
+    this.onSessionsEmpty = options.onSessionsEmpty;
     this.websocketHandler = {
       open: (ws) => {
         this.handleOpen(ws);
@@ -532,13 +538,14 @@ export class TakeoverManager {
     };
     this.sessions.set(id, session);
     this.ensureTimer();
+    const wsRelativePath = `v1/sandbox/takeover/${id}/novnc/websockify`;
     return {
       id,
       token,
       createdAt: new Date(createdAtMs).toISOString(),
       expiresAt: new Date(expiresAtMs).toISOString(),
       ttlSeconds,
-      proxyPath: `/v1/sandbox/takeover/${id}/novnc/vnc.html`,
+      proxyPath: `/v1/sandbox/takeover/${id}/novnc/vnc.html?path=${encodeURIComponent(wsRelativePath)}&autoconnect=1`,
       wsPath: `/v1/sandbox/takeover/${id}/novnc/websockify`,
     };
   }
@@ -731,8 +738,22 @@ export class TakeoverManager {
       const typedServer = server as unknown as Server<TakeoverSocketData>;
       const data: TakeoverSocketData = { kind: "sandbox_takeover", sessionId: id, upstream };
       const options: { data: TakeoverSocketData; headers?: Record<string, string> } = { data };
+      const upgradeHeaders: Record<string, string> = {};
       if (auth.setCookieHeader !== undefined) {
-        options.headers = { "Set-Cookie": auth.setCookieHeader };
+        upgradeHeaders["Set-Cookie"] = auth.setCookieHeader;
+      }
+      const rawProtocols = request.headers.get("sec-websocket-protocol");
+      if (rawProtocols !== null) {
+        const offered = rawProtocols
+          .split(",")
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0);
+        if (offered.some((item) => item.toLowerCase() === "binary")) {
+          upgradeHeaders["Sec-WebSocket-Protocol"] = "binary";
+        }
+      }
+      if (Object.keys(upgradeHeaders).length > 0) {
+        options.headers = upgradeHeaders;
       }
       const upgraded = typedServer.upgrade(request, options);
       if (upgraded) return undefined;
@@ -800,6 +821,7 @@ export class TakeoverManager {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;
     }
+    this.onSessionsEmpty?.();
   }
 
   private liveSession(id: string): TakeoverSession | undefined {
@@ -839,6 +861,7 @@ export class TakeoverManager {
       return;
     }
     session.sockets.add(handle);
+    this.onActivity?.();
     void dataset.upstream
       .openVncStream({
         onData: (chunk) => {
@@ -886,6 +909,7 @@ export class TakeoverManager {
       this.closeBinding(binding, 4001, "Takeover session is not active");
       return;
     }
+    this.onActivity?.();
     const data: Uint8Array | string =
       typeof message === "string" ? message : new Uint8Array(message);
     if (binding.stream !== null) {

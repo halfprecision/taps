@@ -15,6 +15,7 @@ import { MockDriver } from "./support/mock-driver.ts";
 interface ControllerState {
   healthOk: boolean;
   healthCalls: number;
+  activitySources: string[];
   snapshots: number;
   shutdownCalls: number;
   opened: string[];
@@ -31,6 +32,7 @@ function startController(): FakeController {
   const state: ControllerState = {
     healthOk: true,
     healthCalls: 0,
+    activitySources: [],
     snapshots: 0,
     shutdownCalls: 0,
     opened: [],
@@ -59,6 +61,11 @@ function startController(): FakeController {
             remainingSeconds: 280,
           },
         });
+      }
+      if (url.pathname === "/activity") {
+        const body = (await request.json()) as { source?: string };
+        state.activitySources.push(body.source ?? "");
+        return Response.json({ ok: true });
       }
       if (url.pathname === "/shutdown") {
         state.shutdownCalls += 1;
@@ -161,6 +168,7 @@ async function makeHarness(
     readonly adminToken?: string;
     readonly now?: () => number;
     readonly config?: Partial<SandboxConfig>;
+    readonly takeoverKeepaliveIntervalMs?: number;
   } = {},
 ): Promise<Harness> {
   const controller = startController();
@@ -176,6 +184,9 @@ async function makeHarness(
       ...options.config,
     },
     takeoverUpstream: new LoopbackTakeoverUpstream(novnc.baseUrl),
+    ...(options.takeoverKeepaliveIntervalMs === undefined
+      ? {}
+      : { takeoverKeepaliveIntervalMs: options.takeoverKeepaliveIntervalMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const app = createApp({
@@ -351,8 +362,17 @@ describe("sandbox takeover creation and revocation API", () => {
       expect(takeover["id"]).toMatch(/^tko_[0-9a-f]{16}$/);
       expect(takeover["token"]).toMatch(/^[0-9a-f]{64}$/);
       expect(takeover["ttlSeconds"]).toBe(300);
-      expect(String(takeover["proxyPath"])).toContain(String(takeover["id"]));
-      expect(String(takeover["wsPath"])).toContain("/novnc/websockify");
+      const proxyPath = String(takeover["proxyPath"]);
+      const proxyUrl = new URL(proxyPath, "http://127.0.0.1");
+      expect(proxyUrl.pathname).toBe(`/v1/sandbox/takeover/${String(takeover["id"])}/novnc/vnc.html`);
+      expect(proxyUrl.searchParams.get("path")).toBe(
+        `v1/sandbox/takeover/${String(takeover["id"])}/novnc/websockify`,
+      );
+      expect(proxyUrl.searchParams.get("autoconnect")).toBe("1");
+      expect(proxyPath).not.toContain(String(takeover["token"]));
+      expect(String(takeover["wsPath"])).toBe(
+        `/v1/sandbox/takeover/${String(takeover["id"])}/novnc/websockify`,
+      );
       expect(Number.isNaN(Date.parse(String(takeover["createdAt"])))).toBe(false);
       expect(Number.isNaN(Date.parse(String(takeover["expiresAt"])))).toBe(false);
       expect(
@@ -592,6 +612,26 @@ describe("takeover HTTP proxy", () => {
 });
 
 describe("takeover WebSocket proxy", () => {
+  test("negotiates the binary subprotocol requested by noVNC", async () => {
+    const h = await makeHarness();
+    try {
+      const takeover = await createTakeover(h);
+      const wsUrl =
+        `ws://127.0.0.1:${h.server.port}/v1/sandbox/takeover/${takeover.id}/novnc/websockify` +
+        `?token=${takeover.token}`;
+      const ws = new WebSocket(wsUrl, ["binary"]);
+      ws.binaryType = "arraybuffer";
+      await waitForOpen(ws);
+      expect(ws.protocol).toBe("binary");
+      const echoPromise = waitForMessage(ws);
+      ws.send("rfb");
+      expect(await echoPromise).toBe("echo:rfb");
+      ws.close();
+    } finally {
+      await h.close();
+    }
+  });
+
   test("relays frames and closes immediately on revocation with 4001", async () => {
     const h = await makeHarness();
     try {
@@ -649,6 +689,32 @@ describe("takeover WebSocket proxy", () => {
       const closed = await closePromise;
       expect(closed.code).toBe(4002);
       expect(closed.reason).toBe("Takeover session expired");
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("records human_takeover activity while active and stops after revoke", async () => {
+    const h = await makeHarness({ takeoverKeepaliveIntervalMs: 30 });
+    try {
+      expect(h.controller.state.activitySources).toEqual([]);
+      const takeover = await createTakeover(h);
+      await new Promise((resolve) => setTimeout(resolve, 110));
+      const countWhileActive = h.controller.state.activitySources.length;
+      expect(countWhileActive).toBeGreaterThanOrEqual(2);
+      expect(
+        h.controller.state.activitySources.every((source) => source === "human_takeover"),
+      ).toBe(true);
+
+      const revoke = await fetch(`${h.base}/v1/sandbox/takeover/${takeover.id}`, {
+        method: "DELETE",
+        headers: adminHeaders(h.adminToken),
+      });
+      expect(revoke.status).toBe(204);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const countAfterRevoke = h.controller.state.activitySources.length;
+      await new Promise((resolve) => setTimeout(resolve, 110));
+      expect(h.controller.state.activitySources.length).toBe(countAfterRevoke);
     } finally {
       await h.close();
     }

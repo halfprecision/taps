@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { SandboxLoopbackBridge, TYPE_DELAY_MS, typingTimeoutMs } from "../src/sandbox/bridge.ts";
 import { assertLoopbackHttpUrl, SandboxClient } from "../src/sandbox/client.ts";
+import type {
+  CommandResult,
+  ExecInContainerOptions,
+  SandboxRuntimeAdapter,
+} from "../src/sandbox/runtime.ts";
 import { SandboxError } from "../src/sandbox/types.ts";
 
 function isSandboxError(error: unknown, code?: string): boolean {
@@ -269,5 +275,91 @@ describe("SandboxClient", () => {
     await server.stop(true);
     const client = new SandboxClient({ baseUrl: `http://127.0.0.1:${port}`, timeoutMs: 200 });
     await expect(client.health()).rejects.toThrow("The sandbox request failed.");
+  });
+
+  test("scales bridge and client timeouts for maximum-length typing inputs", async () => {
+    expect(typingTimeoutMs(2048)).toBeGreaterThan(2048 * TYPE_DELAY_MS);
+    expect(typingTimeoutMs(1000)).toBeGreaterThan(1000 * TYPE_DELAY_MS);
+
+    const execCalls: Array<{ argv: readonly string[]; timeoutMs: number | undefined }> = [];
+    const fakeAdapter = {
+      execInContainer: async (
+        _runtime: string,
+        _container: string,
+        argv: readonly string[],
+        options?: ExecInContainerOptions,
+      ): Promise<CommandResult> => {
+        execCalls.push({ argv, timeoutMs: options?.timeoutMs });
+        if (argv[0] === "xdotool" && argv[1] === "search") {
+          return {
+            exitCode: 0,
+            stdout: new TextEncoder().encode("12345\n"),
+            stderr: new Uint8Array(0),
+          };
+        }
+        return {
+          exitCode: 0,
+          stdout: new TextEncoder().encode('{"ok":true}'),
+          stderr: new Uint8Array(0),
+        };
+      },
+    } as unknown as SandboxRuntimeAdapter;
+
+    const bridge = new SandboxLoopbackBridge({
+      runtime: "docker",
+      containerName: "taps-sandbox",
+      adapter: fakeAdapter,
+    });
+    try {
+      const client = new SandboxClient({
+        baseUrl: bridge.url,
+        authToken: bridge.token,
+        timeoutMs: 2000,
+      });
+      const longUrl = `https://example.com/${"a".repeat(2020)}`;
+      expect(longUrl.length).toBe(2040);
+      await client.openUrl(longUrl);
+      const longText = "x".repeat(1000);
+      await client.act({ action: "type", text: longText });
+
+      const typeCalls = execCalls.filter((call) => call.argv[0] === "xdotool" && call.argv[1] === "type");
+      expect(typeCalls).toHaveLength(2);
+      expect(typeCalls[0]?.argv).toContain(String(TYPE_DELAY_MS));
+      expect(typeCalls[0]?.timeoutMs).toBe(typingTimeoutMs(longUrl.length));
+      expect(typeCalls[1]?.argv).toContain(String(TYPE_DELAY_MS));
+      expect(typeCalls[1]?.timeoutMs).toBe(typingTimeoutMs(longText.length));
+    } finally {
+      await bridge.stop();
+    }
+
+    const slowServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        if (url.pathname === "/browser/open") {
+          const body = (await request.json()) as { url: string };
+          return Response.json({ ok: true, url: body.url });
+        }
+        return Response.json({ ok: true, action: "type" });
+      },
+    });
+    try {
+      const shortClient = new SandboxClient({
+        baseUrl: `http://127.0.0.1:${slowServer.port}`,
+        timeoutMs: 30,
+      });
+      await expect(shortClient.openUrl("https://example.com/slow")).resolves.toEqual({
+        ok: true,
+        url: "https://example.com/slow",
+      });
+      await expect(shortClient.act({ action: "type", text: "hello" })).resolves.toEqual({
+        ok: true,
+        action: "type",
+      });
+    } finally {
+      await slowServer.stop(true);
+    }
   });
 });

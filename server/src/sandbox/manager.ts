@@ -35,6 +35,7 @@ export interface SandboxManagerOptions {
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly healthTimeoutMs?: number | undefined;
   readonly healthPollIntervalMs?: number | undefined;
+  readonly takeoverKeepaliveIntervalMs?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -87,6 +88,7 @@ export class SandboxManager {
   private readonly dnsLookup: DnsLookupFn | undefined;
   private readonly healthTimeoutMs: number;
   private readonly healthPollIntervalMs: number;
+  private readonly takeoverKeepaliveIntervalMs: number;
   private readonly takeover: TakeoverManager;
   private readonly now: () => number;
   private state: SandboxState;
@@ -98,6 +100,8 @@ export class SandboxManager {
   private client: SandboxClient | null = null;
   private bridge: SandboxLoopbackBridge | null = null;
   private currentRuntime: DetectedSandboxRuntime | null = null;
+  private takeoverKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private lastTakeoverActivityAtMs = 0;
 
   constructor(options: SandboxManagerOptions) {
     this.config = options.config;
@@ -113,10 +117,21 @@ export class SandboxManager {
     this.dnsLookup = options.dnsLookup;
     this.healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
     this.healthPollIntervalMs = options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
+    const defaultKeepaliveMs = Math.max(
+      2_000,
+      Math.min(30_000, Math.floor((options.config.idleTimeoutSeconds * 1000) / 3)),
+    );
+    this.takeoverKeepaliveIntervalMs = options.takeoverKeepaliveIntervalMs ?? defaultKeepaliveMs;
     this.now = options.now ?? Date.now;
     this.takeover = new TakeoverManager({
       ttlSeconds: options.config.takeoverTtlSeconds,
       now: this.now,
+      onActivity: () => {
+        this.touchTakeoverActivity();
+      },
+      onSessionsEmpty: () => {
+        this.stopTakeoverKeepalive();
+      },
     });
     this.state = this.enabled ? "stopped" : "disabled";
   }
@@ -479,7 +494,49 @@ export class SandboxManager {
     signal?: AbortSignal,
   ): Promise<CreatedTakeoverSession> {
     await this.ensureRunning(signal);
-    return this.takeover.create(options);
+    const created = this.takeover.create(options);
+    this.startTakeoverKeepalive();
+    return created;
+  }
+
+  private recordTakeoverActivityNow(): void {
+    const client = this.client ?? this.externalClient;
+    if (client === undefined) return;
+    this.lastTakeoverActivityAtMs = this.now();
+    void client.recordActivity("human_takeover").catch(() => {
+      // Best-effort keepalive while a human takeover session is active.
+    });
+  }
+
+  private touchTakeoverActivity(): void {
+    if (!this.takeover.hasActive()) {
+      this.stopTakeoverKeepalive();
+      return;
+    }
+    const minGapMs = Math.min(2_000, Math.max(10, Math.floor(this.takeoverKeepaliveIntervalMs / 2)));
+    if (this.now() - this.lastTakeoverActivityAtMs < minGapMs) return;
+    this.recordTakeoverActivityNow();
+  }
+
+  private startTakeoverKeepalive(): void {
+    this.recordTakeoverActivityNow();
+    if (this.takeoverKeepaliveTimer !== null) return;
+    const timer = setInterval(() => {
+      if (!this.takeover.hasActive()) {
+        this.stopTakeoverKeepalive();
+        return;
+      }
+      this.recordTakeoverActivityNow();
+    }, this.takeoverKeepaliveIntervalMs) as ReturnType<typeof setInterval> & { unref?: () => void };
+    timer.unref?.();
+    this.takeoverKeepaliveTimer = timer;
+  }
+
+  private stopTakeoverKeepalive(): void {
+    if (this.takeoverKeepaliveTimer !== null) {
+      clearInterval(this.takeoverKeepaliveTimer);
+      this.takeoverKeepaliveTimer = null;
+    }
   }
 
   revokeTakeover(id: string): boolean {
@@ -518,6 +575,7 @@ export class SandboxManager {
 
   private async doStop(): Promise<void> {
     const wasUnavailable = this.state === "unavailable";
+    this.stopTakeoverKeepalive();
     this.takeover.revokeAll();
     if (this.startPromise !== null) {
       try {

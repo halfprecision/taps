@@ -1,4 +1,5 @@
 import { isRecord } from "../domain/blocks.ts";
+import { typingTimeoutMs } from "./bridge.ts";
 import type {
   AtSpiSnapshot,
   BrowserActRequest,
@@ -93,16 +94,18 @@ export class SandboxClient {
     body: unknown,
     signal: AbortSignal | undefined,
     maxBytes: number,
+    timeoutMsOverride?: number,
   ): Promise<RawResponse> {
     const url = `${this.baseUrl}${path}`;
     assertLoopbackHttpUrl(url);
     const controller = new AbortController();
     let timedOut = false;
     let callerAborted = false;
+    const effectiveTimeoutMs = timeoutMsOverride ?? this.timeoutMs;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, this.timeoutMs);
+    }, effectiveTimeoutMs);
     timer.unref?.();
     const onCallerAbort = (): void => {
       callerAborted = true;
@@ -241,7 +244,14 @@ export class SandboxClient {
   }
 
   async openUrl(url: string, signal?: AbortSignal): Promise<{ ok: true; url: string }> {
-    const response = await this.request("POST", "/browser/open", { url }, signal, this.maxJsonBytes);
+    const response = await this.request(
+      "POST",
+      "/browser/open",
+      { url },
+      signal,
+      this.maxJsonBytes,
+      Math.max(this.timeoutMs, typingTimeoutMs(url.length) + 10_000),
+    );
     const parsed = parseJsonObject(response.bytes);
     if (parsed["ok"] !== true || typeof parsed["url"] !== "string") {
       throw new SandboxError("sandbox_request_failed", "The sandbox returned an unexpected browser response.");
@@ -299,7 +309,18 @@ export class SandboxClient {
   }
 
   async act(action: BrowserActRequest, signal?: AbortSignal): Promise<BrowserActResult> {
-    const response = await this.request("POST", "/browser/act", action, signal, this.maxJsonBytes);
+    const timeoutMsOverride =
+      action.action === "type" && action.text !== undefined
+        ? Math.max(this.timeoutMs, typingTimeoutMs(action.text.length) + 5_000)
+        : undefined;
+    const response = await this.request(
+      "POST",
+      "/browser/act",
+      action,
+      signal,
+      this.maxJsonBytes,
+      timeoutMsOverride,
+    );
     const parsed = parseJsonObject(response.bytes);
     if (parsed["ok"] !== true) {
       throw new SandboxError("sandbox_request_failed", "The sandbox returned an unexpected browser response.");

@@ -32,6 +32,11 @@ const ACTIONS: readonly BrowserActAction[] = [
 ];
 const DIRECTIONS: readonly BrowserScrollDirection[] = ["up", "down", "left", "right"];
 const KEY_PATTERN = /^[A-Za-z0-9_+:-]{1,64}$/;
+export const TYPE_DELAY_MS = 10;
+
+export function typingTimeoutMs(charCount: number): number {
+  return Math.max(10_000, charCount * TYPE_DELAY_MS * 2 + 10_000);
+}
 
 const PY_SNAPSHOT_META = [
   "import json,struct,sys",
@@ -394,9 +399,9 @@ export class SandboxLoopbackBridge {
       timeoutMs: 5000,
     });
     await this.execOk(
-      ["xdotool", "type", "--delay", "20", "--clearmodifiers", "--", rawUrl],
+      ["xdotool", "type", "--delay", String(TYPE_DELAY_MS), "--clearmodifiers", "--", rawUrl],
       DISPLAY_ENV,
-      { timeoutMs: 10_000 },
+      { timeoutMs: typingTimeoutMs(rawUrl.length) },
     );
     await this.execOk(["xdotool", "key", "--clearmodifiers", "Return"], DISPLAY_ENV, {
       timeoutMs: 5000,
@@ -526,9 +531,9 @@ export class SandboxLoopbackBridge {
         throw new BridgeError(400, "invalid_request");
       }
       await this.execOk(
-        ["xdotool", "type", "--delay", "20", "--clearmodifiers", "--", text],
+        ["xdotool", "type", "--delay", String(TYPE_DELAY_MS), "--clearmodifiers", "--", text],
         DISPLAY_ENV,
-        { timeoutMs: 10_000 },
+        { timeoutMs: typingTimeoutMs(text.length) },
       );
     } else if (action === "key") {
       const key = body["key"];
