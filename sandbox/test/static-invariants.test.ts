@@ -33,6 +33,45 @@ describe("sandbox static invariants", () => {
     }
   });
 
+  test("live driver and host scripts contain no forbidden flags or action APIs", () => {
+    const actionApis = ["do" + "Action", "query" + "Action"];
+    const files = [
+      ["bench/live-driver.ts", readSandboxFile("bench/live-driver.ts")],
+      ["scripts/live-benchmark.sh", readSandboxFile("scripts/live-benchmark.sh")],
+      ["scripts/idle-shutdown-test.sh", readSandboxFile("scripts/idle-shutdown-test.sh")],
+    ] as const;
+    for (const file of files) {
+      for (const flag of FORBIDDEN_FLAGS) {
+        expect(file[1]).not.toContain(flag);
+      }
+      for (const api of actionApis) {
+        expect(file[1]).not.toContain(api);
+      }
+    }
+  });
+
+  test("live benchmark and idle scripts keep every smoke-test hardening flag", () => {
+    const smoke = readSandboxFile("scripts/smoke-test.sh");
+    const hardeningFlags = [
+      "--user 10001:10001",
+      "--read-only",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges:true",
+      '--security-opt="seccomp=${SECCOMP_PROFILE}"',
+      "--shm-size=512m",
+      "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777",
+      "--tmpfs /home/taps:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700",
+      "--memory=2g",
+      "--cpus=2",
+      "--pids-limit=512",
+    ];
+    for (const flag of hardeningFlags) {
+      expect(smoke).toContain(flag);
+      expect(readSandboxFile("scripts/live-benchmark.sh")).toContain(flag);
+      expect(readSandboxFile("scripts/idle-shutdown-test.sh")).toContain(flag);
+    }
+  });
+
   test("Dockerfile uses Debian slim, drops to non-root taps, and uses tini entrypoint", () => {
     expect(dockerfile).toContain("FROM debian:bookworm-slim");
     expect(dockerfile).toContain("chromium");

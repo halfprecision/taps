@@ -76,12 +76,40 @@ Phase 3 `taps-server` will reach this local-only interface through an authentica
 
 `sandbox/bench/` evaluates how the next browser driver should interact with Chromium without CDP:
 
-- **AT-SPI2 extraction**: `atspi-dump.py` walks the live accessibility tree through `pyatspi` or reads a raw tree JSON with `--from-json`. `atspi-normalizer.ts` normalizes roles, filters hidden and zero-size nodes, recurses through generic containers including shadow content, assigns deterministic IDs, computes centers, truncates long text, and produces both JSON and a compact one-line-per-node summary with a token estimate.
+- **AT-SPI2 extraction**: `atspi-dump.py` walks the live accessibility tree through `pyatspi` or reads a raw tree JSON with `--from-json`. `atspi-normalizer.ts` normalizes roles (including status and search-box aliases), filters hidden and zero-size nodes, retains named landmarks and populated status nodes, recurses through generic containers including shadow content, assigns deterministic IDs, computes centers, truncates long text, and produces both JSON and a compact one-line-per-node summary with a token estimate.
 - **Fixtures**: five self-contained pages under `sandbox/bench/fixtures/` cover a registration form, native and ARIA dropdowns, an accessible modal, a dynamic SPA list, and open Shadow DOM ARIA controls. They contain no external URLs.
-- **Modes**: `hybrid_atspi_vision` combines the AT-SPI2 snapshot with screenshots and `xdotool`, while `screenshot_only` uses screenshots alone for control.
-- **Runner**: `run-bench.ts` serves fixtures strictly on `127.0.0.1` using an ephemeral port and never enables production policy exceptions. `--mode dry-run` validates all fixtures and produces deterministic synthetic metrics; `--mode live` checks for `DISPLAY`, `xdotool`, `scrot`, and the Python capture script, then runs a capture probe.
-- **Reporting**: `tasks.ts` summarizes per-mode success rate, duration, steps, attempts, and tokens, and renders Markdown using the structure in `REPORT_TEMPLATE.md`.
+- **Modes**: `hybrid_atspi_vision` combines the AT-SPI2 snapshot with screenshots and `xdotool`; `screenshot_only` appears in dry-run comparison output only.
+- **Runner**: `run-bench.ts` supports `--mode dry-run|live`, `--json`, and `--artifacts-dir <path>` (or `TAPS_BENCH_ARTIFACTS_DIR`). `--mode dry-run` validates all fixtures on loopback and produces deterministic synthetic metrics. `--mode live` runs `live-driver.ts`, which checks for `DISPLAY`, `xdotool`, `scrot`, `python3`, and `atspi-dump.py`, drives all five fixtures sequentially inside the container with AT-SPI2 tree snapshots, `xdotool` input, and `scrot` PNG screenshots, verifies post-action states, and writes `benchmark-report.json` and `benchmark-report.md` when an artifacts directory is provided. Live mode emits only `hybrid_atspi_vision` results from a scripted driver (not a model), records real `xdotool` action counts and zero output tokens, and exits non-zero if any fixture fails.
+- **Reporting**: `tasks.ts` summarizes per-mode success rate, duration, steps, attempts, and tokens, renders Markdown using the structure in `REPORT_TEMPLATE.md`, and adds a `Live hybrid-control details` table when live fields are present.
+
+### Host-side benchmark and idle-shutdown checks
+
+- `sandbox/scripts/live-benchmark.sh [image] [artifacts-dir]` starts a hardened container with the same flags as `smoke-test.sh`, waits for controller `/health` and AT-SPI2 Chromium registration, runs `run-bench.ts --mode live --artifacts-dir /tmp/bench-artifacts` inside the container, copies artifacts out with `docker exec ... tar` (even on failure), and prints the Markdown report plus a JSON summary block delimited by `BENCHMARK_JSON_BEGIN` and `BENCHMARK_JSON_END`.
+- `sandbox/scripts/idle-shutdown-test.sh [image] [idle-timeout-seconds]` starts a hardened container with a short idle timeout, follows `/tmp/taps-controller.log` from outside, checks `/health` and that the container stays running before the timeout, waits for automatic shutdown, and requires exit code `0`, `OOMKilled=false`, elapsed time at least the timeout, and the controller log line `shutting down (idle_timeout)`.
+
+### Measured results
+
+One [CI run](https://github.com/halfprecision/taps/actions/runs/52157819203/job/161283465886) on `ubuntu-latest`, 2026-12-27, on commit `8cc1d82`. All five fixtures passed:
+
+| Fixture | AT-SPI nodes | xdotool actions | Elapsed (ms) | Verified end state |
+| --- | ---: | ---: | ---: | --- |
+| `01-form.html` | 26 | 12 | 7148 | Registration status names the typed name, email, and admin role |
+| `02-dropdown.html` | 25 | 10 | 4760 | Status reads "Selection: Pro" and the listbox is closed |
+| `03-modal.html` | 25 | 9 | 5055 | Status reads "Confirmed: confirm" and the dialog is closed |
+| `04-spa-list.html` | 30 | 12 | 6830 | Beta selected, 4 items, all four rows visible |
+| `05-shadow-aria.html` | 23 | 10 | 4951 | Switch checked, volume 50, Activity tab selected |
+
+Node counts are the largest single snapshot and include the browser's own toolbar. Actions count `xdotool` input and window commands, not window searches. The driver is scripted, so these numbers show that the control path works; they say nothing about how well a model would choose its actions, and there is no `screenshot_only` comparison yet.
+
+In the same run, a container with a 10-second idle timeout exited by itself with code 0 after 22 seconds, logging `idle_timeout`.
+
+Findings for the browser driver:
+
+- A button with `aria-pressed` is exposed as an AT-SPI toggle button and normalizes to `switch`, the same as `role="switch"`. Match pressable controls by name and accept both roles; check that something is gone by name alone.
+- Status regions have no accessible name. Their text is in the value.
+- Open Shadow DOM controls appear with correct names, states, and screen coordinates, without special handling.
+- Requests Chromium makes on its own go through the egress proxy and count as activity. In the run above, 9 requests in roughly the first 10 seconds restarted the timer, which is why a 10-second timeout took 22 seconds. Real idle time can therefore be longer than the configured timeout.
 
 ## CI workflow and live smoke test
 
-`.github/workflows/sandbox.yml` runs on `ubuntu-latest` for changes under `sandbox/` and the workflow file itself. The `check` job installs Bun dependencies and runs lint, typecheck, unit tests, shell syntax checks, and the Python syntax check for `atspi-dump.py`. The `smoke` job builds the hardened container image and runs `sandbox/scripts/smoke-test.sh` against it to verify the non-root user, read-only root filesystem, controller health, loopback-only bindings, AT-SPI2 fixture extraction, PNG screenshot capture, egress blocking, and clean SIGTERM shutdown.
+`.github/workflows/sandbox.yml` runs on `ubuntu-latest` for changes under `sandbox/` and the workflow file itself. The `check` job installs Bun dependencies and runs lint, typecheck, unit tests, shell syntax checks for all sandbox scripts, and the Python syntax check for `atspi-dump.py`. The `smoke` job builds the hardened container image and runs `sandbox/scripts/smoke-test.sh`, the live Phase 2 browser-control benchmark (`live-benchmark.sh`), uploads benchmark artifacts, and verifies automatic idle-watchdog shutdown with `idle-shutdown-test.sh`.

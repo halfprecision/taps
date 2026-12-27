@@ -59,6 +59,11 @@ const ROLE_ALIASES: Readonly<Record<string, string>> = {
   dialog: "dialog",
   alert: "dialog",
   heading: "heading",
+  "status bar": "status",
+  statusbar: "status",
+  status: "status",
+  "search box": "textbox",
+  searchbox: "textbox",
 };
 
 const INTERACTIVE_ROLES = new Set([
@@ -143,18 +148,20 @@ export function normalizeAtSpiTree(root: RawAtSpiNode, options: NormalizeOptions
     const states = normalizeStates(rawStates);
     const bounds = readBounds(node.bounds);
     const baseName = typeof node.name === "string" ? node.name.trim() : "";
+    const rawValue = typeof node.value === "string" ? node.value.trim() : "";
 
     const explicitHidden = states.includes("hidden") || states.includes("invisible");
     const hasVisibleState = states.includes("visible") || states.includes("showing");
     const visibilityOk =
       !explicitHidden && (!requireVisible || !statesPresent || hasVisibleState);
     const isInteractive = INTERACTIVE_ROLES.has(role);
-    const isNamedLandmark = (role === "heading" || role === "dialog") && baseName !== "";
+    const isNamedLandmark =
+      ((role === "heading" || role === "dialog") && baseName !== "") ||
+      (role === "status" && (baseName !== "" || rawValue !== ""));
     const eligible = bounds !== null && visibilityOk && (isInteractive || isNamedLandmark);
 
     if (eligible && bounds !== null) {
       const name = baseName.slice(0, maxNameLength);
-      const rawValue = typeof node.value === "string" ? node.value.trim() : "";
       const value = rawValue === "" ? undefined : rawValue.slice(0, maxValueLength);
       const normalized: NormalizedNode = {
         id: `n${nodes.length + 1}`,

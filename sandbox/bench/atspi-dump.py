@@ -29,6 +29,11 @@ ROLE_ALIASES = {
     "dialog": "dialog",
     "alert": "dialog",
     "heading": "heading",
+    "status bar": "status",
+    "statusbar": "status",
+    "status": "status",
+    "search box": "textbox",
+    "searchbox": "textbox",
 }
 
 INTERACTIVE_ROLES = {
@@ -137,13 +142,16 @@ def normalize_tree(
             (not require_visible) or (not states_present) or has_visible_state
         )
         is_interactive = role in INTERACTIVE_ROLES
-        is_named_landmark = role in ("heading", "dialog") and base_name != ""
+        raw_value = node.get("value")
+        trimmed_value = raw_value.strip() if isinstance(raw_value, str) else ""
+        is_named_landmark = (
+            (role in ("heading", "dialog") and base_name != "")
+            or (role == "status" and (base_name != "" or trimmed_value != ""))
+        )
         eligible = bounds is not None and visibility_ok and (is_interactive or is_named_landmark)
 
         if eligible and bounds is not None:
             name = base_name[:max_name_length]
-            raw_value = node.get("value")
-            trimmed_value = raw_value.strip() if isinstance(raw_value, str) else ""
             entry: dict[str, Any] = {
                 "id": f"n{len(nodes) + 1}",
                 "role": role,
@@ -281,6 +289,29 @@ def fetch_live_tree(app_substring: str, max_depth: int, max_nodes: int) -> tuple
 
     counter = 0
 
+    def collect_descendant_text(node: dict[str, Any]) -> list[str]:
+        texts: list[str] = []
+        children = node.get("children")
+        if not isinstance(children, list):
+            return texts
+        for child in children:
+            if not isinstance(child, dict):
+                continue
+            child_role = child.get("role")
+            cleaned = ""
+            if isinstance(child_role, str):
+                cleaned = re.sub(r"[_-]+", " ", child_role.strip().lower())
+                cleaned = re.sub(r"\s+", " ", cleaned)
+            if cleaned in ("static", "static text", "label", "text"):
+                name = child.get("name")
+                if isinstance(name, str) and name.strip():
+                    texts.append(name.strip())
+                value_text = child.get("value")
+                if isinstance(value_text, str) and value_text.strip():
+                    texts.append(value_text.strip())
+            texts.extend(collect_descendant_text(child))
+        return texts
+
     def build_raw(accessible: Any, depth: int) -> dict[str, Any]:
         nonlocal counter
         counter += 1
@@ -298,9 +329,21 @@ def fetch_live_tree(app_substring: str, max_depth: int, max_nodes: int) -> tuple
         try:
             text = accessible.queryText()
             if text.characterCount > 0:
-                value = text.getText(0, min(text.characterCount, 500)) or ""
+                extracted = text.getText(0, min(text.characterCount, 500)) or ""
+                value = extracted.replace("\ufffc", "").strip()
         except Exception:
             pass
+        if not value:
+            try:
+                current = accessible.queryValue().currentValue
+                if isinstance(current, (int, float)) and not isinstance(current, bool):
+                    numeric = float(current)
+                    if math.isfinite(numeric):
+                        value = str(int(numeric)) if numeric == int(numeric) else str(current)
+                elif isinstance(current, str):
+                    value = current.replace("\ufffc", "").strip()
+            except Exception:
+                pass
         bounds = None
         try:
             extents = accessible.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
@@ -334,6 +377,15 @@ def fetch_live_tree(app_substring: str, max_depth: int, max_nodes: int) -> tuple
                     continue
                 if child is not None:
                     raw["children"].append(build_raw(child, depth + 1))
+        if not value and isinstance(role, str):
+            cleaned_role = re.sub(r"[_-]+", " ", role.strip().lower())
+            cleaned_role = re.sub(r"\s+", " ", cleaned_role)
+            if normalize_role(role) == "status" or cleaned_role in ("status bar", "statusbar", "status"):
+                if not name.strip():
+                    collected = collect_descendant_text(raw)
+                    if collected:
+                        value = " ".join(dict.fromkeys(collected))
+                        raw["value"] = value
         return raw
 
     app_name = app_substring
