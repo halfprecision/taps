@@ -477,3 +477,12 @@ yet.
 The connector catalogue is in the app; it shows no sample data as real. The
 connector logos belong to their owners and are used only to identify the listed
 services; connecting from the app is not available yet.
+
+`ApprovalsModel` lists pending approvals for the assistant, follows approval
+events on the task stream while the shell is on screen and answers cards
+(one-tap only for a normal, uncut action; permanent, choice, cut and unknown
+cards open a sheet where closing or swiping never answers). Approval cards sit
+above the chat composer and in Tasks, an answered card leaves one record line
+in the chat, and answered ids never come back from a late list reply
+or event. Connector rows carry their approval mode (`changes` by default) and
+the app can change it for managed and config connectors without reconnecting.

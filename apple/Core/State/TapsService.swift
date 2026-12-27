@@ -37,6 +37,8 @@ public protocol TapsService: AssistantService {
     func cancelTask(id: String) async throws -> TaskRecord
     func streamTaskEvents(id: String) async throws -> TaskEventStream
     func streamAllTaskEvents(botId: String?) async throws -> TaskEventStream
+    func listApprovals(botId: String?, status: ApprovalStatus?, limit: Int?) async throws -> [Approval]
+    func answerApproval(id: String, _ answer: ApprovalAnswer) async throws -> Approval
 }
 
 extension TapsClient: TapsService {}

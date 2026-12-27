@@ -118,8 +118,14 @@ struct MessageRow: View {
             }
         case .status(let state, let text):
             MessageStatusLine(state: state, text: text)
-        case .approval(_, let title, let state):
-            MessageApprovalLine(title: title, state: state)
+        case .approval(_, let title, let state, let answeredAt, let outcome, let choice):
+            ApprovalRecordLine(
+                title: title,
+                state: state,
+                answeredAt: answeredAt,
+                outcome: outcome,
+                choice: choice
+            )
         case .image(let reference):
             MessageAttachmentLine(reference: reference, symbolName: "photo")
         case .file(let reference):
@@ -254,47 +260,6 @@ private struct MessageAttachmentLine: View {
                 .font(TypeToken.secondary.font)
                 .foregroundStyle(Palette.textHint.color)
                 .fixedSize(horizontal: true, vertical: false)
-        }
-    }
-}
-
-private struct MessageApprovalLine: View {
-    let title: String
-    let state: MessageBlock.ApprovalState
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbolName)
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(Palette.textSecondary.color)
-            Text(title)
-                .font(TypeToken.secondary.font)
-                .foregroundStyle(Palette.textPrimary.color)
-            Text(stateText)
-                .font(TypeToken.secondary.font)
-                .foregroundStyle(Palette.textSecondary.color)
-        }
-    }
-
-    private var symbolName: String {
-        switch state {
-        case .pending:
-            return "hand.raised"
-        case .approved:
-            return "checkmark.circle"
-        case .denied:
-            return "xmark.circle"
-        }
-    }
-
-    private var stateText: String {
-        switch state {
-        case .pending:
-            return "Waiting for you"
-        case .approved:
-            return "Approved"
-        case .denied:
-            return "Declined"
         }
     }
 }

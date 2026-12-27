@@ -129,7 +129,7 @@ struct SessionModelTests {
         #expect(cut.hasSuffix("…"))
     }
 
-    @Test func pendingDecisionIsTheNewestPendingApprovalInTheMainChat() async {
+    @Test func pendingDecisionIsTheOldestPendingApproval() async {
         let bot = fixtureBot(id: "b1")
         let main = fixtureChat(id: "main", botId: "b1", title: "Main chat")
         let service = FakeTapsService(
@@ -137,38 +137,31 @@ struct SessionModelTests {
             bots: [bot],
             chats: ["b1": [main]]
         )
-        let messages = [
-            fixtureMessage(
-                id: "m1",
+        service.approvals.setApprovals([
+            fixtureApproval(
+                id: "a2",
                 chatId: "main",
-                seq: 1,
-                role: .assistant,
-                blocks: [.approval(approvalId: "a1", title: "Old", state: .pending)]
+                title: "Newer",
+                createdAt: testDate(200)
             ),
-            fixtureMessage(
-                id: "m2",
+            fixtureApproval(
+                id: "a1",
                 chatId: "main",
-                seq: 2,
-                role: .assistant,
-                blocks: [.approval(approvalId: "a2", title: "Approved", state: .approved)]
+                title: "Older",
+                createdAt: testDate(100)
             ),
-            fixtureMessage(
-                id: "m3",
+            fixtureApproval(
+                id: "a3",
                 chatId: "main",
-                seq: 3,
-                role: .assistant,
-                blocks: [
-                    .status(state: .info, text: "Doing work"),
-                    .approval(approvalId: "a3", title: "New", state: .pending),
-                ]
+                title: "Middle",
+                createdAt: testDate(150)
             ),
-        ]
-        let script = PageScript(pages: [fixturePage(messages)])
-        service.setMessagesHandler(script.handler())
+        ])
         let session = makeSession(service: service, bot: bot, main: main)
-        await session.mainChat.load()
+        #expect(session.pendingDecision == nil)
+        await session.approvals.load()
         #expect(
-            session.pendingDecision == PendingDecision(approvalId: "a3", title: "New")
+            session.pendingDecision == PendingDecision(approvalId: "a1", title: "Older")
         )
     }
 
@@ -180,25 +173,12 @@ struct SessionModelTests {
             bots: [bot],
             chats: ["b1": [main]]
         )
-        let messages = [
-            fixtureMessage(
-                id: "m1",
-                chatId: "main",
-                seq: 1,
-                role: .assistant,
-                blocks: [.approval(approvalId: "a1", title: "Done", state: .denied)]
-            ),
-            fixtureMessage(
-                id: "m2",
-                chatId: "main",
-                seq: 2,
-                role: .user,
-                blocks: [.text("Hi")]
-            ),
-        ]
-        service.setMessagesHandler(PageScript(pages: [fixturePage(messages)]).handler())
+        service.approvals.setApprovals([
+            fixtureApproval(id: "a1", status: .approved),
+            fixtureApproval(id: "a2", status: .denied),
+        ])
         let session = makeSession(service: service, bot: bot, main: main)
-        await session.mainChat.load()
+        await session.approvals.load()
         #expect(session.pendingDecision == nil)
     }
 

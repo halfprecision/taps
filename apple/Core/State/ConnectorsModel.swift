@@ -163,6 +163,42 @@ public final class ConnectorsModel {
         }
     }
 
+    @discardableResult
+    public func setApproval(id: String, mode: ConnectorApprovalMode) async -> Connector? {
+        guard !isWorking else {
+            return nil
+        }
+        if listing?.canManageConnectors == false {
+            problem = Self.readOnlyProblem
+            return nil
+        }
+        guard let token = makeWriteToken() else {
+            return nil
+        }
+        isWorking = true
+        problem = nil
+        defer {
+            isWorking = false
+        }
+        do {
+            let updated = try await service.updateConnector(
+                id: id,
+                ConnectorPatch(approval: mode),
+                adminToken: token.sent
+            )
+            finishTokenSuccess(token)
+            putConnector(updated, appendIfMissing: false)
+            await load()
+            return updated
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                return nil
+            }
+            await handleFailure(error, token: token)
+            return nil
+        }
+    }
+
     public func delete(_ connector: Connector) async -> Bool {
         guard !isWorking else {
             return false

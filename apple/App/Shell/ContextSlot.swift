@@ -7,10 +7,14 @@ struct ChatComposer: View {
     let onAddPicture: (() -> Void)?
     var onPlusFrame: ((CGRect) -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        let approvals = model.chat.map { session.approvals.pending(chatId: $0.id) } ?? []
         VStack(spacing: 8) {
-            if let decision = session.pendingDecision {
-                DecisionCard(decision: decision)
+            if !approvals.isEmpty {
+                ApprovalBar(approvals: approvals, session: session)
+                    .transition(.opacity)
             }
             MessageField(
                 model: model,
@@ -18,6 +22,7 @@ struct ChatComposer: View {
                 onPlusFrame: onPlusFrame
             )
         }
+        .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: approvals.map(\.id))
         .padding(.horizontal, Metrics.controlMargin)
     }
 }
@@ -45,9 +50,14 @@ struct ContextSlot: View {
                     )
                 }
             case .tasks:
-                if let decision = session.pendingDecision {
-                    DecisionCard(decision: decision)
+                let items = approvalBarItems(
+                    session: session,
+                    openTaskId: app.navigation.openTaskId
+                )
+                if !items.isEmpty {
+                    ApprovalBar(approvals: items, session: session)
                         .padding(.horizontal, Metrics.controlMargin)
+                        .transition(.opacity)
                 }
             case .pages:
                 EmptyView()

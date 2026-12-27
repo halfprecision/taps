@@ -170,13 +170,15 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
     case failed(TaskListItem)
     case canceled(TaskListItem)
     case progress(taskId: String, botId: String, chatId: String?, event: TaskEventRecord)
+    case approvalCreated(Approval)
+    case approvalUpdated(Approval)
     case unknown(type: String)
 
     public var isTerminal: Bool {
         switch self {
         case .completed, .failed, .canceled:
             return true
-        case .created, .updated, .progress, .unknown:
+        case .created, .updated, .progress, .approvalCreated, .approvalUpdated, .unknown:
             return false
         }
     }
@@ -189,7 +191,7 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
              .failed(let item),
              .canceled(let item):
             return item
-        case .progress, .unknown:
+        case .progress, .approvalCreated, .approvalUpdated, .unknown:
             return nil
         }
     }
@@ -201,6 +203,7 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
         case botId
         case chatId
         case event
+        case approval
     }
 
     public init(from decoder: Decoder) throws {
@@ -224,6 +227,10 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
             self = .failed(try container.decode(TaskListItem.self, forKey: .task))
         case "task.canceled":
             self = .canceled(try container.decode(TaskListItem.self, forKey: .task))
+        case "approval.created":
+            self = .approvalCreated(try container.decode(Approval.self, forKey: .approval))
+        case "approval.updated":
+            self = .approvalUpdated(try container.decode(Approval.self, forKey: .approval))
         default:
             self = .unknown(type: type)
         }

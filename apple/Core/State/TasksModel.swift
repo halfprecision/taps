@@ -360,7 +360,7 @@ public final class TasksModel {
                             }
                             terminalFetchFailed = true
                         }
-                    case .unknown:
+                    case .approvalCreated, .approvalUpdated, .unknown:
                         break
                     }
                     if terminalFetchFailed {

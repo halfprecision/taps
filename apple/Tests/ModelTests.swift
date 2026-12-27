@@ -72,7 +72,10 @@ struct ModelTests {
             #expect(block == .approval(
                 approvalId: "a1",
                 title: "Run it?",
-                state: expectedState
+                state: expectedState,
+                answeredAt: nil,
+                outcome: nil,
+                choice: nil
             ))
         }
     }
