@@ -8,18 +8,18 @@ public enum ExportFilename: Sendable {
         maxSlugLength: Int = 80
     ) -> String {
         let limit = max(1, maxSlugLength)
-        var slug = slug(from: title, maxLength: limit)
-        if slug.isEmpty {
-            slug = slug(from: fallback, maxLength: limit)
+        var value = Self.slug(from: title, maxLength: limit)
+        if value.isEmpty {
+            value = Self.slug(from: fallback, maxLength: limit)
         }
-        if slug.isEmpty {
-            slug = slug(from: "untitled", maxLength: limit)
+        if value.isEmpty {
+            value = Self.slug(from: "untitled", maxLength: limit)
         }
-        if slug.isEmpty {
-            slug = "untitled"
+        if value.isEmpty {
+            value = "untitled"
         }
         let ext = sanitizedExtension(fileExtension)
-        return ext.isEmpty ? slug : "\(slug).\(ext)"
+        return ext.isEmpty ? value : "\(value).\(ext)"
     }
 
     private static func slug(from text: String, maxLength: Int) -> String {
