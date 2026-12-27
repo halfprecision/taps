@@ -8,12 +8,18 @@ import { findCommand } from "../providers/cli/process.ts";
 import { vibeAdapter } from "../providers/cli/vibe.ts";
 import { ChatCompletionsDriver } from "../providers/chat-completions.ts";
 import type { CliKind, DetectedProvider, ProviderDetector } from "../providers/detect.ts";
-import { isCliKind, type ProviderManager } from "../providers/manager.ts";
+import type { ProviderManager } from "../providers/manager.ts";
 import type { ProviderModel } from "../providers/models.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
-import { ProviderError, type ProviderDriver, type ProviderEvent, type ProviderRequest } from "../providers/types.ts";
+import { OpenAIResponsesDriver } from "../providers/responses.ts";
+import {
+  ProviderError,
+  type ProviderDriver,
+  type ProviderEvent,
+  type ProviderKind,
+  type ProviderRequest,
+} from "../providers/types.ts";
 import * as store from "../store/providers.ts";
-import type { ManagedProviderKind } from "../store/providers.ts";
 import { SEND_MESSAGE_TOOL } from "../turns/send-message.ts";
 import { ApiError, notFound } from "./errors.ts";
 import {
@@ -85,14 +91,14 @@ interface TestFailure {
 type TestResult = TestSuccess | TestFailure;
 
 type CheckPlan =
-  | { readonly type: "chat-list"; readonly driver: ChatCompletionsDriver }
+  | { readonly type: "chat-list"; readonly driver: ChatCompletionsDriver | OpenAIResponsesDriver }
   | { readonly type: "cli-inspect"; readonly kind: CliKind }
   | { readonly type: "model"; readonly driver: ProviderDriver; readonly model: string }
   | { readonly type: "result"; readonly result: TestResult };
 
 interface ExistingProvider {
   readonly driver: ProviderDriver;
-  readonly kind: ManagedProviderKind;
+  readonly kind: ProviderKind;
   readonly config: boolean;
   readonly row: store.ManagedProvider | null;
 }
@@ -179,7 +185,7 @@ function planForProvider(
   const existing = resolveProvider(deps, id);
   if (existing === null) throw notFound();
   if (existing.config && (apiKeyInBody || baseUrlInBody)) throw providerReadOnly();
-  if (isCliKind(existing.kind)) {
+  if (existing.kind !== "chat-completions" && existing.kind !== "openai-responses") {
     if (apiKeyInBody) throw cliFieldError("apiKey");
     if (baseUrlInBody) throw cliFieldError("baseUrl");
     checkCliAllowed(deps.manager);
@@ -189,7 +195,7 @@ function planForProvider(
   }
   if (existing.config) {
     if (model !== undefined) return { type: "model", driver: existing.driver, model };
-    if (existing.driver instanceof ChatCompletionsDriver) {
+    if (existing.driver instanceof ChatCompletionsDriver || existing.driver instanceof OpenAIResponsesDriver) {
       return { type: "chat-list", driver: existing.driver };
     }
     return { type: "result", result: failure("provider_unreachable", "Could not reach the provider.") };
@@ -222,6 +228,19 @@ function planForProvider(
 }
 
 function planForKind(body: Record<string, unknown>, deps: ProviderSetupDeps): CheckPlan {
+  if (body["kind"] === "openai-responses") {
+    rejectUnknownFields(body, CHAT_TEST_FIELDS);
+    const baseUrl = readBaseUrl(body);
+    const rawKey = body["apiKey"];
+    const apiKey = rawKey === undefined || rawKey === null ? null : readApiKeyValue(rawKey);
+    const model = readOptionalModel(body);
+    const driver = new OpenAIResponsesDriver({
+      baseUrl,
+      ...(apiKey === null ? {} : { apiKey }),
+    });
+    if (model === undefined) return { type: "chat-list", driver };
+    return { type: "model", driver, model };
+  }
   const kind = readKind(body);
   if (kind === "chat-completions") {
     rejectUnknownFields(body, CHAT_TEST_FIELDS);

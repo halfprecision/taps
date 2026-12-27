@@ -1,7 +1,7 @@
 export interface ProviderPreset {
   readonly id: string;
   readonly name: string;
-  readonly kind: "chat-completions";
+  readonly kind: "chat-completions" | "openai-responses";
   readonly baseUrl: string;
   readonly key: "required" | "none";
   readonly keyUrl: string | null;
@@ -64,19 +64,15 @@ const PRESETS: readonly ProviderPreset[] = [
     key: "none",
     keyUrl: null,
   },
+  {
+    id: "openai",
+    name: "OpenAI",
+    kind: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    key: "required",
+    keyUrl: "https://platform.openai.com/api-keys",
+  },
 ];
-
-// Not offered: this driver cannot use OpenAI's newest models with tools yet.
-const OPENAI: ProviderPreset = {
-  id: "openai",
-  name: "OpenAI",
-  kind: "chat-completions",
-  baseUrl: "https://api.openai.com",
-  key: "required",
-  keyUrl: "https://platform.openai.com/api-keys",
-};
-
-const ALL: readonly ProviderPreset[] = [...PRESETS, OPENAI];
 
 export function listPresets(): readonly ProviderPreset[] {
   return PRESETS;
@@ -100,7 +96,7 @@ export function presetIdFor(baseUrl: string): string | null {
   ) {
     return "ollama";
   }
-  for (const preset of ALL) {
+  for (const preset of PRESETS) {
     const expected = parseUrl(preset.baseUrl);
     if (expected === null) continue;
     if (url.protocol === expected.protocol && url.hostname === expected.hostname && url.port === expected.port) {

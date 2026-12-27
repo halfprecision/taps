@@ -30,6 +30,7 @@ const SUGGESTED_PATTERNS: Readonly<Record<string, readonly string[]>> = {
   openrouter: ["^anthropic/claude-sonnet-[0-9.]+$"],
   xai: ["^grok-[0-9]+(\\.[0-9]+)?-latest$", "^grok-[0-9]+(\\.[0-9]+)?$"],
   gemini: ["^gemini-helium$", "^gemini-[0-9.]+-flash$"],
+  openai: ["^gpt-5(\\.[0-9]+)?$", "^gpt-4\\.1$", "^gpt-4o$", "^o3$"],
 };
 
 interface TimedModel {

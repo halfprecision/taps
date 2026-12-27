@@ -48,7 +48,7 @@ export type ProviderEvent =
   | { readonly type: "tool_call_end"; readonly index: number; readonly extra?: JsonObject }
   | { readonly type: "finish"; readonly reason: FinishReason };
 
-export type ProviderKind = "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli";
+export type ProviderKind = "chat-completions" | "openai-responses" | "codex-cli" | "claude-cli" | "vibe-cli";
 
 export interface ProviderCapabilities {
   /** native: function calling; structured: a JSON reply enforced by a schema; prompt: a JSON reply asked for in the prompt. */
