@@ -696,3 +696,15 @@ above the chat composer and in Tasks, an answered card leaves one record line
 in the chat, and answered ids never come back from a late list reply
 or event. Connector rows carry their approval mode (`changes` by default) and
 the app can change it for managed and config connectors without reconnecting.
+
+`PageExporter` in `apple/Core/Export` turns a page into Markdown, a standalone
+escaped HTML5 document, or a CoreGraphics/CoreText PDF, and `ChatExporter` turns
+messages into a sanitized Markdown transcript with role headings, attachment
+names and sizes, and concise approval records while omitting internal blocks.
+Pages export from the page header menu, and chats export from the chat
+header menu, using native share sheets on iOS and a save panel or share link on
+macOS, with clipboard copy for Markdown and transcripts. Chat export first loads
+every older message page through the `before` cursor so the transcript covers
+the full conversation rather than only the scrolled window. The macOS sandbox
+entitlement for user-selected files is read-write so the save panel can write
+exported files while attachments remain readable.

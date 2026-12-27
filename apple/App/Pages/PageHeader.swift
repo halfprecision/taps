@@ -90,6 +90,8 @@ struct PageReadingMenuButton: View {
     let session: SessionModel
     let fill: Color
 
+    @State private var exportError: String?
+
     var body: some View {
         let record = loadedRecord
         Menu {
@@ -112,8 +114,8 @@ struct PageReadingMenuButton: View {
                 } label: {
                     Label("Version history", systemImage: "clock.arrow.circlepath")
                 }
-                ShareLink(item: record.content) {
-                    Label("Share", systemImage: "square.and.arrow.up")
+                PageExportMenu(record: record) { message in
+                    exportError = message
                 }
                 Button(role: .destructive) {
                     session.pageEditor.presentation.isConfirmingDelete = true
@@ -133,6 +135,24 @@ struct PageReadingMenuButton: View {
         .disabled(record == nil)
         .opacity(record == nil ? 0.35 : 1)
         .accessibilityLabel("Page options")
+        .alert("Couldn’t export page", isPresented: isShowingExportError) {
+            Button("OK", role: .cancel) {
+                exportError = nil
+            }
+        } message: {
+            Text(exportError ?? "")
+        }
+    }
+
+    private var isShowingExportError: Binding<Bool> {
+        Binding(
+            get: { exportError != nil },
+            set: { isPresented in
+                if !isPresented {
+                    exportError = nil
+                }
+            }
+        )
     }
 
     private var loadedRecord: PageRecord? {
