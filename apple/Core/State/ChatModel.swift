@@ -75,6 +75,7 @@ public final class ChatModel {
         let blocks: [AttachmentReference]
         var knownIDs: Set<String>
         var attachmentIDs: [String]
+        var turnId: String? = nil
 
         var hasAttachments: Bool {
             !stagedIDs.isEmpty || !blocks.isEmpty
@@ -277,10 +278,17 @@ public final class ChatModel {
         guard activity == .sending || activity == .answering else {
             return
         }
+        let turnId = runningSend?.turnId
         activity = .stopping
         stopContext = StopContext(send: runningSend)
         bump()
         settleTask?.cancel()
+        if let turnId {
+            let service = self.service
+            Task {
+                try? await service.cancelTurn(id: turnId)
+            }
+        }
         sendTask?.cancel()
         sendTask = nil
         settleTask = Task { [weak self] in
@@ -618,7 +626,8 @@ public final class ChatModel {
     private func apply(_ event: TurnEvent) {
         let previous = transcript
         var pendingChanged = false
-        if case .turnStarted(_, _, _) = event {
+        if case .turnStarted(let turnId, _, _) = event {
+            runningSend?.turnId = turnId
             if pendingText != nil {
                 pendingText = nil
                 pendingChanged = true
@@ -732,18 +741,63 @@ public final class ChatModel {
         if Task.isCancelled || activity == .stopping {
             return
         }
+        let activeTurnId = runningSend?.turnId
         if let chat {
-            do {
-                let page = try await service.messages(chatId: chat.id, limit: 50, before: nil)
+            var attempts = 0
+            while attempts < 60 {
+                if Task.isCancelled || activity == .stopping {
+                    return
+                }
+                let page: MessagePage
+                do {
+                    page = try await service.messages(chatId: chat.id, limit: 50, before: nil)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    break
+                }
                 if Task.isCancelled || activity == .stopping {
                     return
                 }
                 transcript.merge(page)
                 bump()
-            } catch is CancellationError {
-                return
-            } catch {
-                // Keep what was streamed and still report the lost connection.
+
+                let target: Message?
+                if let activeTurnId {
+                    target = transcript.messages.last { $0.role == .user && $0.turnId == activeTurnId }
+                } else if let send = runningSend {
+                    target = transcript.messages.last { send.isStored($0) }
+                } else {
+                    target = nil
+                }
+                let turnId = activeTurnId ?? target?.turnId
+                let hasStreaming = turnId.map { id in
+                    transcript.messages.contains { $0.turnId == id && $0.status == .streaming }
+                } ?? false
+                let stillRunning = target?.turn?.status == .running || hasStreaming
+                if !stillRunning {
+                    if target?.turn?.status == .completed {
+                        consumeRunningStaged()
+                        notice = nil
+                        completeSend()
+                        return
+                    }
+                    break
+                }
+                attempts += 1
+                if attempts >= 60 {
+                    break
+                }
+                do {
+                    try await sleep(.milliseconds(500))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    break
+                }
+                if Task.isCancelled || activity == .stopping {
+                    return
+                }
             }
         }
         if Task.isCancelled || activity == .stopping {

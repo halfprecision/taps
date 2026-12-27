@@ -246,7 +246,7 @@ export class TurnRunner {
    * chat already has a running turn or the server is shutting down, before any
    * stream starts and without storing the message.
    */
-  start(args: StartTurnArgs): void {
+  start(args: StartTurnArgs): Turn {
     if (this.shuttingDown) {
       throw new ApiError(503, "shutting_down", "The server is shutting down.");
     }
@@ -337,6 +337,15 @@ export class TurnRunner {
         this.shutdownController.signal.removeEventListener("abort", onShutdown);
         this.active.delete(turn.id);
       });
+    return turn;
+  }
+
+  /** Aborts the active turn with the given id. Returns false when it is not running here. */
+  cancel(turnId: string): boolean {
+    const active = this.active.get(turnId);
+    if (active === undefined) return false;
+    active.controller.abort();
+    return true;
   }
 
   private loadAttachments(chatId: string, ids: readonly string[]): Attachment[] {

@@ -383,6 +383,14 @@ public struct TapsClient: Sendable {
         return TurnEventStream(streaming)
     }
 
+    public func cancelTurn(id: String) async throws {
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "turns", id, "cancel")
+        )
+        _ = try await perform(request)
+    }
+
     public func listTasks(
         botId: String? = nil,
         status: TaskStatus? = nil,

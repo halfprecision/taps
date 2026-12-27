@@ -1191,6 +1191,21 @@ struct TapsClientTests {
         ])
     }
 
+    @Test func cancelTurnSendsPostToTurnCancelEndpoint() async throws {
+        let address = try ServerAddress("http://example.test:8787")
+        let transport = ScriptedTransport(data: { request in
+            (Data(), makeHTTPResponse(url: request.url))
+        })
+        let client = TapsClient(address: address, transport: transport)
+        try await client.cancelTurn(id: "t1")
+        let requests = transport.requests
+        #expect(requests.count == 1)
+        #expect(requests[0].method == "POST")
+        #expect(requests[0].url.path == "/v1/turns/t1/cancel")
+        #expect(requests[0].headers["Accept"] == "application/json")
+        #expect(requests[0].body.isEmpty)
+    }
+
     @Test func taskModelsDecodeListItemsRecordsEventsAndUnknowns() throws {
         let withValuesJSON = fixtureTaskJSON(
             id: "t2",

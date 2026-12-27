@@ -39,6 +39,7 @@ export function buildSystem(request: ProviderRequest): string {
 function buildConversationPrompt(
   request: ProviderRequest,
   userText: (message: UserMessage, messageIndex: number) => string,
+  note?: string,
 ): string {
   const lines: string[] = ["Conversation so far, oldest first, one JSON object per line:"];
   for (let index = 0; index < request.messages.length; index += 1) {
@@ -66,7 +67,8 @@ function buildConversationPrompt(
     request.tools.length === 0
       ? "Continue the conversation."
       : "Continue the conversation. Reply with the JSON object only.";
-  return `${lines.join("\n")}\n\n${last}`;
+  if (note === undefined || note === "") return `${lines.join("\n")}\n\n${last}`;
+  return `${lines.join("\n")}\n\n${note}\n\n${last}`;
 }
 
 /** The prompt sent on stdin: the conversation as JSON lines, then the instruction line. */
@@ -74,12 +76,43 @@ export function buildPrompt(request: ProviderRequest): string {
   return buildConversationPrompt(request, (message) => message.text);
 }
 
+const IMAGE_UNAVAILABLE_NOTE =
+  "Note: Image pixels could not be sent in this mode. You cannot see the attached image(s); do not describe, guess, or invent their contents—tell the user you cannot view the image.";
+
+export function requestHasImageParts(request: ProviderRequest): boolean {
+  for (const message of request.messages) {
+    if (message.role !== "user" || message.parts === undefined) continue;
+    if (message.parts.some((part) => part.type === "image")) return true;
+  }
+  return false;
+}
+
+/**
+ * Builds the plain-text prompt for a request whose images cannot be sent,
+ * adding an explicit instruction not to guess at image contents.
+ */
+export function buildImageUnavailablePrompt(request: ProviderRequest): string {
+  if (!requestHasImageParts(request)) return buildPrompt(request);
+  return buildConversationPrompt(request, (message) => message.text, IMAGE_UNAVAILABLE_NOTE);
+}
+
+export interface BuildPromptWithImagesOptions {
+  readonly maxImages?: number | undefined;
+  readonly maxSingleImageBytes?: number | undefined;
+}
+
 /**
  * Builds the prompt and the image list for a driver that can pass images.
  * The image byte budget is spent newest message first, and inside a message
  * in block order. Included images get 1-based indices in chronological order.
  */
-export function buildPromptWithImages(request: ProviderRequest, maxImageBytes: number): BuiltCliPrompt {
+export function buildPromptWithImages(
+  request: ProviderRequest,
+  maxImageBytes: number,
+  options?: BuildPromptWithImagesOptions,
+): BuiltCliPrompt {
+  const maxImages = options?.maxImages ?? Number.POSITIVE_INFINITY;
+  const maxSingleImageBytes = options?.maxSingleImageBytes ?? maxImageBytes;
   const included = new Map<string, CliImage>();
   let usedBytes = 0;
   for (let messageIndex = request.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
@@ -89,7 +122,12 @@ export function buildPromptWithImages(request: ProviderRequest, maxImageBytes: n
       const part = message.parts[partIndex];
       if (part === undefined || part.type !== "image") continue;
       const bytes = Buffer.from(part.data, "base64");
-      if (bytes.byteLength > 0 && usedBytes + bytes.byteLength <= maxImageBytes) {
+      if (
+        bytes.byteLength > 0 &&
+        bytes.byteLength <= maxSingleImageBytes &&
+        included.size < maxImages &&
+        usedBytes + bytes.byteLength <= maxImageBytes
+      ) {
         usedBytes += bytes.byteLength;
         included.set(`${messageIndex}:${partIndex}`, {
           mimeType: part.mimeType,

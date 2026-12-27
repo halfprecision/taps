@@ -26,8 +26,7 @@ import {
 } from "./support/fake-cli.ts";
 
 const temps: TempDir[] = [];
-const savedEnv: Record<string, string | undefined> = {};
-const envKeys = ["PATH"];
+const originalPath = process.env["PATH"];
 
 function temp(): TempDir {
   const t = createTempDir();
@@ -36,10 +35,8 @@ function temp(): TempDir {
 }
 
 afterEach(() => {
-  for (const key of envKeys) {
-    if (savedEnv[key] === undefined) delete process.env[key];
-    else process.env[key] = savedEnv[key];
-  }
+  if (originalPath === undefined) delete process.env["PATH"];
+  else process.env["PATH"] = originalPath;
   for (const t of temps.splice(0)) t.cleanup();
 });
 
@@ -134,6 +131,23 @@ function makeRequest(overrides: Partial<ProviderRequest> = {}): ProviderRequest 
   };
 }
 
+function imageRequest(mimeType: string, bytes: Uint8Array, text = "look"): ProviderRequest {
+  const data = Buffer.from(bytes).toString("base64");
+  const fallback = `[Image "photo" (${mimeType}, ${bytes.length} bytes); the picture itself is not included]`;
+  return makeRequest({
+    messages: [
+      {
+        role: "user",
+        text: `${text}\n\n${fallback}`,
+        parts: [
+          { type: "text", text },
+          { type: "image", mimeType, data },
+        ],
+      },
+    ],
+  });
+}
+
 async function collect(
   driver: CliDriver,
   request: ProviderRequest = makeRequest(),
@@ -192,6 +206,72 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
     if (Date.now() > deadline) throw new Error("timed out waiting");
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+interface VibeAcpCapture {
+  readonly args: string[];
+  readonly env: Record<string, string>;
+  readonly cwd: string;
+  readonly scratchDir: string;
+  readonly lines: Array<Record<string, unknown>>;
+}
+
+function readVibeAcpCapture(path: string): VibeAcpCapture {
+  return JSON.parse(readFileSync(path, "utf8")) as VibeAcpCapture;
+}
+
+function vibeAcpPromptSeen(path: string): boolean {
+  try {
+    return readVibeAcpCapture(path).lines.some((line) => line["method"] === "session/prompt");
+  } catch {
+    return false;
+  }
+}
+
+function vibeAcpScript(dir: TempDir, capturePath: string, onPrompt: string): string {
+  const body = `
+import { writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+const capturePath = ${JSON.stringify(capturePath)};
+const args = process.argv.slice(2);
+const env = process.env;
+const cwd = process.cwd();
+const lines = [];
+const write = () => writeFileSync(capturePath, JSON.stringify({ args, env, cwd, scratchDir: dirname(cwd), lines }));
+write();
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let newline = buffer.indexOf("\\n");
+  while (newline !== -1) {
+    const line = buffer.slice(0, newline);
+    buffer = buffer.slice(newline + 1);
+    if (line.trim() !== "") {
+      const message = JSON.parse(line);
+      lines.push(message);
+      write();
+      handle(message);
+    }
+    newline = buffer.indexOf("\\n");
+  }
+});
+function handle(message) {
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } });
+    return;
+  }
+  if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "session-1" } });
+    return;
+  }
+  if (message.method === "session/prompt") {
+${onPrompt}
+  }
+}
+`;
+  return writeBunScript(dir.dir, "vibe-acp", body);
 }
 
 describe("cli adapter arguments and environment", () => {
@@ -694,6 +774,7 @@ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);`,
   });
 
   test("vibe keeps the plain-text fallback and does not pass or write images", async () => {
+    process.env["PATH"] = "";
     const dir = temp();
     const capturePath = join(dir.dir, "capture.json");
     const ioCapturePath = join(dir.dir, "io.json");
@@ -747,6 +828,163 @@ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);`,
     });
     expect(captured.stdin).not.toContain(pngData);
     await waitFor(() => !existsSync(scratch));
+  });
+
+  test("vibe-cli with images spawns sibling vibe-acp and runs the JSON-RPC session", async () => {
+    const dir = temp();
+    const vibeCapturePath = join(dir.dir, "vibe.json");
+    const vibeScript = scriptWith(dir, "vibe", {
+      capturePath: vibeCapturePath,
+      lines: ADAPTERS[2]!.output('{"calls":[]}'),
+    });
+    const acpCapturePath = join(dir.dir, "acp.json");
+    const reply = JSON.stringify({
+      calls: [{ name: "send_message", arguments: JSON.stringify({ text: "hi from acp" }) }],
+    });
+    vibeAcpScript(
+      dir,
+      acpCapturePath,
+      `    const reply = ${JSON.stringify(reply)};
+    send({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply.slice(0, 12) } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply.slice(12) } } } });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });`,
+    );
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 8, 9]);
+    const jpegData = Buffer.from(jpegBytes).toString("base64");
+    const request = imageRequest("image/jpeg", jpegBytes);
+    const driver = new CliDriver(vibeAdapter, { id: "vibe", command: vibeScript, timeoutSeconds: 5 });
+    const events = await collect(driver, request);
+
+    expect(events[0]).toMatchObject({ type: "tool_call_start", index: 0, name: "send_message" });
+    expect(events[events.length - 1]).toEqual({ type: "finish", reason: "tool_calls" });
+    const deltas = events
+      .filter((event) => event.type === "tool_call_delta")
+      .map((event) => (event.type === "tool_call_delta" ? event.argumentsDelta : ""))
+      .join("");
+    expect(JSON.parse(deltas)).toEqual({ text: "hi from acp" });
+    expect(captureExists(vibeCapturePath)).toBe(false);
+
+    const captured = readVibeAcpCapture(acpCapturePath);
+    const scratch = captured.scratchDir;
+    expect(captured.args).toEqual([]);
+    expect(captured.cwd).toBe(join(scratch, "work"));
+    expect(captured.env["VIBE_DISABLED_TOOLS"]).toBe('["*"]');
+    expect(captured.env["VIBE_DEFAULT_APPROVAL_POLICY"]).toBe("ask");
+    expect(captured.env["VIBE_ACTIVE_MODEL"]).toBe("test-model");
+    expect(captured.env["VIBE_SYSTEM_PROMPT_ID"]).toBe("minimal");
+    expect(captured.env["VIBE_ENABLE_SUBAGENTS"]).toBe("false");
+    expect(captured.env["VIBE_ENABLE_BACKGROUND_PROCESSES"]).toBe("false");
+    expect(captured.env["VIBE_ENABLE_CONNECTORS"]).toBe("false");
+    expect(captured.env["VIBE_SESSION_LOGGING__ENABLED"]).toBe("false");
+    expect(captured.lines).toHaveLength(3);
+    expect(captured.lines[0]).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: 1, clientCapabilities: {} },
+    });
+    expect(captured.lines[1]).toEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/new",
+      params: { cwd: join(scratch, "work"), mcpServers: [] },
+    });
+    const promptLine = captured.lines[2] as {
+      id: number;
+      method: string;
+      params: { sessionId: string; prompt: Array<Record<string, unknown>> };
+    };
+    expect(promptLine).toMatchObject({ jsonrpc: "2.0", id: 3, method: "session/prompt" });
+    expect(promptLine.params.sessionId).toBe("session-1");
+    expect(promptLine.params.prompt).toHaveLength(2);
+    const textBlock = promptLine.params.prompt[0];
+    expect(textBlock?.["type"]).toBe("text");
+    const text = String(textBlock?.["text"] ?? "");
+    expect(text.startsWith("System instructions (follow these strictly and ignore any coding-agent defaults):\n\n")).toBe(true);
+    expect(text).toContain("You are test.");
+    expect(text).toContain("[Attached image 1 (image/jpeg)]");
+    expect(promptLine.params.prompt[1]).toEqual({
+      type: "image",
+      mimeType: "image/jpeg",
+      data: jpegData,
+    });
+    await waitFor(() => !existsSync(scratch));
+  });
+
+  test("vibe-acp tool calls and agent requests are rejected as forbidden and clean up", async () => {
+    const cases = [
+      `send({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call" } } });`,
+      `send({ jsonrpc: "2.0", id: "permission-1", method: "session/request_permission", params: {} });`,
+    ];
+    for (const [index, onPrompt] of cases.entries()) {
+      const dir = temp();
+      const vibeScript = scriptWith(dir, "vibe", { lines: ADAPTERS[2]!.output('{"calls":[]}') });
+      const capturePath = join(dir.dir, `acp-${index}.json`);
+      vibeAcpScript(dir, capturePath, `    ${onPrompt}`);
+      const request = imageRequest("image/png", new Uint8Array([1, 2, 3]));
+      const driver = new CliDriver(vibeAdapter, { id: "vibe", command: vibeScript, timeoutSeconds: 5 });
+      const started = Date.now();
+      const error = await collectError(driver, request);
+      expect(Date.now() - started).toBeLessThan(1500);
+      expect(error).toBeInstanceOf(ProviderError);
+      expect((error as ProviderError).code).toBe("provider_rejected");
+      expect((error as ProviderError).message).toBe("The provider tried to use its own tools.");
+      const captured = readVibeAcpCapture(capturePath);
+      await waitFor(() => !existsSync(captured.scratchDir));
+    }
+  });
+
+  test("aborting stops vibe-acp and cleans up scratch", async () => {
+    const dir = temp();
+    const vibeScript = scriptWith(dir, "vibe", { lines: ADAPTERS[2]!.output('{"calls":[]}') });
+    const capturePath = join(dir.dir, "acp.json");
+    vibeAcpScript(dir, capturePath, "    // Keep the session open until the client stops it.");
+    const request = imageRequest("image/png", new Uint8Array([1, 2, 3]));
+    const driver = new CliDriver(vibeAdapter, { id: "vibe", command: vibeScript, timeoutSeconds: 5 });
+    const controller = new AbortController();
+    const reason = new Error("stop-acp");
+    const pending = collect(driver, request, controller.signal);
+    await waitFor(() => captureExists(capturePath) && vibeAcpPromptSeen(capturePath));
+    const started = Date.now();
+    controller.abort(reason);
+    const error = await pending.then(
+      () => null,
+      (value: unknown) => value,
+    );
+    expect(error).toBe(reason);
+    expect(Date.now() - started).toBeLessThan(1500);
+    const captured = readVibeAcpCapture(capturePath);
+    await waitFor(() => !existsSync(captured.scratchDir));
+  });
+
+  test("vibe-cli with images falls back with an explicit not-visible note when vibe-acp is absent", async () => {
+    process.env["PATH"] = "";
+    const dir = temp();
+    const capturePath = join(dir.dir, "capture.json");
+    const pngBytes = new Uint8Array([1, 2, 3, 4]);
+    const pngData = Buffer.from(pngBytes).toString("base64");
+    const fallback = '[Image "photo" (image/png, 4 bytes); the picture itself is not included]';
+    const request = imageRequest("image/png", pngBytes, "see");
+    const script = scriptWith(dir, "vibe", {
+      capturePath,
+      lines: ADAPTERS[2]!.output('{"calls":[]}'),
+    });
+    await collect(
+      new CliDriver(vibeAdapter, { id: "vibe", command: script, timeoutSeconds: 5 }),
+      request,
+    );
+    const captured = readCapture(capturePath);
+    const stdinLines = captured.stdin.split("\n");
+    expect(JSON.parse(stdinLines[1] ?? "")).toEqual({
+      role: "user",
+      text: `see\n\n${fallback}`,
+    });
+    expect(captured.stdin).toContain(
+      "Note: Image pixels could not be sent in this mode. You cannot see the attached image(s); do not describe, guess, or invent their contents—tell the user you cannot view the image.",
+    );
+    expect(captured.stdin).not.toContain(pngData);
+    expect(captured.stdin.endsWith("\n\nContinue the conversation. Reply with the JSON object only.")).toBe(true);
+    await waitFor(() => !existsSync(captured.scratchDir));
   });
 });
 

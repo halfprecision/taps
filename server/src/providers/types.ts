@@ -23,8 +23,8 @@ export type ProviderMessage =
   | {
       readonly role: "user";
       // Always a complete plain-text form, including file previews and a note per image,
-      // so a driver that ignores `parts` (such as a text-only command-line driver) still
-      // works. Drivers that support images read `parts` for the image pixels.
+      // so a driver whose multimodal transport is unavailable still works. Drivers read
+      // `parts` for the image pixels when their transport supports images.
       readonly text: string;
       // Present only for messages with attachments; holds image data as base64.
       readonly parts?: readonly UserContentPart[];

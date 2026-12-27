@@ -91,6 +91,7 @@ export interface RouterDeps {
   readonly tasks: TaskRunner;
   readonly taskEvents: TaskEvents;
   readonly pingIntervalMs?: number | undefined;
+  readonly disconnectGraceMs?: number | undefined;
   readonly attachments?: AttachmentFiles | undefined;
   readonly providerDetector?: ProviderDetector | undefined;
   readonly approvals?: ApprovalService | undefined;
@@ -150,6 +151,7 @@ export class Router {
   private readonly tasks: TaskRunner;
   private readonly taskEvents: TaskEvents;
   private readonly pingIntervalMs: number | undefined;
+  private readonly disconnectGraceMs: number;
   private readonly attachments: AttachmentFiles | undefined;
   private readonly pages: PageRoutes;
   private readonly routines: RoutineRoutes;
@@ -166,6 +168,7 @@ export class Router {
     this.tasks = deps.tasks;
     this.taskEvents = deps.taskEvents;
     this.pingIntervalMs = deps.pingIntervalMs;
+    this.disconnectGraceMs = deps.disconnectGraceMs ?? 30_000;
     this.attachments = deps.attachments;
     this.approvals = deps.approvals;
     this.pages = new PageRoutes(deps.db);
@@ -359,6 +362,14 @@ export class Router {
       if (sub === "cancel") {
         if (method !== "POST") throw methodNotAllowed(["POST"]);
         return cancelApproval(id, { approvals: this.requireApprovals() });
+      }
+      throw notFound();
+    }
+
+    if (segments.length === 4 && resource === "turns" && id !== undefined && sub !== undefined) {
+      if (sub === "cancel") {
+        if (method !== "POST") throw methodNotAllowed(["POST"]);
+        return this.cancelTurn(id);
       }
       throw notFound();
     }
@@ -609,6 +620,13 @@ export class Router {
     return Response.json({ task, events });
   }
 
+  private cancelTurn(id: string): Response {
+    const turn = turns.getTurns(this.db, [id]).get(id);
+    if (turn === undefined) throw notFound();
+    this.runner.cancel(id);
+    return Response.json({ turn: { id: turn.id, status: turn.status } });
+  }
+
   private deleteTask(id: string): Response {
     if (!this.tasks.remove(id)) throw notFound();
     return new Response(null, { status: 204 });
@@ -734,15 +752,48 @@ export class Router {
     const bot = bots.getBot(this.db, chat.botId);
     if (bot === null) throw notFound();
 
-    // The client disconnecting (request signal or stream cancel) aborts the turn.
+    // A disconnect starts a grace period; an explicit cancel or its expiry aborts the turn.
     const abortController = new AbortController();
-    const onRequestAbort = (): void => abortController.abort();
-    if (request.signal.aborted) abortController.abort();
+    let turnFinished = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearGrace = (): void => {
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer);
+        graceTimer = undefined;
+      }
+    };
+
+    const scheduleDisconnectAbort = (): void => {
+      if (turnFinished || abortController.signal.aborted) return;
+      if (this.disconnectGraceMs <= 0) {
+        abortController.abort();
+        return;
+      }
+      if (graceTimer === undefined) {
+        graceTimer = setTimeout(() => {
+          graceTimer = undefined;
+          if (!turnFinished) abortController.abort();
+        }, this.disconnectGraceMs);
+      }
+    };
+
+    const onRequestAbort = (): void => {
+      scheduleDisconnectAbort();
+    };
+
+    const cleanup = (): void => {
+      turnFinished = true;
+      clearGrace();
+      request.signal.removeEventListener("abort", onRequestAbort);
+    };
+
+    if (request.signal.aborted) scheduleDisconnectAbort();
     else request.signal.addEventListener("abort", onRequestAbort);
 
     const stream = createTurnStream({
       pingIntervalMs: this.pingIntervalMs,
-      onCancel: () => abortController.abort(),
+      onCancel: () => scheduleDisconnectAbort(),
       onClose: () => request.signal.removeEventListener("abort", onRequestAbort),
     });
 
@@ -753,11 +804,14 @@ export class Router {
         text,
         ...(attachmentIds === undefined ? {} : { attachmentIds }),
         signal: abortController.signal,
-        emit: (event) => stream.emit(event),
+        emit: (event) => {
+          if (event.type === "turn.completed" || event.type === "turn.failed") cleanup();
+          stream.emit(event);
+        },
       });
     } catch (error) {
+      cleanup();
       stream.dispose();
-      request.signal.removeEventListener("abort", onRequestAbort);
       throw error;
     }
     return stream.response;

@@ -2,18 +2,26 @@ import { isRecord, type JsonObject } from "../../domain/blocks.ts";
 import { MAX_IMAGE_TOTAL_BYTES } from "../../turns/attachments.ts";
 import type { ProviderCapabilities, ProviderDriver, ProviderErrorCode, ProviderEvent, ProviderInfo, ProviderRequest } from "../types.ts";
 import { ProviderError } from "../types.ts";
-import { buildChildEnv, createScratch, findCommand, PROMPT_LIMIT_BYTES, startCommand, type CommandHandle, type Scratch } from "./process.ts";
+import { buildChildEnv, createScratch, findCommand, PROMPT_LIMIT_BYTES, startCommand, type Scratch } from "./process.ts";
 import {
   buildClaudeStreamJsonInput,
+  buildImageUnavailablePrompt,
   buildPrompt,
   buildPromptWithImages,
   buildSystem,
   extensionForImageMime,
   replyEvents,
   replySchema,
+  requestHasImageParts,
   type CliImage,
 } from "./protocol.ts";
+import { findVibeAcpCommand, runVibeAcp, VIBE_ACP_MAX_IMAGE_BYTES, VIBE_ACP_MAX_IMAGES } from "./vibe-acp.ts";
 import { ReplyDraft } from "./draft.ts";
+
+export interface RunningHandle {
+  readonly done: Promise<void>;
+  stop(): void;
+}
 
 export interface ParserFailure {
   readonly code: ProviderErrorCode;
@@ -57,7 +65,7 @@ export interface CliAdapter {
   readonly defaultCommand: string;
   readonly configHomeEnv: string;
   readonly fixedEnv: Readonly<Record<string, string>>;
-  readonly imageInput: "none" | "files" | "stream-json";
+  readonly imageInput: "none" | "files" | "stream-json" | "vibe-acp";
   readonly capabilities: ProviderCapabilities;
   readonly requiresSuccessEvent: boolean;
   readonly schemaFile: boolean;
@@ -213,7 +221,7 @@ function createCliStream(
       let queue: ProviderEvent[] = [];
       let failure: { readonly error: unknown } | null = null;
       let waiters: Array<() => void> = [];
-      let handle: CommandHandle | null = null;
+      let handle: RunningHandle | null = null;
 
       const notify = (): void => {
         const pending = waiters;
@@ -322,7 +330,7 @@ async function runDriver(
   request: ProviderRequest,
   signal: AbortSignal,
   internals: StreamInternals,
-  setHandle: (handle: CommandHandle) => void,
+  setHandle: (handle: RunningHandle) => void,
   emit: (event: ProviderEvent) => void,
 ): Promise<void> {
   if (signal.aborted) throw signal.reason;
@@ -332,7 +340,21 @@ async function runDriver(
     const systemText = buildSystem(request);
     let prompt: string;
     let images: readonly CliImage[] = [];
-    if (adapter.imageInput === "none") {
+    if (adapter.imageInput === "vibe-acp") {
+      const hadImageParts = requestHasImageParts(request);
+      const built = buildPromptWithImages(request, MAX_IMAGE_TOTAL_BYTES, {
+        maxImages: VIBE_ACP_MAX_IMAGES,
+        maxSingleImageBytes: VIBE_ACP_MAX_IMAGE_BYTES,
+      });
+      images = built.images;
+      if (images.length > 0) {
+        prompt = built.prompt;
+      } else if (hadImageParts) {
+        prompt = buildImageUnavailablePrompt(request);
+      } else {
+        prompt = buildPrompt(request);
+      }
+    } else if (adapter.imageInput === "none") {
       prompt = buildPrompt(request);
     } else {
       const built = buildPromptWithImages(request, MAX_IMAGE_TOTAL_BYTES);
@@ -345,15 +367,56 @@ async function runDriver(
     ) {
       throw new ProviderError("provider_rejected", CONVERSATION_TOO_LONG);
     }
-    const file = findCommand(internals.command, process.env["PATH"] ?? "");
+    const pathVar = process.env["PATH"] ?? "";
+    const file = findCommand(internals.command, pathVar);
     if (file === null) {
       throw new ProviderError("provider_unreachable", COMMAND_NOT_INSTALLED);
+    }
+    let vibeAcpFile: string | null = null;
+    if (adapter.imageInput === "vibe-acp" && images.length > 0) {
+      vibeAcpFile = findVibeAcpCommand(file, pathVar);
+      if (vibeAcpFile === null) {
+        images = [];
+        prompt = buildImageUnavailablePrompt(request);
+        if (Buffer.byteLength(prompt, "utf8") > PROMPT_LIMIT_BYTES) {
+          throw new ProviderError("provider_rejected", CONVERSATION_TOO_LONG);
+        }
+      }
     }
 
     const activeScratch = createScratch();
     scratch = activeScratch;
     const hasTools = request.tools.length > 0;
     const hasSystem = systemText.trim() !== "";
+    const draft = hasTools ? new ReplyDraft() : null;
+
+    if (adapter.imageInput === "vibe-acp" && vibeAcpFile !== null && images.length > 0) {
+      const reply = await runVibeAcp({
+        vibeAcpFile,
+        scratch: activeScratch,
+        model: request.model,
+        systemText,
+        prompt,
+        images,
+        hasSystem,
+        passEnv: internals.passEnv,
+        timeoutMs: internals.timeoutSeconds * 1000,
+        signal,
+        setHandle: (value) => {
+          owned = true;
+          setHandle(value);
+        },
+      });
+      if (signal.aborted) throw signal.reason;
+      if (!hasTools || draft === null) {
+        emit({ type: "text_delta", text: reply });
+        emit({ type: "finish", reason: "stop" });
+        return;
+      }
+      for (const event of draft.finish(replyEvents(reply))) emit(event);
+      return;
+    }
+
     const systemPath = hasSystem ? activeScratch.writeIoFile("system.txt", systemText) : "";
     const schema = hasTools ? replySchema(request.tools) : null;
     let schemaPath = "";
@@ -383,7 +446,6 @@ async function runDriver(
       adapter.imageInput === "stream-json" && hasImages ? buildClaudeStreamJsonInput(prompt, images) : prompt;
     const env = buildChildEnv(adapter, internals.passEnv, process.env);
     const parser = adapter.createParser();
-    const draft = hasTools ? new ReplyDraft() : null;
 
     let reply: string | undefined;
     let successSeen = false;
