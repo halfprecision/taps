@@ -47,6 +47,7 @@ public struct TaskListItem: Decodable, Equatable, Sendable, Identifiable {
     public let updatedAt: Date
     public let startedAt: Date?
     public let completedAt: Date?
+    public let routineId: String?
 
     public init(
         id: String,
@@ -59,7 +60,8 @@ public struct TaskListItem: Decodable, Equatable, Sendable, Identifiable {
         createdAt: Date,
         updatedAt: Date,
         startedAt: Date? = nil,
-        completedAt: Date? = nil
+        completedAt: Date? = nil,
+        routineId: String? = nil
     ) {
         self.id = id
         self.botId = botId
@@ -72,6 +74,38 @@ public struct TaskListItem: Decodable, Equatable, Sendable, Identifiable {
         self.updatedAt = updatedAt
         self.startedAt = startedAt
         self.completedAt = completedAt
+        self.routineId = routineId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case botId
+        case chatId
+        case title
+        case status
+        case summary
+        case error
+        case createdAt
+        case updatedAt
+        case startedAt
+        case completedAt
+        case routineId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.botId = try container.decode(String.self, forKey: .botId)
+        self.chatId = try container.decodeIfPresent(String.self, forKey: .chatId)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.status = try container.decode(TaskStatus.self, forKey: .status)
+        self.summary = try container.decodeIfPresent(String.self, forKey: .summary)
+        self.error = try container.decodeIfPresent(TaskFailure.self, forKey: .error)
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        self.startedAt = try container.decodeIfPresent(Date.self, forKey: .startedAt)
+        self.completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
+        self.routineId = try container.decodeIfPresent(String.self, forKey: .routineId)
     }
 }
 
@@ -169,6 +203,7 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
     case completed(TaskListItem)
     case failed(TaskListItem)
     case canceled(TaskListItem)
+    case deleted(taskId: String, botId: String, chatId: String?)
     case progress(taskId: String, botId: String, chatId: String?, event: TaskEventRecord)
     case approvalCreated(Approval)
     case approvalUpdated(Approval)
@@ -176,7 +211,7 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
 
     public var isTerminal: Bool {
         switch self {
-        case .completed, .failed, .canceled:
+        case .completed, .failed, .canceled, .deleted:
             return true
         case .created, .updated, .progress, .approvalCreated, .approvalUpdated, .unknown:
             return false
@@ -191,7 +226,7 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
              .failed(let item),
              .canceled(let item):
             return item
-        case .progress, .approvalCreated, .approvalUpdated, .unknown:
+        case .deleted, .progress, .approvalCreated, .approvalUpdated, .unknown:
             return nil
         }
     }
@@ -227,6 +262,12 @@ public enum TaskStreamEvent: Decodable, Equatable, Sendable {
             self = .failed(try container.decode(TaskListItem.self, forKey: .task))
         case "task.canceled":
             self = .canceled(try container.decode(TaskListItem.self, forKey: .task))
+        case "task.deleted":
+            self = .deleted(
+                taskId: try container.decode(String.self, forKey: .taskId),
+                botId: try container.decode(String.self, forKey: .botId),
+                chatId: try container.decodeIfPresent(String.self, forKey: .chatId)
+            )
         case "approval.created":
             self = .approvalCreated(try container.decode(Approval.self, forKey: .approval))
         case "approval.updated":

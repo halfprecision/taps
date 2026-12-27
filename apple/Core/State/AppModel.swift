@@ -206,9 +206,12 @@ public final class AppModel {
         switch phase {
         case .ready:
             if let session {
-                await session.refresh()
+                await session.refresh(includingRoutines: false)
                 if session.tasks.hasLoaded {
                     await session.tasks.load()
+                }
+                if session.routines.hasLoaded {
+                    await session.routines.load()
                 }
             }
         case .unavailable:

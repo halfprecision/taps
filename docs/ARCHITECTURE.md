@@ -530,8 +530,19 @@ says so (`Connector.supportsApproval`), hides the setting and never sends it.
 `/v1/tasks/events` while the Tasks tab is open and one task's own stream while
 its detail is open. It opens the stream before fetching and fetches again
 after a reconnect. Leaving a screen closes only the connection, not the task.
-The model can create, cancel and filter; the screens have no controls for that
-yet.
+The model can create, cancel, delete, clear finished tasks, filter and follow
+task deletions, and tells the routines model when a routine's task changes.
+
+`RoutinesModel` reads `/v1/routines` for the assistant's bot and loads a
+routine with its recent runs. The Tasks tab shows working tasks, up to three
+routines with their next run, and finished tasks; routines open a detail view
+with last runs (including skipped ones), failure counts and edit/delete
+controls. The shared new-task sheet builds schedules with a plain-English
+sentence builder (intervals, weekdays, monthly day, time, time zone and an
+optional cron line) and previews the next run dates using the same five-field
+cron parser and time-zone/DST rules as the server. Each enabled routine has a
+white switch, and running a routine now creates a normal task whose result
+opens in the task detail.
 
 The connector catalogue is in the app; it shows no sample data as real. Known
 servers show their logo tile, while other servers show the first letter of

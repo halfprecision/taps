@@ -264,6 +264,10 @@ public final class ApprovalsModel {
             if let chatId = task.chatId {
                 onChatChanged?(chatId)
             }
+        case .deleted(_, _, let chatId):
+            if let chatId {
+                onChatChanged?(chatId)
+            }
         case .created, .updated, .canceled, .progress, .unknown:
             break
         }

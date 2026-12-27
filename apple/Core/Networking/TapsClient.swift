@@ -442,6 +442,93 @@ public struct TapsClient: Sendable {
         return try await send(request, as: TaskEnvelope.self).task
     }
 
+    public func deleteTask(id: String) async throws {
+        let request = makeRequest(
+            method: "DELETE",
+            url: address.url.appending(components: "v1", "tasks", id)
+        )
+        _ = try await perform(request)
+    }
+
+    public func listRoutines(
+        botId: String? = nil,
+        limit: Int? = nil
+    ) async throws -> [Routine] {
+        var queryItems: [URLQueryItem] = []
+        if let botId {
+            queryItems.append(URLQueryItem(name: "botId", value: botId))
+        }
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "routines"),
+            queryItems: queryItems
+        )
+        return try await send(request, as: RoutineListEnvelope.self).routines
+    }
+
+    public func getRoutine(id: String) async throws -> Routine {
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "routines", id)
+        )
+        return try await send(request, as: RoutineEnvelope.self).routine
+    }
+
+    public func createRoutine(_ routine: RoutineCreate) async throws -> Routine {
+        let body = try encode(routine)
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "routines"),
+            body: body
+        )
+        return try await send(request, as: RoutineEnvelope.self).routine
+    }
+
+    public func updateRoutine(id: String, _ patch: RoutinePatch) async throws -> Routine {
+        let body = try encode(patch)
+        let request = makeRequest(
+            method: "PATCH",
+            url: address.url.appending(components: "v1", "routines", id),
+            body: body
+        )
+        return try await send(request, as: RoutineEnvelope.self).routine
+    }
+
+    public func deleteRoutine(id: String) async throws {
+        let request = makeRequest(
+            method: "DELETE",
+            url: address.url.appending(components: "v1", "routines", id)
+        )
+        _ = try await perform(request)
+    }
+
+    public func runRoutine(id: String) async throws -> TaskRecord {
+        let request = makeRequest(
+            method: "POST",
+            url: address.url.appending(components: "v1", "routines", id, "run")
+        )
+        return try await send(request, as: TaskEnvelope.self).task
+    }
+
+    public func listRoutineRuns(
+        id: String,
+        limit: Int? = nil
+    ) async throws -> [RoutineRun] {
+        var queryItems: [URLQueryItem] = []
+        if let limit {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let request = makeRequest(
+            method: "GET",
+            url: address.url.appending(components: "v1", "routines", id, "runs"),
+            queryItems: queryItems
+        )
+        return try await send(request, as: RoutineRunListEnvelope.self).runs
+    }
+
     public func streamTaskEvents(id: String) async throws -> TaskEventStream {
         let request = makeRequest(
             method: "GET",
@@ -772,4 +859,16 @@ private struct ApprovalListEnvelope: Decodable {
 
 private struct ApprovalEnvelope: Decodable {
     let approval: Approval
+}
+
+private struct RoutineEnvelope: Decodable {
+    let routine: Routine
+}
+
+private struct RoutineListEnvelope: Decodable {
+    let routines: [Routine]
+}
+
+private struct RoutineRunListEnvelope: Decodable {
+    let runs: [RoutineRun]
 }

@@ -453,7 +453,8 @@ func fixtureTask(
     created: TimeInterval = 1700000000,
     updated: TimeInterval? = nil,
     started: TimeInterval? = nil,
-    completed: TimeInterval? = nil
+    completed: TimeInterval? = nil,
+    routineId: String? = nil
 ) -> TaskListItem {
     TaskListItem(
         id: id,
@@ -466,7 +467,8 @@ func fixtureTask(
         createdAt: testDate(created),
         updatedAt: testDate(updated ?? created),
         startedAt: started.map(testDate),
-        completedAt: completed.map(testDate)
+        completedAt: completed.map(testDate),
+        routineId: routineId
     )
 }
 
@@ -483,7 +485,8 @@ func fixtureTaskRecord(
     started: TimeInterval? = nil,
     completed: TimeInterval? = nil,
     prompt: String = "Do the thing",
-    result: String? = nil
+    result: String? = nil,
+    routineId: String? = nil
 ) -> TaskRecord {
     TaskRecord(
         item: fixtureTask(
@@ -497,7 +500,8 @@ func fixtureTaskRecord(
             created: created,
             updated: updated,
             started: started,
-            completed: completed
+            completed: completed,
+            routineId: routineId
         ),
         prompt: prompt,
         result: result
@@ -515,7 +519,8 @@ func fixtureTaskJSON(
     createdAt: String = "2023-11-14T22:13:20Z",
     updatedAt: String = "2023-11-14T22:13:20Z",
     startedAt: String? = nil,
-    completedAt: String? = nil
+    completedAt: String? = nil,
+    routineId: String? = nil
 ) -> String {
     let errorJSON: String
     if let error {
@@ -523,7 +528,7 @@ func fixtureTaskJSON(
     } else {
         errorJSON = "null"
     }
-    return "{\"id\":\"\(jsonEscape(id))\",\"botId\":\"\(jsonEscape(botId))\",\"chatId\":\(fixtureJSONString(chatId)),\"title\":\"\(jsonEscape(title))\",\"status\":\"\(jsonEscape(status))\",\"summary\":\(fixtureJSONString(summary)),\"error\":\(errorJSON),\"createdAt\":\"\(createdAt)\",\"updatedAt\":\"\(updatedAt)\",\"startedAt\":\(fixtureJSONString(startedAt)),\"completedAt\":\(fixtureJSONString(completedAt))}"
+    return "{\"id\":\"\(jsonEscape(id))\",\"botId\":\"\(jsonEscape(botId))\",\"chatId\":\(fixtureJSONString(chatId)),\"title\":\"\(jsonEscape(title))\",\"status\":\"\(jsonEscape(status))\",\"summary\":\(fixtureJSONString(summary)),\"error\":\(errorJSON),\"createdAt\":\"\(createdAt)\",\"updatedAt\":\"\(updatedAt)\",\"startedAt\":\(fixtureJSONString(startedAt)),\"completedAt\":\(fixtureJSONString(completedAt)),\"routineId\":\(fixtureJSONString(routineId))}"
 }
 
 func fixtureTaskRecordJSON(
@@ -539,7 +544,8 @@ func fixtureTaskRecordJSON(
     startedAt: String? = nil,
     completedAt: String? = nil,
     prompt: String = "Do the thing",
-    result: String? = nil
+    result: String? = nil,
+    routineId: String? = nil
 ) -> String {
     let item = fixtureTaskJSON(
         id: id,
@@ -552,7 +558,8 @@ func fixtureTaskRecordJSON(
         createdAt: createdAt,
         updatedAt: updatedAt,
         startedAt: startedAt,
-        completedAt: completedAt
+        completedAt: completedAt,
+        routineId: routineId
     )
     return String(item.dropLast()) + ",\"prompt\":\"\(jsonEscape(prompt))\",\"result\":\(fixtureJSONString(result))}"
 }
@@ -605,6 +612,75 @@ func taskFailedSSE(id: Int = 1, taskJSON: String) -> Data {
 
 func taskCanceledSSE(id: Int = 1, taskJSON: String) -> Data {
     return taskSSE(id: id, type: "task.canceled", fields: "\"task\":\(taskJSON)")
+}
+
+func taskDeletedSSE(
+    id: Int = 1,
+    taskId: String = "t1",
+    botId: String = "b1",
+    chatId: String? = nil
+) -> Data {
+    return taskSSE(
+        id: id,
+        type: "task.deleted",
+        fields: "\"taskId\":\"\(jsonEscape(taskId))\",\"botId\":\"\(jsonEscape(botId))\",\"chatId\":\(fixtureJSONString(chatId))"
+    )
+}
+
+func fixtureRoutineRun(
+    id: String = "run1",
+    routineId: String = "r1",
+    taskId: String? = "t1",
+    trigger: RoutineRunTrigger = .scheduled,
+    status: RoutineRunStatus = .completed,
+    scheduledFor: Date? = nil,
+    skipReason: RoutineSkipReason? = nil,
+    summary: String? = nil,
+    errorMessage: String? = nil,
+    started: TimeInterval = 1000,
+    completed: TimeInterval? = nil
+) -> RoutineRun {
+    RoutineRun(
+        id: id,
+        routineId: routineId,
+        taskId: taskId,
+        trigger: trigger,
+        status: status,
+        scheduledFor: scheduledFor,
+        skipReason: skipReason,
+        summary: summary,
+        errorMessage: errorMessage,
+        startedAt: testDate(started),
+        completedAt: completed.map(testDate)
+    )
+}
+
+func fixtureRoutine(
+    id: String = "r1",
+    botId: String = "b1",
+    title: String = "Morning summary",
+    prompt: String = "Summarize my day",
+    schedule: RoutineSchedule = .cron(expression: "0 7 * * *"),
+    timeZone: String = "Europe/Oslo",
+    enabled: Bool = true,
+    nextRunAt: Date? = testDate(2000),
+    lastRun: RoutineRun? = nil,
+    created: TimeInterval = 1000,
+    updated: TimeInterval? = nil
+) -> Routine {
+    Routine(
+        id: id,
+        botId: botId,
+        title: title,
+        prompt: prompt,
+        schedule: schedule,
+        timeZone: timeZone,
+        enabled: enabled,
+        nextRunAt: nextRunAt,
+        lastRun: lastRun,
+        createdAt: testDate(created),
+        updatedAt: testDate(updated ?? created)
+    )
 }
 
 func taskProgressSSE(

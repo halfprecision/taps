@@ -19,6 +19,12 @@ enum JSONCoding: Sendable {
         }
         return decoder
     }
+
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
 }
 
 public enum JSONValue: Decodable, Equatable, Sendable {

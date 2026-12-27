@@ -957,4 +957,155 @@ struct TasksModelTests {
         #expect(recorderTwo.wasCancelled)
         #expect(service.cancelTaskCalls.isEmpty)
     }
+
+    @Test func taskLookupFallsBackToDetail() async {
+        let service = FakeTapsService()
+        let listed = fixtureTask(id: "t1", status: .running, created: 10)
+        service.setTasks([listed])
+        let model = makeModel(service: service)
+        await model.load()
+        #expect(model.task(id: "t1") == listed)
+        #expect(model.task(id: "missing") == nil)
+
+        let detailed = fixtureTask(id: "t2", status: .completed, created: 20, completed: 25)
+        service.setTaskDetail(TaskDetail(
+            task: TaskRecord(item: detailed, prompt: "Do it", result: "Done"),
+            events: []
+        ))
+        let recorder = CancelRecorder()
+        let (response, _) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueTaskStream(.stream(response))
+        await model.watchDetail(id: "t2")
+        #expect(model.task(id: "t2") == detailed)
+        #expect(model.tasks.contains { $0.id == "t2" })
+    }
+
+    @Test func deleteRemovesOnSuccessAndReportsFailures() async {
+        let service = FakeTapsService()
+        let routineTask = fixtureTask(
+            id: "t1",
+            status: .completed,
+            created: 10,
+            updated: 20,
+            completed: 20,
+            routineId: "r1"
+        )
+        let running = fixtureTask(id: "t2", status: .running, created: 30)
+        service.setTasks([running, routineTask])
+        let model = makeModel(service: service)
+        await model.load()
+        let changed = Mutex<[String]>([])
+        model.onRoutineTaskChanged = { routineId in
+            changed.withLock { $0.append(routineId) }
+        }
+
+        let deleted = await model.delete(id: "t1")
+        #expect(deleted)
+        #expect(model.tasks == [running])
+        #expect(service.deleteTaskCalls == ["t1"])
+        #expect(changed.withLock { $0 } == ["r1"])
+        #expect(model.actionProblem == nil)
+
+        service.setDeleteTaskError(.unreachable(.cannotConnectToHost))
+        let failed = await model.delete(id: "t2")
+        #expect(!failed)
+        #expect(model.tasks == [running])
+        let connection = ConnectionProblem(.unreachable(.cannotConnectToHost))
+        #expect(model.actionProblem == "\(connection.title). \(connection.advice)")
+
+        service.setDeleteTaskError(.server(status: 404, code: "not_found", message: "Not found."))
+        let missing = await model.delete(id: "t2")
+        #expect(!missing)
+        #expect(model.tasks.isEmpty)
+        #expect(model.actionProblem == "That task no longer exists.")
+    }
+
+    @Test func clearFinishedDeletesOnlyFinishedTasksAndKeepsRunningOnError() async {
+        let service = FakeTapsService()
+        let running = fixtureTask(id: "t1", status: .running, created: 10)
+        let done = fixtureTask(id: "t2", status: .completed, created: 20, completed: 30)
+        let failed = fixtureTask(id: "t3", status: .failed, created: 40, completed: 50)
+        service.setTasks([running, done, failed])
+        let model = makeModel(service: service)
+        await model.load()
+
+        let cleared = await model.clearFinished()
+        #expect(cleared)
+        #expect(model.tasks.map(\.id) == ["t1"])
+        #expect(Set(service.deleteTaskCalls) == Set(["t2", "t3"]))
+        #expect(model.actionProblem == nil)
+
+        let secondDone = fixtureTask(id: "t4", status: .canceled, created: 60, completed: 70)
+        service.setTasks([running, secondDone])
+        await model.load()
+        service.setDeleteTaskError(.unreachable(.cannotConnectToHost))
+        let failedClear = await model.clearFinished()
+        #expect(!failedClear)
+        #expect(model.tasks.contains { $0.id == "t4" })
+        #expect(model.actionProblem != nil)
+
+        service.setDeleteTaskError(nil)
+        let empty = await model.clearFinished()
+        #expect(empty)
+        let noFinished = makeModel(service: service)
+        let emptyAgain = await noFinished.clearFinished()
+        #expect(emptyAgain)
+    }
+
+    @Test func watchHandlesDeletedTaskEventsAndReportsRoutineChanges() async {
+        let service = FakeTapsService()
+        let routineTask = fixtureTask(id: "t1", status: .completed, routineId: "r1")
+        let other = fixtureTask(id: "t2", status: .running, created: 1700000010)
+        service.setTasks([routineTask, other])
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueAllTaskStream(.stream(response))
+        let model = makeModel(service: service)
+        let changed = Mutex<[String]>([])
+        model.onRoutineTaskChanged = { routineId in
+            changed.withLock { $0.append(routineId) }
+        }
+        let watchTask = Task {
+            await model.watch()
+        }
+        await waitUntil {
+            service.taskListCalls.count == 1 && model.hasLoaded
+        }
+        continuation.yield(taskDeletedSSE(id: 1, taskId: "t1", botId: "b1"))
+        await waitUntil {
+            model.tasks.map(\.id) == ["t2"]
+        }
+        #expect(model.task(id: "t1") == nil)
+        #expect(changed.withLock { $0 } == ["r1"])
+
+        watchTask.cancel()
+        await watchTask.value
+        #expect(recorder.wasCancelled)
+    }
+
+    @Test func watchDetailClearsTaskOnDeletedEvent() async {
+        let service = FakeTapsService()
+        let running = fixtureTask(id: "t1", status: .running)
+        service.setTasks([running])
+        service.setTaskDetail(TaskDetail(
+            task: TaskRecord(item: running, prompt: "Do it"),
+            events: []
+        ))
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueTaskStream(.stream(response))
+        let model = makeModel(service: service)
+        await model.load()
+        let detailTask = Task {
+            await model.watchDetail(id: "t1")
+        }
+        await waitUntil {
+            model.detail?.task.id == "t1"
+        }
+        continuation.yield(taskDeletedSSE(id: 1, taskId: "t1", botId: "b1"))
+        await detailTask.value
+        #expect(model.detail == nil)
+        #expect(model.tasks.isEmpty)
+        #expect(recorder.wasCancelled)
+    }
 }
