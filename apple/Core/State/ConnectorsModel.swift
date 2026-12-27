@@ -132,7 +132,7 @@ public final class ConnectorsModel {
             problem = Self.readOnlyProblem
             return nil
         }
-        if connector.source == .config {
+        if connector.source == .config && !patch.isApprovalOnly {
             problem = Self.configProblem
             return nil
         }
@@ -170,6 +170,17 @@ public final class ConnectorsModel {
         }
         if listing?.canManageConnectors == false {
             problem = Self.readOnlyProblem
+            return nil
+        }
+        guard let connector = connectors.first(where: { $0.id == id }) else {
+            problem = "That connector no longer exists."
+            return nil
+        }
+        guard connector.supportsApproval else {
+            problem = "This server can't ask before using a connector yet."
+            return nil
+        }
+        guard !mode.isUnknown else {
             return nil
         }
         guard let token = makeWriteToken() else {

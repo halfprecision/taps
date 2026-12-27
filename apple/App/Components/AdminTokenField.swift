@@ -2,26 +2,30 @@ import SwiftUI
 import TapsCore
 
 struct AdminTokenField: View {
-    let manager: ProvidersModel
+    private let token: Binding<String>
+    private let noun: String
     let isEnabled: Bool
 
     init(manager: ProvidersModel, isEnabled: Bool = true) {
-        self.manager = manager
-        self.isEnabled = isEnabled
-    }
-
-    private var tokenBinding: Binding<String> {
-        Binding(
+        self.token = Binding(
             get: { manager.tokenText },
             set: { manager.tokenText = $0 }
         )
+        self.noun = "providers"
+        self.isEnabled = isEnabled
+    }
+
+    init(token: Binding<String>, noun: String, isEnabled: Bool = true) {
+        self.token = token
+        self.noun = noun
+        self.isEnabled = isEnabled
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SecureField(
                 "Admin token",
-                text: tokenBinding,
+                text: token,
                 prompt: Text("Admin token")
                     .foregroundStyle(Palette.textHint.color)
             )
@@ -37,7 +41,7 @@ struct AdminTokenField: View {
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
             .disabled(!isEnabled)
-            Text("This server asks for an admin token before providers can be changed. It is kept in the keychain on this device.")
+            Text("This server asks for an admin token before \(noun) can be changed. It is kept in the keychain on this device.")
                 .font(TypeToken.secondary.font)
                 .foregroundStyle(Palette.textSecondary.color)
         }

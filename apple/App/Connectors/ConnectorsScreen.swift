@@ -6,14 +6,44 @@ struct ConnectorsScreen: View {
     @Binding var searchText: String
     let maxColumnWidth: CGFloat
     let twoColumns: Bool
-    let fromBottomCard: Bool
     let showsSearchField: Bool
+    @Binding var isAddingConnector: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(ConnectorsModel.self) private var model: ConnectorsModel?
     @State private var selectedCategory: ConnectorInfo.Category?
-    @State private var selectedEntryID: String?
+    @State private var sheet: ConnectorsSheet?
+    @State private var addTarget: ConnectorAddModel.Target?
+
+    private enum SectionKind {
+        case connected
+        case connectable
+        case signIn
+    }
+
+    private struct ConnectorSection: Identifiable {
+        let id: String
+        let title: String
+        let entries: [ConnectorEntry]
+        let kind: SectionKind
+    }
+
+    private enum ConnectorsSheet: Identifiable {
+        case detail(String)
+        case add(ConnectorAddModel.Target?)
+        case signIn(ConnectorInfo)
+
+        var id: String {
+            switch self {
+            case .detail(let id):
+                return "detail:" + id
+            case .add(let target):
+                return "add:" + (target?.identifier ?? "choose")
+            case .signIn(let info):
+                return "sign-in:" + info.id
+            }
+        }
+    }
 
     private var categoryOptions: [ConnectorInfo.Category?] {
         [nil] + ConnectorInfo.Category.allCases.map { Optional($0) }
@@ -27,59 +57,82 @@ struct ConnectorsScreen: View {
         )
     }
 
-    private var plannedEntries: [ConnectorEntry] {
-        ConnectorDirectory.planned(
+    private var connectableEntries: [ConnectorEntry] {
+        ConnectorDirectory.connectable(
             model?.connectors ?? [],
             search: searchText,
             category: selectedCategory
         )
     }
 
-    private var showsPlannedPart: Bool {
-        !plannedEntries.isEmpty || serverEntries.isEmpty
-    }
-
-    private var selectedEntry: ConnectorEntry? {
-        guard let selectedEntryID else {
-            return nil
-        }
-        return ConnectorDirectory.entry(
-            id: selectedEntryID,
-            connectors: model?.connectors ?? []
+    private var signInEntries: [ConnectorEntry] {
+        ConnectorDirectory.needsSignIn(
+            model?.connectors ?? [],
+            search: searchText,
+            category: selectedCategory
         )
     }
 
+    private var sections: [ConnectorSection] {
+        var result: [ConnectorSection] = []
+        if !serverEntries.isEmpty {
+            result.append(ConnectorSection(
+                id: "connected",
+                title: "Connected",
+                entries: serverEntries,
+                kind: .connected
+            ))
+        }
+        if (model?.canManage ?? false) && !connectableEntries.isEmpty {
+            result.append(ConnectorSection(
+                id: "not-connected",
+                title: "Not connected",
+                entries: connectableEntries,
+                kind: .connectable
+            ))
+        }
+        if !signInEntries.isEmpty {
+            result.append(ConnectorSection(
+                id: "not-possible",
+                title: "Not possible yet",
+                entries: signInEntries,
+                kind: .signIn
+            ))
+        }
+        return result
+    }
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
-        ZStack {
-            content
-            if let entry = selectedEntry {
-                cardOverlay(for: entry)
-                    .transition(fromBottomCard ? AnyTransition.move(edge: .bottom) : AnyTransition.opacity)
-            }
-        }
-        .onKeyPress(.escape) {
-            if selectedEntry != nil {
-                closeCard()
-                return .handled
-            }
-            return .ignored
-        }
-        .onChange(of: selectedEntry == nil) { _, isGone in
-            // A connector that left the list must not reopen its card when it returns.
-            if isGone {
-                selectedEntryID = nil
-            }
-        }
-        .task(id: model.map { ObjectIdentifier($0) }) {
-            await model?.load()
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active {
-                Task {
-                    await model?.load()
+        content
+            .onChange(of: isAddingConnector) { _, wantsAdd in
+                if wantsAdd {
+                    sheet = .add(addTarget)
+                } else if case .add = sheet {
+                    sheet = nil
                 }
             }
-        }
+            .onAppear {
+                if isAddingConnector && sheet == nil {
+                    sheet = .add(addTarget)
+                }
+            }
+            .task(id: model.map { ObjectIdentifier($0) }) {
+                await model?.load()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    Task {
+                        await model?.load()
+                    }
+                }
+            }
+            .sheet(item: $sheet, onDismiss: handleSheetDismiss) { item in
+                sheetContent(item)
+            }
     }
 
     private var content: some View {
@@ -88,36 +141,26 @@ struct ConnectorsScreen: View {
                 FilterPills(options: categoryOptions, selection: $selectedCategory) { option in
                     option?.title ?? "All"
                 }
-                if !serverEntries.isEmpty {
-                    Text("On your server")
-                        .font(TypeToken.sectionTitle.font)
-                        .foregroundStyle(Palette.textPrimary.color)
-                        .accessibilityAddTraits(.isHeader)
-                    grid(serverEntries)
-                }
                 if let loadProblem = model?.loadProblem {
                     Text(loadProblem)
                         .font(TypeToken.secondary.font)
                         .foregroundStyle(Palette.textSecondary.color)
                 }
-                if showsPlannedPart {
-                    Text("Planned")
-                        .font(TypeToken.sectionTitle.font)
-                        .foregroundStyle(Palette.textPrimary.color)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("You can't connect these from the app yet.")
+                if let problem = model?.problem {
+                    Text(problem)
                         .font(TypeToken.secondary.font)
-                        .foregroundStyle(Palette.textSecondary.color)
-                    if plannedEntries.isEmpty {
-                        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text("Nothing found for “\(searchText)”.")
-                                .font(TypeToken.body.font)
-                                .foregroundStyle(Palette.textSecondary.color)
-                                .padding(.vertical, 16)
-                        }
-                    } else {
-                        grid(plannedEntries)
+                        .foregroundStyle(Palette.textPrimary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if sections.isEmpty {
+                    if !trimmedSearch.isEmpty {
+                        Text("Nothing found for “\(searchText)”.")
+                            .font(TypeToken.body.font)
+                            .foregroundStyle(Palette.textSecondary.color)
+                            .padding(.vertical, 16)
                     }
+                } else {
+                    sectionList
                 }
             }
             .frame(maxWidth: maxColumnWidth, alignment: .leading)
@@ -135,150 +178,161 @@ struct ConnectorsScreen: View {
         }
     }
 
-    private var columns: [GridItem] {
+    @ViewBuilder
+    private var sectionList: some View {
         if twoColumns {
-            return [
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12),
-            ]
-        }
-        return [GridItem(.flexible())]
-    }
-
-    @ViewBuilder
-    private func grid(_ entries: [ConnectorEntry]) -> some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-            ForEach(entries) { entry in
-                Button {
-                    dismissKeyboard()
-                    withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-                        selectedEntryID = entry.id
-                    }
-                } label: {
-                    ConnectorRow(entry: entry)
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 16, alignment: .top),
+                    GridItem(.flexible(), spacing: 16, alignment: .top),
+                ],
+                alignment: .leading,
+                spacing: 18
+            ) {
+                ForEach(sections) { section in
+                    sectionView(section)
                 }
-                .buttonStyle(.plain)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(sections) { section in
+                    sectionView(section)
+                }
             }
         }
     }
 
-    @ViewBuilder
-    private func cardOverlay(for entry: ConnectorEntry) -> some View {
-        ZStack {
-            Palette.background.color
-                .opacity(0.55)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    closeCard()
-                }
-                .accessibilityHidden(true)
-            if fromBottomCard {
-                VStack {
-                    Spacer(minLength: 0)
-                    ConnectorCard(entry: entry, onClose: closeCard)
-                        .padding(.horizontal, Metrics.cardInset)
-                        .padding(.bottom, Metrics.cardInset)
-                }
-            } else {
-                ConnectorCard(entry: entry, onClose: closeCard)
-                    .frame(maxWidth: Metrics.connectCardWidth)
-                    .padding(.horizontal, Metrics.textMargin)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            }
-        }
-    }
-
-    private func closeCard() {
-        withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-            selectedEntryID = nil
-        }
-    }
-}
-
-private struct ConnectorRow: View {
-    let entry: ConnectorEntry
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    ConnectorLogoTile(imageName: entry.imageName)
-                    texts
-                }
-            } else {
-                HStack(alignment: .center, spacing: 12) {
-                    ConnectorLogoTile(imageName: entry.imageName)
-                    texts
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Palette.surface.color,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .contentShape(Rectangle())
-    }
-
-    private var texts: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(entry.name)
-                .font(TypeToken.body.font)
-                .foregroundStyle(Palette.textPrimary.color)
-            Text(entry.summary)
-                .font(TypeToken.secondary.font)
-                .foregroundStyle(Palette.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct ConnectorCard: View {
-    let entry: ConnectorEntry
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(spacing: 14) {
-            ConnectorLogoTile(
-                imageName: entry.imageName,
-                size: 64,
-                imageSize: 38,
-                cornerRadius: 16
-            )
-            Text(entry.name)
+    private func sectionView(_ section: ConnectorSection) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(section.title)
                 .font(TypeToken.sectionTitle.font)
                 .foregroundStyle(Palette.textPrimary.color)
-                .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
-            Text(entry.summary)
-                .font(TypeToken.body.font)
-                .foregroundStyle(Palette.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(entry.note)
-                .font(TypeToken.secondary.font)
-                .foregroundStyle(Palette.textHint.color)
-                .multilineTextAlignment(.center)
-            Button(action: onClose) {
-                Text("Close")
-                    .font(TypeToken.body.font)
-                    .foregroundStyle(Palette.textPrimary.color)
-                    .frame(minWidth: 128, minHeight: Metrics.roundButton)
-                    .background(Palette.selection.color, in: Capsule())
+            VStack(alignment: .leading, spacing: 0) {
+                SeparatedRows(section.entries) { entry in
+                    row(entry, kind: section.kind)
+                }
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .background(
+                Palette.surface.color,
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, minHeight: Metrics.cardHeight, alignment: .center)
-        .background(
-            Palette.surfaceRaised.color,
-            in: RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-        )
-        .contentShape(
-            RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-        )
+    }
+
+    private func row(_ entry: ConnectorEntry, kind: SectionKind) -> some View {
+        Button {
+            dismissKeyboard()
+            open(entry, kind: kind)
+        } label: {
+            HStack(spacing: 12) {
+                ConnectorLogoTile(
+                    imageName: entry.imageName,
+                    name: entry.name,
+                    size: 44,
+                    imageSize: 26,
+                    cornerRadius: 12
+                )
+                .opacity(entry.isDimmed ? 0.45 : 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                        .font(TypeToken.body.font)
+                        .foregroundStyle(Palette.textPrimary.color)
+                        .multilineTextAlignment(.leading)
+                    Text(entry.summary)
+                        .font(TypeToken.secondary.font)
+                        .foregroundStyle(
+                            (entry.isAttention ? Palette.attention : Palette.textSecondary).color
+                        )
+                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.textHint.color)
+            }
+            .padding(.vertical, 8)
+            .frame(minHeight: 64, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func open(_ entry: ConnectorEntry, kind: SectionKind) {
+        switch kind {
+        case .connected:
+            guard entry.id.hasPrefix("server:") else {
+                return
+            }
+            let connectorID = String(entry.id.dropFirst("server:".count))
+            sheet = .detail(connectorID)
+        case .connectable:
+            guard entry.id.hasPrefix("planned:") else {
+                return
+            }
+            let infoID = String(entry.id.dropFirst("planned:".count))
+            guard let preset = ConnectorService.preset(id: infoID) else {
+                return
+            }
+            addTarget = .preset(preset)
+            sheet = .add(.preset(preset))
+        case .signIn:
+            guard entry.id.hasPrefix("planned:") else {
+                return
+            }
+            let infoID = String(entry.id.dropFirst("planned:".count))
+            guard let info = ConnectorCatalog.all.first(where: { $0.id == infoID }) else {
+                return
+            }
+            sheet = .signIn(info)
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ item: ConnectorsSheet) -> some View {
+        switch item {
+        case .detail(let connectorID):
+            if let model {
+                ConnectorDetailView(
+                    manager: model,
+                    connectorID: connectorID,
+                    onClose: {
+                        sheet = nil
+                    }
+                )
+            } else {
+                Color.clear
+            }
+        case .add(let target):
+            if let model {
+                ConnectorAddFlow(
+                    manager: model,
+                    initialTarget: target,
+                    onClose: {
+                        sheet = nil
+                    }
+                )
+            } else {
+                Color.clear
+            }
+        case .signIn(let info):
+            SignInNeededSheet(
+                info: info,
+                onClose: {
+                    sheet = nil
+                }
+            )
+        }
+    }
+
+    private func handleSheetDismiss() {
+        addTarget = nil
+        model?.clearProblem()
+        if isAddingConnector {
+            isAddingConnector = false
+        }
     }
 }

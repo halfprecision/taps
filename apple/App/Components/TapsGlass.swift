@@ -15,7 +15,9 @@ private struct TapsGlassModifier: ViewModifier {
             case .phoneSidebar:
                 sidebar(content)
             case .connectorSearch, .searchAndSettings:
-                glass(content)
+                glass(content, fallback: Palette.surface.color)
+            case .attachMenu:
+                glass(content, fallback: Palette.surfaceRaised.color)
             }
         }
     }
@@ -62,10 +64,10 @@ private struct TapsGlassModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func glass(_ content: Content) -> some View {
+    private func glass(_ content: Content, fallback: Color) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if reduceTransparency {
-            content.background(Palette.surface.color, in: shape)
+            content.background(fallback, in: shape)
         } else {
             content.glassEffect(.regular, in: shape)
         }

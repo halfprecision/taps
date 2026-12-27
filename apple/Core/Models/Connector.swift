@@ -149,13 +149,50 @@ public enum ConnectorApprovalMode: Decodable, Equatable, Sendable {
             return text
         }
     }
+
+    public var title: String {
+        switch self {
+        case .changes:
+            return "Changes"
+        case .always:
+            return "Always"
+        case .never:
+            return "Never"
+        case .unknown(let text):
+            return text
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .changes:
+            return "Before it changes something"
+        case .always:
+            return "Before everything it does"
+        case .never:
+            return "It never asks"
+        case .unknown:
+            return ""
+        }
+    }
+
+    public var isUnknown: Bool {
+        if case .unknown = self {
+            return true
+        }
+        return false
+    }
 }
 
-public struct ConnectorTool: Decodable, Equatable, Sendable {
+public struct ConnectorTool: Decodable, Equatable, Sendable, Identifiable {
     public let name: String
     public let description: String
     public let offeredAs: String
     public let access: String?
+
+    public var id: String {
+        offeredAs
+    }
 
     public init(
         name: String,
@@ -201,6 +238,8 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
     public let transport: ConnectorTransport
     public let enabled: Bool
     public let approval: ConnectorApprovalMode
+    /// False for an older server that does not send the setting: it never asks first and refuses the field.
+    public let supportsApproval: Bool
     public let source: ConnectorSource
     public let status: ConnectorStatus
     public let lastError: String?
@@ -219,6 +258,7 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
         transport: ConnectorTransport,
         enabled: Bool,
         approval: ConnectorApprovalMode = .changes,
+        supportsApproval: Bool = true,
         source: ConnectorSource,
         status: ConnectorStatus,
         lastError: String? = nil,
@@ -236,6 +276,7 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
         self.transport = transport
         self.enabled = enabled
         self.approval = approval
+        self.supportsApproval = supportsApproval
         self.source = source
         self.status = status
         self.lastError = lastError
@@ -274,7 +315,10 @@ public struct Connector: Decodable, Equatable, Sendable, Identifiable {
         self.name = try container.decode(String.self, forKey: .name)
         self.transport = try container.decode(ConnectorTransport.self, forKey: .transport)
         self.enabled = try container.decode(Bool.self, forKey: .enabled)
-        self.approval = try container.decodeIfPresent(ConnectorApprovalMode.self, forKey: .approval) ?? .changes
+        // A shape this app does not know counts as no setting at all, and must not hide the connector.
+        let sentApproval = try? container.decodeIfPresent(ConnectorApprovalMode.self, forKey: .approval)
+        self.approval = sentApproval ?? .changes
+        self.supportsApproval = sentApproval != nil
         self.source = try container.decode(ConnectorSource.self, forKey: .source)
         self.status = try container.decode(ConnectorStatus.self, forKey: .status)
         self.lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
@@ -444,6 +488,16 @@ public struct ConnectorPatch: Encodable, Equatable, Sendable {
         name == nil && enabled == nil && approval == nil && url == nil
             && Self.isEmptyValues(headers) && command == nil && args == nil
             && Self.isEmptyValues(env)
+    }
+
+    /// The only change the server accepts for a connector from its configuration file.
+    public var isApprovalOnly: Bool {
+        guard approval != nil else {
+            return false
+        }
+        var rest = self
+        rest.approval = nil
+        return rest.isEmpty
     }
 
     private static func isEmptyValues(_ values: Values) -> Bool {

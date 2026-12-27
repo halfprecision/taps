@@ -1,5 +1,6 @@
 import SwiftUI
 import TapsCore
+import UniformTypeIdentifiers
 
 struct WideShell: View {
     let app: AppModel
@@ -10,6 +11,8 @@ struct WideShell: View {
     @State private var connectorSearch = ""
     @State private var isAttachOpen = false
     @State private var plusFrame: CGRect = .zero
+    @State private var attachTarget: ChatModel?
+    @State private var isFileImporterPresented = false
 
     private var isMac: Bool {
         device == .mac
@@ -69,37 +72,77 @@ struct WideShell: View {
                 AttachPanel(
                     isPresented: $isAttachOpen,
                     buttonFrame: plusFrame,
+                    attachmentLimit: max(
+                        0,
+                        ChatModel.maxAttachments
+                            - (attachTarget?.waitingAttachments.count ?? 0)
+                    ),
                     onPick: { result in
-                        session.chatModel(for: app.navigation.chatPlace)?.stage(result)
+                        attachTarget?.stage(result)
+                    },
+                    onOpenFiles: {
+                        isFileImporterPresented = true
                     },
                     openConnectors: {
                         app.navigation.select(.connectors)
                     }
                 )
-                .transition(.opacity)
             }
             #endif
         }
         .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: app.navigation.isSidebarVisible)
         .approvalSheet(session: session)
+        .fileImporter(
+            isPresented: $isFileImporterPresented,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            handleFiles(result)
+        }
         .task {
             await session.refresh()
         }
     }
 
-    private var addPictureAction: (() -> Void)? {
+    private func addPictureAction(for model: ChatModel) -> (() -> Void)? {
         #if os(iOS)
         if device == .mac {
             return nil
         }
         return {
+            attachTarget = model
             withAnimation(Motion.attachMenu.animation(reduceMotion: reduceMotion)) {
                 isAttachOpen = true
             }
         }
         #else
+        _ = model
         return nil
         #endif
+    }
+
+    private func handleFiles(_ result: Result<[URL], any Error>) {
+        guard case .success(let urls) = result,
+              !urls.isEmpty,
+              let target = attachTarget else {
+            return
+        }
+        Task { @MainActor in
+            var outcomes: [Result<AttachmentDraft, AttachmentProblem>] = []
+            for url in urls {
+                do {
+                    let draft = try await Task.detached(priority: .userInitiated) {
+                        try AttachmentDraft.file(at: url)
+                    }.value
+                    outcomes.append(.success(draft))
+                } catch {
+                    outcomes.append(.failure(AttachmentProblem(error)))
+                }
+            }
+            for outcome in outcomes {
+                target.stage(outcome)
+            }
+        }
     }
 
     @ViewBuilder
@@ -113,10 +156,11 @@ struct WideShell: View {
                         ChatComposer(
                             session: session,
                             model: model,
-                            onAddPicture: addPictureAction,
+                            onAddPicture: addPictureAction(for: model),
                             onPlusFrame: { newFrame in
                                 plusFrame = newFrame
-                            }
+                            },
+                            isAttachOpen: isAttachOpen
                         )
                         .frame(maxWidth: maxColumnWidth)
                         .frame(maxWidth: .infinity)
@@ -156,8 +200,11 @@ struct WideShell: View {
                 searchText: $connectorSearch,
                 maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
                 twoColumns: twoColumns,
-                fromBottomCard: false,
-                showsSearchField: true
+                showsSearchField: true,
+                isAddingConnector: Binding(
+                    get: { app.navigation.isAddingConnector },
+                    set: { app.navigation.isAddingConnector = $0 }
+                )
             )
         }
     }
@@ -170,33 +217,80 @@ private struct WideHeader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 8) {
-            RoundButton(
-                systemName: "sidebar.left",
-                label: app.navigation.isSidebarVisible ? "Hide sidebar" : "Show sidebar",
-                fill: Palette.surface.color,
-                action: {
-                    withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-                        app.navigation.isSidebarVisible.toggle()
+        Group {
+            if PageHeader.isShown(
+                navigation: app.navigation,
+                editor: session.pageEditor
+            ) {
+                pageHeader
+            } else {
+                ShellHeader(title: title) {
+                    sidebarButton
+                } trailing: {
+                    if showsAddConnector {
+                        RoundButton(
+                            systemName: "plus",
+                            label: "Add a connector",
+                            fill: Palette.surface.color,
+                            action: {
+                                app.navigation.isAddingConnector = true
+                            }
+                        )
+                    } else {
+                        Color.clear
+                            .frame(width: Metrics.roundButton, height: Metrics.roundButton)
                     }
                 }
-            )
-            Spacer(minLength: 0)
-            Text(title)
-                .font(TypeToken.body.font.weight(.semibold))
-                .foregroundStyle(Palette.textPrimary.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 32)
-                .background(Palette.control.color, in: Capsule())
-                .layoutPriority(1)
-            Spacer(minLength: 0)
-            Color.clear
-                .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+            }
         }
-        .padding(.horizontal, Metrics.controlMargin)
         .padding(.vertical, 6)
+    }
+
+    private var showsAddConnector: Bool {
+        app.navigation.section == .connectors && app.connectorManager?.canManage == true
+    }
+
+    private var sidebarButton: some View {
+        RoundButton(
+            systemName: "sidebar.left",
+            label: app.navigation.isSidebarVisible ? "Hide sidebar" : "Show sidebar",
+            fill: Palette.surface.color,
+            action: {
+                withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                    app.navigation.isSidebarVisible.toggle()
+                }
+            }
+        )
+    }
+
+    private var pageHeader: some View {
+        let editor = session.pageEditor
+        return ShellHeader(title: PageHeader.title(editor: editor)) {
+            HStack(spacing: 8) {
+                sidebarButton
+                PageHeaderLeftButton(
+                    app: app,
+                    session: session,
+                    fill: Palette.surface.color
+                )
+            }
+        } trailing: {
+            pageHeaderTrailing
+        }
+    }
+
+    @ViewBuilder
+    private var pageHeaderTrailing: some View {
+        let editor = session.pageEditor
+        if editor.isEditing {
+            PageHeaderSaveButton(editor: editor)
+        } else {
+            PageReadingMenuButton(
+                app: app,
+                session: session,
+                fill: Palette.surface.color
+            )
+        }
     }
 
     private var title: String {

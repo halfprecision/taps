@@ -416,12 +416,15 @@ Stopping a turn means closing the HTTP connection to the stream; the server
 aborts the turn when it sees the disconnect. The minimum deployment targets are
 iOS 26, iPadOS 26, and macOS 26.
 
-Pictures from Photos or the camera are staged in `ChatModel`, uploaded to
-`/v1/attachments` when the message is sent, and stay staged until the server
-has stored it. Pictures in other formats are sent as JPEG. The transcript lists
-attachments by name and size. Not in the interface yet: thumbnails and a
-viewer, choosing other files, sending a picture without text from the send
-button, and attaching on the Mac.
+The + menu in the message field opens the camera, the photo grid, the
+document picker or the connectors list in one panel. Pictures and files are
+staged in `ChatModel` and appear as removable previews above the message text,
+so a message can carry attachments without text. Uploads go to
+`/v1/attachments` when the message is sent and stay staged until the server has
+stored them. Pictures in other formats are sent as JPEG, camera pictures are
+cropped to the chosen format, and PDFs are marked as unreadable for now. The
+transcript lists attachments by name and size. There is no attachment viewer
+yet, and the Mac has no way to add attachments.
 
 State lives in `TapsCore`, in `apple/Core/State`: `AppModel` owns the launch
 phases, the server connection and the navigation model; `SessionModel` owns the
@@ -456,16 +459,32 @@ notices ship with the app as `ThirdPartyNotices.txt`.
 
 `PagesModel` reads `/v1/pages` for the assistant's bot when the Pages tab
 opens and fetches the content when a page is opened; JSON and HTML pages are
-shown as plain text and never run; the model can search, create, update with a
-version check, delete and read revisions, but the screens have no controls for
-that yet.
+shown as plain text and never run. `PageEditor` owns the editing session for a
+page: the owner can change a Markdown title and text with a small formatting
+toolbar, save with a version check, keep their text or the other version when a
+conflict appears, delete the page, and restore an older version from history
+with an Undo banner. Unsaved edits make `NavigationModel` ask before leaving
+the page, and every restore or save creates a new version in the history.
 
 `ConnectorsModel` reads `GET /v1/connectors` when the Connectors tab appears
-and lists those connectors above the planned catalogue, with a catalogue logo
-when the name or id matches. It never refreshes connections by itself, since a
-refresh counts as a write. Adding, changing, deleting and refreshing are in the
-model with the same admin token as providers, without controls in the screen
-yet.
+and lists those connectors in a Connected card above the cards for services that
+are not connected or need a sign-in page, with a catalogue logo when the name,
+id or server host matches. It never refreshes connections by itself, since a refresh counts as a
+write. Adding, changing, deleting and refreshing are in the model with the same
+admin token as providers, and connector approval modes are changed with a PATCH
+that carries only `approval` (config connectors accept that change too). The
+Connectors screen has a `+` in both shell headers; tapping a connected
+connector opens a sheet with its status, error, enable switch, approval menu,
+tools, check, edit and remove pages, while unconnected presets open the add
+flow directly at its details page. The add flow validates the address and key,
+sends presets over streamable HTTP with `Authorization: Bearer`, handles a
+created connector with an error status without creating it twice, and adopts a
+lost-but-created connector when the reload shows one new matching address.
+`ConnectorEditDraft` builds only the changed fields of a PATCH, keeps other
+headers, and asks for the key again when the address moves to another origin.
+Connector keys are never stored on the device; only the admin token is, in the
+keychain. An older server that does not send `approval` never asks first: the app
+says so (`Connector.supportsApproval`), hides the setting and never sends it.
 
 `TasksModel` reads `/v1/tasks` for the assistant's bot. It follows
 `/v1/tasks/events` while the Tasks tab is open and one task's own stream while
@@ -474,9 +493,11 @@ after a reconnect. Leaving a screen closes only the connection, not the task.
 The model can create, cancel and filter; the screens have no controls for that
 yet.
 
-The connector catalogue is in the app; it shows no sample data as real. The
-connector logos belong to their owners and are used only to identify the listed
-services; connecting from the app is not available yet.
+The connector catalogue is in the app; it shows no sample data as real. Known
+servers show their logo tile, while other servers show the first letter of
+their name. Sign-in services show a small sheet explaining that Taps cannot
+open such a sign-in page yet. The connector logos belong to their owners and
+are used only to identify the listed services.
 
 `ApprovalsModel` lists pending approvals for the assistant, follows approval
 events on the task stream while the shell is on screen and answers cards

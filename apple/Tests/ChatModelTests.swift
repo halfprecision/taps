@@ -1057,4 +1057,24 @@ struct ChatModelTests {
         #expect(service.deletedAttachments.sorted() == ["a1", "a2"])
         #expect(model.draftText.isEmpty)
     }
+
+    @Test func prepareDraftAppendsAndRequestsFocusOnce() {
+        let service = FakeTapsService()
+        let model = makeModel(service: service)
+        #expect(model.focusRequest == 0)
+        #expect(!model.takeFocusRequest())
+
+        model.prepareDraft("Change my page “Report”: ")
+        #expect(model.draftText == "Change my page “Report”: ")
+        #expect(model.focusRequest == 1)
+        #expect(model.takeFocusRequest())
+        #expect(!model.takeFocusRequest())
+
+        model.draftText = "Existing draft"
+        model.prepareDraft("Change my page “Other”: ")
+        #expect(model.draftText == "Existing draft\nChange my page “Other”: ")
+        #expect(model.focusRequest == 2)
+        #expect(model.takeFocusRequest())
+        #expect(!model.takeFocusRequest())
+    }
 }

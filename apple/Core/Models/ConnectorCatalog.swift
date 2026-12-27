@@ -46,6 +46,20 @@ public struct ConnectorInfo: Identifiable, Equatable, Sendable {
     public var imageName: String {
         "Connectors/" + id
     }
+
+    public var needsSignIn: Bool {
+        ConnectorService.preset(id: id) == nil
+    }
+
+    public var reason: String {
+        guard needsSignIn else {
+            return ""
+        }
+        if id == "gmail" || id.hasPrefix("google-") {
+            return "Google doesn't hand out simple keys for this. Taps can't open such a sign-in yet."
+        }
+        return "\(name) only lets apps in through its own sign-in page. Taps can't open such a sign-in yet."
+    }
 }
 
 public enum ConnectorCatalog {

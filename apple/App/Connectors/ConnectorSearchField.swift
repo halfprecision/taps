@@ -29,20 +29,31 @@ struct ConnectorSearchField: View {
 
 struct ConnectorLogoTile: View {
     let imageName: String?
+    let name: String?
     let size: CGFloat
     let imageSize: CGFloat
     let cornerRadius: CGFloat
 
     init(
         imageName: String?,
+        name: String? = nil,
         size: CGFloat = 44,
         imageSize: CGFloat = 26,
         cornerRadius: CGFloat = 12
     ) {
         self.imageName = imageName
+        self.name = name
         self.size = size
         self.imageSize = imageSize
         self.cornerRadius = cornerRadius
+    }
+
+    private var initial: String {
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else {
+            return "?"
+        }
+        return String(first).uppercased()
     }
 
     var body: some View {
@@ -51,14 +62,14 @@ struct ConnectorLogoTile: View {
                 Image(imageName)
                     .resizable()
                     .scaledToFit()
+                    .frame(width: imageSize, height: imageSize)
             } else {
-                Image(systemName: sectionSymbolName(for: .connectors, selected: true))
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(Palette.surface.color)
+                Text(initial)
+                    .font(.system(size: imageSize * 0.55, weight: .semibold))
+                    .foregroundStyle(Palette.primaryText.color)
+                    .frame(width: imageSize, height: imageSize)
             }
         }
-        .frame(width: imageSize, height: imageSize)
         .frame(width: size, height: size)
         .background(
             Palette.logoTile.color,

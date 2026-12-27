@@ -29,6 +29,7 @@ public final class SessionModel {
 
     let service: any TapsService
     public let pageLibrary: PagesModel
+    public let pageEditor: PageEditor
     @ObservationIgnored var onChatCreated: (@MainActor (Chat) -> Void)?
 
     @ObservationIgnored private var cache: [String: ChatModel] = [:]
@@ -37,7 +38,9 @@ public final class SessionModel {
     public init(assistant: Assistant, service: any TapsService) {
         self.assistant = assistant
         self.service = service
-        self.pageLibrary = PagesModel(botId: assistant.bot.id, service: service)
+        let library = PagesModel(botId: assistant.bot.id, service: service)
+        self.pageLibrary = library
+        self.pageEditor = PageEditor(pageLibrary: library)
         self.mainChat = ChatModel(
             chat: assistant.mainChat,
             service: service,

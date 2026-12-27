@@ -36,6 +36,7 @@ final class FakeConnectorStore: Sendable {
         var scriptedListingResults: [Result<ConnectorListing, TapsClientError>] = []
         var writeGate: AsyncGate?
         var createError: TapsClientError?
+        var createErrorAfterSaving: TapsClientError?
         var updateError: TapsClientError?
         var deleteError: TapsClientError?
         var refreshError: TapsClientError?
@@ -95,6 +96,10 @@ final class FakeConnectorStore: Sendable {
         state.withLock { $0.createError = error }
     }
 
+    func setCreateErrorAfterSaving(_ error: TapsClientError?) {
+        state.withLock { $0.createErrorAfterSaving = error }
+    }
+
     func setUpdateError(_ error: TapsClientError?) {
         state.withLock { $0.updateError = error }
     }
@@ -141,9 +146,9 @@ final class FakeConnectorStore: Sendable {
     }
 
     func createConnector(_ connector: ConnectorCreate, adminToken: String?) async throws -> Connector {
-        let outcome = state.withLock { state -> (AsyncGate?, TapsClientError?) in
+        let outcome = state.withLock { state -> (AsyncGate?, TapsClientError?, TapsClientError?) in
             state.createCalls.append(ConnectorCreateCall(connector: connector, adminToken: adminToken))
-            return (state.writeGate, state.createError)
+            return (state.writeGate, state.createError, state.createErrorAfterSaving)
         }
         if let gate = outcome.0 {
             await gate.wait()
@@ -154,7 +159,7 @@ final class FakeConnectorStore: Sendable {
         if let error = outcome.1 {
             throw error
         }
-        return state.withLock { state in
+        let created = state.withLock { state -> Connector in
             let created: Connector
             if let override = state.createResult {
                 created = override
@@ -176,6 +181,10 @@ final class FakeConnectorStore: Sendable {
             )
             return created
         }
+        if let lostError = outcome.2 {
+            throw lostError
+        }
+        return created
     }
 
     func updateConnector(
@@ -295,6 +304,7 @@ final class FakeConnectorStore: Sendable {
                     transport: existing.transport,
                     enabled: existing.enabled,
                     approval: existing.approval,
+                    supportsApproval: existing.supportsApproval,
                     source: existing.source,
                     status: existing.enabled ? .connected : .disabled,
                     lastError: nil,
@@ -411,6 +421,7 @@ final class FakeConnectorStore: Sendable {
             transport: existing.transport,
             enabled: enabled,
             approval: patch.approval ?? existing.approval,
+            supportsApproval: existing.supportsApproval,
             source: existing.source,
             status: status,
             lastError: existing.lastError,

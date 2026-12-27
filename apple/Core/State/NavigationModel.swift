@@ -23,8 +23,13 @@ public final class NavigationModel {
     public var overlay: Overlay?
     public var openTaskId: String?
     public var openPageId: String?
+    public var isAddingConnector: Bool = false
     public private(set) var shownTabLabel: AppSection?
     public private(set) var hoveredTab: AppSection?
+    public private(set) var isConfirmingLeave = false
+
+    @ObservationIgnored public var hasUnsavedEdits: @MainActor () -> Bool = { false }
+    @ObservationIgnored private var pendingLeave: (@MainActor () -> Void)?
 
     public var visibleTabLabel: AppSection? {
         hoveredTab ?? shownTabLabel
@@ -40,7 +45,102 @@ public final class NavigationModel {
     }
 
     public func select(_ section: AppSection) {
+        leave { [weak self] in
+            self?.selectNow(section)
+        }
+    }
+
+    public func openMainChat() {
+        leave { [weak self] in
+            self?.openMainChatNow()
+        }
+    }
+
+    public func openSideChat(id: String) {
+        leave { [weak self] in
+            self?.openSideChatNow(id: id)
+        }
+    }
+
+    public func openDraft() {
+        leave { [weak self] in
+            self?.openDraftNow()
+        }
+    }
+
+    public func openPage(id: String) {
+        leave { [weak self] in
+            self?.openPageNow(id: id)
+        }
+    }
+
+    public func closePage() {
+        leave { [weak self] in
+            self?.closePageNow()
+        }
+    }
+
+    public func confirmLeave() {
+        let action = pendingLeave
+        pendingLeave = nil
+        isConfirmingLeave = false
+        action?()
+    }
+
+    public func cancelLeave() {
+        pendingLeave = nil
+        isConfirmingLeave = false
+    }
+
+    public func hideLeavePrompt() {
+        isConfirmingLeave = false
+    }
+
+    public func hoverTab(_ section: AppSection?) {
+        if hoveredTab != section {
+            hoveredTab = section
+        }
+    }
+
+    public func openSearch() {
+        overlay = .search
+    }
+
+    public func openSettings() {
+        overlay = .settings
+    }
+
+    public func closeOverlay() {
+        overlay = nil
+    }
+
+    public func reset() {
+        pendingLeave = nil
+        isConfirmingLeave = false
+        cancelTabLabel()
+        section = .chat
+        chatPlace = .main
+        isSidebarOpen = false
+        isSidebarVisible = true
+        overlay = nil
+        openTaskId = nil
+        openPageId = nil
+        isAddingConnector = false
+        shownTabLabel = nil
+    }
+
+    private func leave(_ action: @escaping @MainActor () -> Void) {
+        if hasUnsavedEdits() {
+            pendingLeave = action
+            isConfirmingLeave = true
+            return
+        }
+        action()
+    }
+
+    private func selectNow(_ section: AppSection) {
         let changed = self.section != section
+        isAddingConnector = false
         isSidebarOpen = false
         openTaskId = nil
         openPageId = nil
@@ -64,8 +164,9 @@ public final class NavigationModel {
         }
     }
 
-    public func openMainChat() {
+    private func openMainChatNow() {
         cancelTabLabel()
+        isAddingConnector = false
         section = .chat
         chatPlace = .main
         isSidebarOpen = false
@@ -74,8 +175,9 @@ public final class NavigationModel {
         openPageId = nil
     }
 
-    public func openSideChat(id: String) {
+    private func openSideChatNow(id: String) {
         cancelTabLabel()
+        isAddingConnector = false
         section = .chat
         chatPlace = .side(id)
         isSidebarOpen = false
@@ -84,8 +186,9 @@ public final class NavigationModel {
         openPageId = nil
     }
 
-    public func openDraft() {
+    private func openDraftNow() {
         cancelTabLabel()
+        isAddingConnector = false
         section = .chat
         chatPlace = .draft
         isSidebarOpen = false
@@ -94,34 +197,19 @@ public final class NavigationModel {
         openPageId = nil
     }
 
-    public func hoverTab(_ section: AppSection?) {
-        if hoveredTab != section {
-            hoveredTab = section
-        }
-    }
-
-    public func openSearch() {
-        overlay = .search
-    }
-
-    public func openSettings() {
-        overlay = .settings
-    }
-
-    public func closeOverlay() {
-        overlay = nil
-    }
-
-    public func reset() {
+    private func openPageNow(id: String) {
         cancelTabLabel()
-        section = .chat
-        chatPlace = .main
+        isAddingConnector = false
+        section = .pages
         isSidebarOpen = false
-        isSidebarVisible = true
         overlay = nil
         openTaskId = nil
+        openPageId = id
+    }
+
+    private func closePageNow() {
+        cancelTabLabel()
         openPageId = nil
-        shownTabLabel = nil
     }
 
     private func waitAndClearTabLabel(

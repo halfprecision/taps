@@ -160,4 +160,168 @@ struct NavigationModelTests {
         #expect(navigation.hoveredTab == nil)
         #expect(navigation.visibleTabLabel == nil)
     }
+
+    @Test func unsavedEditsRefuseSelectSameSectionUntilConfirmed() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.select(.pages)
+        navigation.openPage(id: "p1")
+        #expect(navigation.openPageId == "p1")
+        navigation.hasUnsavedEdits = { true }
+        navigation.select(.pages)
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == "p1")
+        #expect(navigation.isConfirmingLeave)
+        navigation.cancelLeave()
+        #expect(!navigation.isConfirmingLeave)
+        #expect(navigation.openPageId == "p1")
+
+        navigation.select(.pages)
+        #expect(navigation.isConfirmingLeave)
+        navigation.confirmLeave()
+        #expect(!navigation.isConfirmingLeave)
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == nil)
+    }
+
+    @Test func unsavedEditsRefuseEachNavigationMethodUntilConfirmed() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.section = .pages
+        navigation.openPageId = "p1"
+        navigation.hasUnsavedEdits = { true }
+
+        navigation.select(.tasks)
+        #expect(navigation.section == .pages)
+        #expect(navigation.isConfirmingLeave)
+        navigation.cancelLeave()
+        navigation.select(.tasks)
+        navigation.confirmLeave()
+        #expect(navigation.section == .tasks)
+
+        navigation.hasUnsavedEdits = { false }
+        navigation.openPage(id: "p1")
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == "p1")
+        navigation.hasUnsavedEdits = { true }
+        navigation.openMainChat()
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == "p1")
+        #expect(navigation.isConfirmingLeave)
+        navigation.confirmLeave()
+        #expect(navigation.section == .chat)
+        #expect(navigation.chatPlace == .main)
+        #expect(navigation.openPageId == nil)
+
+        navigation.section = .pages
+        navigation.hasUnsavedEdits = { true }
+        navigation.openSideChat(id: "side-1")
+        #expect(navigation.section == .pages)
+        #expect(navigation.isConfirmingLeave)
+        navigation.confirmLeave()
+        #expect(navigation.section == .chat)
+        #expect(navigation.chatPlace == .side("side-1"))
+
+        navigation.section = .pages
+        navigation.hasUnsavedEdits = { true }
+        navigation.openDraft()
+        #expect(navigation.section == .pages)
+        #expect(navigation.isConfirmingLeave)
+        navigation.confirmLeave()
+        #expect(navigation.section == .chat)
+        #expect(navigation.chatPlace == .draft)
+
+        navigation.section = .pages
+        navigation.openPageId = "p1"
+        navigation.hasUnsavedEdits = { true }
+        navigation.openPage(id: "p2")
+        #expect(navigation.openPageId == "p1")
+        #expect(navigation.isConfirmingLeave)
+        navigation.confirmLeave()
+        #expect(navigation.openPageId == "p2")
+
+        navigation.hasUnsavedEdits = { true }
+        navigation.closePage()
+        #expect(navigation.openPageId == "p2")
+        #expect(navigation.isConfirmingLeave)
+        navigation.confirmLeave()
+        #expect(navigation.openPageId == nil)
+    }
+
+    @Test func resetNeverAsksAndDropsPendingLeave() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.select(.pages)
+        navigation.openPageId = "p1"
+        navigation.hasUnsavedEdits = { true }
+        navigation.select(.tasks)
+        #expect(navigation.isConfirmingLeave)
+        #expect(navigation.section == .pages)
+
+        navigation.reset()
+        #expect(!navigation.isConfirmingLeave)
+        #expect(navigation.section == .chat)
+        #expect(navigation.openPageId == nil)
+
+        navigation.hasUnsavedEdits = { false }
+        navigation.section = .pages
+        navigation.select(.tasks)
+        #expect(!navigation.isConfirmingLeave)
+        #expect(navigation.section == .tasks)
+
+        navigation.hasUnsavedEdits = { true }
+        navigation.section = .pages
+        navigation.select(.tasks)
+        #expect(navigation.isConfirmingLeave)
+        navigation.reset()
+        navigation.confirmLeave()
+        #expect(navigation.section == .chat)
+    }
+
+    @Test func addingConnectorFlagClearsOnRealSectionChangeAndReset() {
+        let navigation = NavigationModel(pause: { _ in })
+        #expect(!navigation.isAddingConnector)
+        navigation.select(.connectors)
+        navigation.isAddingConnector = true
+        navigation.select(.tasks)
+        #expect(!navigation.isAddingConnector)
+
+        navigation.select(.connectors)
+        navigation.isAddingConnector = true
+        navigation.select(.connectors)
+        #expect(!navigation.isAddingConnector)
+
+        navigation.isAddingConnector = true
+        navigation.reset()
+        #expect(!navigation.isAddingConnector)
+    }
+
+    @Test func addingConnectorFlagWaitsForTheLeaveGuard() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.section = .pages
+        navigation.isAddingConnector = true
+        navigation.hasUnsavedEdits = { true }
+        navigation.select(.tasks)
+        #expect(navigation.isConfirmingLeave)
+        #expect(navigation.isAddingConnector)
+        navigation.cancelLeave()
+        #expect(navigation.isAddingConnector)
+        navigation.select(.tasks)
+        navigation.confirmLeave()
+        #expect(navigation.section == .tasks)
+        #expect(!navigation.isAddingConnector)
+    }
+
+    @Test func openPageAndClosePageGoThroughTheGuard() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.openPage(id: "p1")
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == "p1")
+        navigation.closePage()
+        #expect(navigation.openPageId == nil)
+        navigation.openPage(id: "p2")
+        navigation.openTaskId = "t1"
+        navigation.openSearch()
+        navigation.openPage(id: "p3")
+        #expect(navigation.openPageId == "p3")
+        #expect(navigation.openTaskId == nil)
+        #expect(navigation.overlay == nil)
+    }
 }

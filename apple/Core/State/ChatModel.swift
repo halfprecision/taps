@@ -38,7 +38,9 @@ public final class ChatModel {
     public private(set) var isLoadingOlder = false
     public private(set) var pendingText: String?
     public private(set) var revision = 0
+    public private(set) var focusRequest = 0
     public private(set) var stagedAttachments: [StagedAttachment] = []
+    @ObservationIgnored private var handledFocusRequest = 0
 
     @ObservationIgnored var onChatCreated: (@MainActor (Chat) -> Void)?
 
@@ -108,6 +110,23 @@ public final class ChatModel {
         self.isMain = isMain
         self.createChat = createChat
         self.sleep = sleep
+    }
+
+    public func prepareDraft(_ text: String) {
+        if draftText.isEmpty {
+            draftText = text
+        } else {
+            draftText += "\n" + text
+        }
+        focusRequest += 1
+    }
+
+    public func takeFocusRequest() -> Bool {
+        guard focusRequest > handledFocusRequest else {
+            return false
+        }
+        handledFocusRequest = focusRequest
+        return true
     }
 
     public func stage(_ result: Result<AttachmentDraft, AttachmentProblem>) {
