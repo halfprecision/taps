@@ -5,6 +5,7 @@ import {
   ConfigError,
   DEFAULT_CONFIG,
   DEFAULT_MAX_ATTACHMENT_BYTES,
+  DEFAULT_SANDBOX_CONFIG,
   loadConfig,
   maxAttachmentBytes,
 } from "../src/config/config.ts";
@@ -27,6 +28,7 @@ describe("loadConfig", () => {
       databasePath: "/tmp/taps-test.sqlite",
       logLevel: "debug",
       web: { searchProvider: "auto", timeoutSeconds: 15 },
+      sandbox: DEFAULT_SANDBOX_CONFIG,
     });
   });
 

@@ -32,6 +32,8 @@ import { isMemoryTool, MEMORY_TOOLS, runMemoryTool } from "../turns/memory-tools
 import { isPageTool, PAGE_TOOLS, runPageTool } from "../turns/page-tools.ts";
 import { raceWithSignal } from "../turns/runner.ts";
 import { isWebTool, runWebTool, WEB_TOOLS } from "../turns/web-tools.ts";
+import { BROWSER_TOOLS, isBrowserTool, runBrowserTool } from "../turns/browser-tools.ts";
+import type { SandboxManager } from "../sandbox/manager.ts";
 import { WebService } from "../web/service.ts";
 import {
   ASK_CHOICE_TOOL,
@@ -137,6 +139,7 @@ export class TaskRunner {
   private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   private readonly approvals: ApprovalService | null;
   private readonly web: WebService;
+  private readonly sandbox: SandboxManager | undefined;
   private readonly active = new Map<string, ActiveRun>();
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
@@ -151,6 +154,7 @@ export class TaskRunner {
     connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
     approvals?: ApprovalService | null | undefined;
     web?: WebService | undefined;
+    sandbox?: SandboxManager | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
@@ -160,6 +164,7 @@ export class TaskRunner {
     this.connectors = options.connectors;
     this.approvals = options.approvals ?? null;
     this.web = options.web ?? new WebService();
+    this.sandbox = options.sandbox;
   }
 
   get isShuttingDown(): boolean {
@@ -484,6 +489,11 @@ export class TaskRunner {
             const result = await runWebTool(this.web, call.name, call.arguments, signal);
             if (signal.aborted) return "stopped";
             output = result.output;
+          } else if (this.sandbox?.enabled === true && isBrowserTool(call.name)) {
+            if (signal.aborted) return "stopped";
+            const result = await runBrowserTool(this.sandbox, call.name, call.arguments, signal);
+            if (signal.aborted) return "stopped";
+            output = result.output;
           } else if (call.name === FINISH_TASK_TOOL_NAME) {
             const parsed = parseFinishTask(call.arguments);
             if (!parsed.ok) {
@@ -565,7 +575,7 @@ export class TaskRunner {
         const request: ProviderRequest = {
           model: bot.model,
           // Rebuilt every step so a memory written in an earlier step reaches the next prompt.
-          system: `${taskSystemPrompt(bot, this.approvals !== null)}\n\n${memoryPrompt(this.db, bot.id, {
+          system: `${taskSystemPrompt(bot, this.approvals !== null, this.sandbox?.enabled === true)}\n\n${memoryPrompt(this.db, bot.id, {
             query: `${task.title} ${task.prompt}`,
             chatId: task.chatId ?? undefined,
           })}`,
@@ -576,6 +586,7 @@ export class TaskRunner {
             ...MEMORY_TOOLS,
             ...PAGE_TOOLS,
             ...WEB_TOOLS,
+            ...(this.sandbox?.enabled === true ? BROWSER_TOOLS : []),
             ...(this.approvals === null ? [] : [ASK_CHOICE_TOOL]),
             ...toolset.definitions,
           ],

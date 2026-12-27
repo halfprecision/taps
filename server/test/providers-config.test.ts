@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigError, loadConfig } from "../src/config/config.ts";
+import { ConfigError, DEFAULT_SANDBOX_CONFIG, loadConfig } from "../src/config/config.ts";
 import { createTempDir } from "./support/fake-cli.ts";
 
 function loadFile(value: unknown, env: Record<string, string> = {}, path = "/placeholder/providers.json") {
@@ -26,6 +26,7 @@ describe("providers file config", () => {
       databasePath: "./data/taps.sqlite",
       logLevel: "info",
       web: { searchProvider: "auto", timeoutSeconds: 15 },
+      sandbox: DEFAULT_SANDBOX_CONFIG,
     });
     expect("providers" in loadConfig({ TAPS_PROVIDERS_FILE: "   " }, () => "not json")).toBe(false);
   });

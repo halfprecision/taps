@@ -1,16 +1,19 @@
-import type { Server } from "bun";
+import type { Server, WebSocketHandler } from "bun";
 import type { Database } from "bun:sqlite";
 import { Router } from "./api/router.ts";
 import { MemoryCleanupService } from "./memory/cleanup.ts";
 import { MemoryLearningService } from "./memory/learning.ts";
 import { ApprovalService } from "./approvals/service.ts";
 import type { Connector } from "./domain/connectors.ts";
+import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig } from "./config/sandbox.ts";
 import type { WebConfig } from "./config/web.ts";
 import { ConnectorManager, type ConnectorLimits } from "./mcp/manager.ts";
 import { ProviderDetector } from "./providers/detect.ts";
 import { ProviderManager } from "./providers/manager.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
 import { RoutineScheduler } from "./routines/scheduler.ts";
+import { SandboxManager } from "./sandbox/manager.ts";
+import type { TakeoverSocketData } from "./sandbox/takeover.ts";
 import type { AttachmentFiles } from "./store/attachment-files.ts";
 import { handleRequest } from "./server.ts";
 import { TaskEvents } from "./tasks/events.ts";
@@ -43,6 +46,7 @@ export interface AppOptions {
   readonly taskConcurrency?: number | undefined;
   readonly maxTaskSteps?: number | undefined;
   readonly web?: WebConfig | WebService | undefined;
+  readonly sandbox?: SandboxConfig | SandboxManager | undefined;
   readonly approvals?: {
     readonly now?: (() => string | Date) | undefined;
     readonly ttlMs?: number | undefined;
@@ -63,6 +67,7 @@ export interface AppOptions {
 
 export interface App {
   fetch(request: Request, server?: Server<undefined>): Response | Promise<Response>;
+  readonly websocket?: WebSocketHandler<TakeoverSocketData>;
   shutdown(): Promise<void>;
   recoverInterruptedTurns(): void;
   recoverTasks(): void;
@@ -90,6 +95,10 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
             Boolean(options.providerManagement?.adminToken) &&
             options.providerManagement?.readonly !== true,
         });
+  const sandboxManager =
+    options.sandbox instanceof SandboxManager
+      ? options.sandbox
+      : new SandboxManager({ config: options.sandbox ?? DEFAULT_SANDBOX_CONFIG });
   const taskEvents = new TaskEvents();
   const approvalService = new ApprovalService({
     db: options.db,
@@ -106,6 +115,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     connectors: connectorManager,
     approvals: approvalService,
     web: webService,
+    sandbox: sandboxManager,
   });
   approvalService.attach(taskRunner);
   const routineScheduler = new RoutineScheduler({
@@ -135,6 +145,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     approvals: approvalService,
     onTurnCompleted: (info) => memoryLearning.onTurnCompleted(info),
     web: webService,
+    sandbox: sandboxManager,
   });
   const providerManager = new ProviderManager({
     db: options.db,
@@ -167,12 +178,14 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     adminToken: options.providerManagement?.adminToken,
     readonly: options.providerManagement?.readonly,
     web: webService,
+    sandbox: sandboxManager,
   });
   return {
+    websocket: sandboxManager.websocketHandler,
     fetch(request, server) {
       const url = new URL(request.url);
       if (url.pathname === "/v1" || url.pathname.startsWith("/v1/")) {
-        return router.handle(request, server);
+        return router.handle(request, server) as Response | Promise<Response>;
       }
       return handleRequest(request);
     },
@@ -183,7 +196,11 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
         memoryCleanup.stop();
         await Promise.all([runner.shutdown(), taskRunner.shutdown(), memoryLearning.stop()]);
       } finally {
-        await connectorManager.shutdown();
+        try {
+          await connectorManager.shutdown();
+        } finally {
+          await sandboxManager.shutdown();
+        }
       }
     },
     recoverInterruptedTurns: () => runner.recoverInterruptedTurns(),

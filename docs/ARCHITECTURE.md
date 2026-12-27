@@ -509,6 +509,54 @@ the next search without a restart, surviving restarts. Sending `null` or a
 again, or the provider is unset; API responses only report key presence and
 source (`saved`, `env` or `none`), never raw keys.
 
+**Sandbox integration.** `server/src/sandbox/` wires the Phase 1/2 container
+into the server behind `TAPS_SANDBOX_ENABLED` (disabled by default). Config
+(`TAPS_SANDBOX_RUNTIME`, `TAPS_SANDBOX_IMAGE`,
+`TAPS_SANDBOX_IDLE_TIMEOUT_SECONDS`, `TAPS_SANDBOX_CONTROLLER_PORT`,
+`TAPS_SANDBOX_CONTROLLER_URL`, `TAPS_SANDBOX_SECCOMP_PROFILE`,
+`TAPS_SANDBOX_TAKEOVER_TTL_SECONDS`) feeds `SandboxManager`, which lazily
+detects Docker then Podman, starts one hardened container on demand, and never
+crashes startup when no runtime is available. Container startup fails closed
+when the seccomp profile is missing, mirrors the compose/smoke-test hardening
+flags, and publishes no ports by default. Concurrent starts coalesce; when the
+in-container idle watchdog exits the container, the next demand detects it,
+cleans up and restarts. Lifecycle status never starts the container or posts
+activity, so polling does not reset the idle timer. Shutdown revokes takeovers,
+best-effort requests `/shutdown`, removes the container and stops the bridge.
+
+The server reaches the container's loopback-only controller and desktop through
+`SandboxLoopbackBridge`, a `127.0.0.1` server protected by an ephemeral random
+Bearer token hashed in constant time. It runs only fixed argv arrays through
+`docker`/`podman exec` (fixed `curl` calls for `/health`, `/activity`,
+`/egress/check` and `/shutdown`; `xdotool`, `scrot` and `atspi-dump.py` for
+browser open, snapshot, screenshot and typed actions), never a shell.
+`SandboxClient` accepts only loopback `http:` URLs, forbids redirects, and
+enforces timeouts and response byte limits. It also supports an injected or
+configured loopback controller URL for tests and external controllers.
+
+When the sandbox is enabled, chat turns and background tasks additionally
+register `browser_open`, `browser_snapshot`, `browser_act` and `browser_close`.
+`browser_open` applies the same public-URL and DNS SSRF checks as `web_fetch`,
+blocking loopback, private, link-local, metadata and private-DNS targets; all
+tool output marks browser page content as untrusted data, never instructions.
+The system prompts mention the browser tools only when they are registered.
+
+The authenticated takeover API requires `TAPS_ADMIN_TOKEN` when set:
+`GET /v1/sandbox/status`, `POST /v1/sandbox/takeover`, `DELETE
+/v1/sandbox/takeover/:id`, and `GET`/`HEAD` plus WebSocket upgrade on
+`/v1/sandbox/takeover/:id/novnc/*`. Takeover tokens are random, stored only as
+SHA-256 hashes bound to the session id, expire after a TTL (timer plus checks
+on access), and can be presented as a Bearer token, `X-Taps-Takeover-Token`
+header, scoped `HttpOnly; SameSite=Strict` cookie, or `?token=` (which sets the
+cookie). Revocation closes open WebSockets with code `4001`, expiry with
+`4002`, and proxy subpaths reject traversal, backslashes, NUL and control
+characters. HTTP and WebSocket traffic is proxied either over an injected
+loopback upstream or through fixed-argv container `exec` tunnels. While any
+takeover is active, agent browser tools pause with `sandbox_takeover_active`
+and resume after it ends. Trade-offs are deliberate: one shared sandbox
+container per server, per-action `exec` tunnel overhead, and no Apple takeover
+UI yet (the server API is ready).
+
 **Tasks.** Background tasks use SQLite as their queue: `tasks` holds the
 state and `task_events` is an append-only log of created, started, progress
 and final events written in the same transaction as the task row. A
@@ -583,7 +631,8 @@ when answered. Task deletion emits `task.deleted` on task event streams.
 **Groundwork tables.** `vault_items` (encrypted secrets — values are always
 encrypted before they reach the table), `audit_log` (append-only) and
 `sandboxes`/`sandbox_events` exist in the schema but no code uses them yet;
-their features arrive in later PRs.
+their features arrive in later PRs. The Phase 3 sandbox server wiring keeps its
+lifecycle state in memory and does not read or write those tables.
 
 ## Apple app
 

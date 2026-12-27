@@ -70,7 +70,7 @@ The controller (`sandbox/controller/`) runs on Bun with no runtime npm dependenc
 - `egress-proxy.ts` binds strictly to loopback and implements the fail-closed HTTP/CONNECT proxy.
 - `index.ts` wires these together. On shutdown it stops the proxy and control server, sends `SIGTERM` to `TAPS_SUPERVISOR_PID` (the entrypoint), and exits cleanly. The entrypoint then terminates the browser and display stack, and compose does not restart the container.
 
-Phase 3 `taps-server` will reach this local-only interface through an authenticated proxy or internal tunnel: record activity to keep the sandbox alive, query `/egress/check` for diagnostics, and request `/shutdown` when done. Browser activity can also be recorded from the proxy itself (`egress_proxy`) and through `/activity` from the control loop.
+Phase 3 `taps-server` reaches this local-only interface through an authenticated loopback bridge that runs fixed-argv `docker`/`podman exec` commands inside the container (see the Phase 3 section below): record activity to keep the sandbox alive, query `/egress/check` for diagnostics, and request `/shutdown` when done. Browser activity can also be recorded from the proxy itself (`egress_proxy`) and through `/activity` from the control loop.
 
 ## Phase 2 hybrid browser-control benchmark
 
@@ -109,6 +109,114 @@ Findings for the browser driver:
 - Status regions have no accessible name. Their text is in the value.
 - Open Shadow DOM controls appear with correct names, states, and screen coordinates, without special handling.
 - Requests Chromium makes on its own go through the egress proxy and count as activity. In the run above, 9 requests in roughly the first 10 seconds restarted the timer, which is why a 10-second timeout took 22 seconds. Real idle time can therefore be longer than the configured timeout.
+
+## Phase 3: Server integration
+
+`taps-server` talks to the sandbox only through its own loopback bridge and typed
+client. No sandbox ports are published to the host and host networking is never
+used.
+
+### Environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TAPS_SANDBOX_ENABLED` | `0` | `1`/`true` enables sandbox lifecycle, browser tools and takeover routes; `0`/`false` keeps them off. |
+| `TAPS_SANDBOX_RUNTIME` | `auto` | `auto` probes Docker then Podman; `docker` or `podman` checks only that runtime. |
+| `TAPS_SANDBOX_IMAGE` | `taps-sandbox:latest` | Image started on demand (trimmed, at most 256 characters, no whitespace or control characters). |
+| `TAPS_SANDBOX_IDLE_TIMEOUT_SECONDS` | `300` | In-container idle watchdog timeout, `10` to `86400` seconds. |
+| `TAPS_SANDBOX_CONTROLLER_PORT` | ephemeral | Optional loopback bridge bind port, `1` to `65535`; otherwise an ephemeral port is chosen. |
+| `TAPS_SANDBOX_CONTROLLER_URL` | unset | Optional external loopback controller base URL (`http://127.0.0.1:<port>` or `http://[::1]:<port>`, no user info, query or fragment). When set, no container is spawned. |
+| `TAPS_SANDBOX_SECCOMP_PROFILE` | `sandbox/seccomp-chrome.json` | Seccomp profile path; startup fails closed when the file is missing or not a regular file. |
+| `TAPS_SANDBOX_TAKEOVER_TTL_SECONDS` | `300` | Default takeover session lifetime, `30` to `3600` seconds. |
+
+### On-demand lifecycle and idle shutdown
+
+The server checks the runtime lazily and never crashes startup when Docker and
+Podman are missing or their daemon is stopped; the status reports `unavailable`
+instead. The container starts only when a browser action, browser tool or
+takeover needs it. Concurrent starts are coalesced into one container start,
+and the hardened argv mirrors the compose and smoke-test flags: non-root user
+`10001:10001`, read-only root filesystem, `--cap-drop=ALL`,
+`no-new-privileges`, seccomp profile (failing closed if missing), tmpfs mounts,
+2 GiB memory, 2 CPUs, 512 PIDs, and only loopback-published ports when any are
+requested. An already running container is re-used; if the in-container idle
+watchdog shut it down, the next demand detects that it exited, cleans up and
+starts a fresh container. Status polling never starts a container and never
+posts to `/activity`, so reading status cannot reset the idle timer. Shutdown
+revokes takeovers, sends a best-effort `/shutdown`, stops and removes the
+container, and stops the bridge.
+
+### Authenticated loopback bridge
+
+`SandboxLoopbackBridge` binds `Bun.serve` strictly to `127.0.0.1` on an
+ephemeral port and requires a random 32-byte Bearer token (compared by SHA-256
+digest in constant time). The bridge never runs a shell: every operation is a
+fixed argv array passed to `docker`/`podman exec` with the container name:
+
+- controller health, activity, egress checks and shutdown via fixed `curl`
+  invocations of the container's `127.0.0.1:8910` control API;
+- browser navigation via `xdotool` window activation, address-bar focus and
+  typed URL;
+- accessibility snapshots via `/opt/taps-sandbox/bench/atspi-dump.py`, a compact
+  one-line-per-node summary (`id role "name" (x,y) [states]`), optional `scrot`
+  screenshot metadata, and activity recording;
+- screenshots via `scrot` and a fixed Python snippet that returns raw PNG bytes
+  with `X-Taps-Image-Width` / `X-Taps-Image-Height` headers;
+- typed actions (`click`, `double_click`, `right_click`, `type`, `key`,
+  `scroll`) translated to fixed `xdotool` argv commands.
+
+The typed `SandboxClient` accepts only loopback `http:` URLs, rejects redirects
+and non-2xx responses, enforces timeouts and byte limits while streaming, and
+forwards the bridge Bearer token.
+
+### Built-in browser tools
+
+When `TAPS_SANDBOX_ENABLED=1`, chat turns and background tasks register four
+built-in tools: `browser_open`, `browser_snapshot`, `browser_act` and
+`browser_close`. `browser_open` validates the URL with the same public-URL and
+DNS checks used by `web_fetch` and requires every resolved address to be
+globally routable, blocking `file://`, `javascript:`, loopback, private,
+link-local, metadata and private-DNS targets before touching the sandbox.
+Snapshot and action results mark browser page content as untrusted data, never
+instructions. Tool arguments are strict: unknown fields, out-of-range values,
+invalid keys and missing action-specific fields are rejected before execution.
+
+### Authenticated takeover API
+
+All takeover routes require `TAPS_ADMIN_TOKEN` when configured and send
+`Cache-Control: no-store`:
+
+- `GET /v1/sandbox/status` returns the current sandbox status with no secrets;
+- `POST /v1/sandbox/takeover` ensures the sandbox is running and returns a
+  short-lived takeover session (`id`, raw `token`, timestamps, `ttlSeconds`,
+  `proxyPath`, `wsPath`), accepting an optional `{ "ttlSeconds": 30..3600 }`;
+- `DELETE /v1/sandbox/takeover/:id` revokes the session and closes its
+  WebSockets;
+- `GET`/`HEAD` `/v1/sandbox/takeover/:id/novnc` and `/novnc/*` proxy noVNC
+  assets to the container's loopback noVNC server; WebSocket upgrades on
+  `/novnc/websockify` tunnel the VNC stream through a loopback WebSocket or a
+  fixed-argv `exec` TCP-to-stdio bridge.
+
+Takeover tokens are random, stored only as SHA-256 hashes, bound to their
+session id and accepted from `Authorization: Bearer`, `X-Taps-Takeover-Token`,
+an `HttpOnly; SameSite=Strict` cookie scoped to the session's `/novnc` path, or
+a `?token=` query parameter that sets that cookie. Sessions expire after their
+TTL (with an unref'd sweep timer and checks on access); revocation closes open
+WebSockets with code `4001` and expiry with `4002`. Path traversal and control
+characters in proxy subpaths are rejected. While any takeover session is
+active, agent browser tools and manager browser actions fail with
+`sandbox_takeover_active` so a human and the agent never fight over the same
+desktop; they resume as soon as the session is revoked or expires.
+
+### Honest limitations
+
+- Every browser action and snapshot crosses a `docker`/`podman exec` boundary,
+  so each call pays process-start overhead in addition to the in-container
+  work.
+- There is a single shared sandbox container per server; concurrent browser
+  users and tasks share the same browser desktop.
+- The Apple app's Face ID / Touch ID protected takeover UI is not built yet;
+  the server API and authenticated proxy are ready for it.
 
 ## CI workflow and live smoke test
 

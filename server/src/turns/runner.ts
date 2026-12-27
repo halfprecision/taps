@@ -37,6 +37,14 @@ import {
   WEB_TOOLS,
   type WebToolResult,
 } from "./web-tools.ts";
+import {
+  BROWSER_TOOLS,
+  isBrowserTool,
+  parseBrowserToolArguments,
+  runBrowserTool,
+  type BrowserToolResult,
+} from "./browser-tools.ts";
+import type { SandboxManager } from "../sandbox/manager.ts";
 import { WebService } from "../web/service.ts";
 
 export const MAX_STEPS = 8;
@@ -232,6 +240,7 @@ export class TurnRunner {
   private readonly approvals: ApprovalService | null;
   private readonly onTurnCompleted: ((info: CompletedTurnInfo) => void) | undefined;
   private readonly web: WebService;
+  private readonly sandbox: SandboxManager | undefined;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly shutdownController = new AbortController();
   private shuttingDown = false;
@@ -247,6 +256,7 @@ export class TurnRunner {
     approvals?: ApprovalService | null | undefined;
     onTurnCompleted?: ((info: CompletedTurnInfo) => void) | undefined;
     web?: WebService | undefined;
+    sandbox?: SandboxManager | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
@@ -257,6 +267,7 @@ export class TurnRunner {
     this.approvals = options.approvals ?? null;
     this.onTurnCompleted = options.onTurnCompleted;
     this.web = options.web ?? new WebService();
+    this.sandbox = options.sandbox;
   }
 
   get isShuttingDown(): boolean {
@@ -461,7 +472,7 @@ export class TurnRunner {
         }
 
         // Rebuilt every call so a memory written in an earlier step reaches the next prompt.
-        const system = `${systemPrompt(ctx.bot)}\n\n${memoryPrompt(this.db, ctx.bot.id, {
+        const system = `${systemPrompt(ctx.bot, this.sandbox?.enabled === true)}\n\n${memoryPrompt(this.db, ctx.bot.id, {
           query: ctx.userText,
           chatId: ctx.chat.id,
         })}${approvalPrompt(this.db, ctx.chat.id)}`;
@@ -471,6 +482,7 @@ export class TurnRunner {
           ...(this.tasks === null ? [] : TASK_TOOLS),
           ...PAGE_TOOLS,
           ...WEB_TOOLS,
+          ...(this.sandbox?.enabled === true ? BROWSER_TOOLS : []),
           ...(this.approvals === null ? [] : [ASK_CHOICE_TOOL]),
           ...state.toolset.definitions,
         ];
@@ -677,6 +689,8 @@ export class TurnRunner {
           this.endPageToolCall(ctx, state, call);
         } else if (isWebTool(call.name)) {
           this.endWebToolCall(ctx, state, call);
+        } else if (this.sandbox?.enabled === true && isBrowserTool(call.name)) {
+          this.endBrowserToolCall(ctx, state, call);
         } else if (this.approvals !== null && call.name === ASK_CHOICE_TOOL_NAME) {
           this.endChoiceToolCall(ctx, state, call);
         } else if (state.toolset.has(call.name)) {
@@ -850,6 +864,21 @@ export class TurnRunner {
     })();
   }
 
+  private endBrowserToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
+    const parsed = parseBrowserToolArguments(call.name, call.arguments);
+    if (parsed.ok) {
+      call.valid = true;
+      return;
+    }
+    call.valid = false;
+    const output = `error: ${parsed.reason}`;
+    call.resultOutput = output;
+    const args = storedArguments(call.arguments);
+    this.db.transaction(() => {
+      this.recordToolBlocks(ctx, state, call, args, false, output);
+    })();
+  }
+
   private endChoiceToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
     const args = storedArguments(call.arguments);
     const parsed = parseAskChoice(call.arguments);
@@ -1004,6 +1033,29 @@ export class TurnRunner {
         const webArgs = storedArguments(call.arguments);
         this.db.transaction(() => {
           this.recordToolBlocks(ctx, state, call, webArgs, result.ok, result.output);
+        })();
+        if (ctx.signal.aborted) {
+          this.abortTurn(ctx, state);
+          return "stop";
+        }
+        continue;
+      }
+      if (this.sandbox?.enabled === true && isBrowserTool(call.name) && call.valid === true) {
+        if (ctx.signal.aborted) {
+          this.abortTurn(ctx, state);
+          return "stop";
+        }
+        let result: BrowserToolResult;
+        try {
+          result = await runBrowserTool(this.sandbox, call.name, call.arguments, ctx.signal);
+        } catch (error) {
+          console.error(error);
+          result = { valid: true, ok: false, output: "error: browser tools could not be used right now" };
+        }
+        call.resultOutput = result.output;
+        const browserArgs = storedArguments(call.arguments);
+        this.db.transaction(() => {
+          this.recordToolBlocks(ctx, state, call, browserArgs, result.ok, result.output);
         })();
         if (ctx.signal.aborted) {
           this.abortTurn(ctx, state);
