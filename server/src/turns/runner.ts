@@ -30,6 +30,14 @@ import { isMemoryTool, MEMORY_TOOLS, runMemoryTool, type MemoryToolResult } from
 import { isPageTool, PAGE_TOOLS, runPageTool, type PageToolResult } from "./page-tools.ts";
 import { PartialTextReader, SEND_MESSAGE_TOOL, SEND_MESSAGE_TOOL_NAME, parseSendMessage, systemPrompt } from "./send-message.ts";
 import { isTaskTool, runTaskTool, TASK_TOOLS, type TaskToolResult } from "./task-tools.ts";
+import {
+  isWebTool,
+  parseWebToolArguments,
+  runWebTool,
+  WEB_TOOLS,
+  type WebToolResult,
+} from "./web-tools.ts";
+import { WebService } from "../web/service.ts";
 
 export const MAX_STEPS = 8;
 const MAX_ARGUMENTS_LENGTH = 256 * 1024;
@@ -223,6 +231,7 @@ export class TurnRunner {
   private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   private readonly approvals: ApprovalService | null;
   private readonly onTurnCompleted: ((info: CompletedTurnInfo) => void) | undefined;
+  private readonly web: WebService;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly shutdownController = new AbortController();
   private shuttingDown = false;
@@ -237,6 +246,7 @@ export class TurnRunner {
     connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
     approvals?: ApprovalService | null | undefined;
     onTurnCompleted?: ((info: CompletedTurnInfo) => void) | undefined;
+    web?: WebService | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
@@ -246,6 +256,7 @@ export class TurnRunner {
     this.connectors = options.connectors;
     this.approvals = options.approvals ?? null;
     this.onTurnCompleted = options.onTurnCompleted;
+    this.web = options.web ?? new WebService();
   }
 
   get isShuttingDown(): boolean {
@@ -459,6 +470,7 @@ export class TurnRunner {
           ...MEMORY_TOOLS,
           ...(this.tasks === null ? [] : TASK_TOOLS),
           ...PAGE_TOOLS,
+          ...WEB_TOOLS,
           ...(this.approvals === null ? [] : [ASK_CHOICE_TOOL]),
           ...state.toolset.definitions,
         ];
@@ -663,6 +675,8 @@ export class TurnRunner {
           this.endTaskToolCall(ctx, state, call);
         } else if (isPageTool(call.name)) {
           this.endPageToolCall(ctx, state, call);
+        } else if (isWebTool(call.name)) {
+          this.endWebToolCall(ctx, state, call);
         } else if (this.approvals !== null && call.name === ASK_CHOICE_TOOL_NAME) {
           this.endChoiceToolCall(ctx, state, call);
         } else if (state.toolset.has(call.name)) {
@@ -821,6 +835,21 @@ export class TurnRunner {
   }
 
 
+  private endWebToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
+    const parsed = parseWebToolArguments(call.name, call.arguments);
+    if (parsed.ok) {
+      call.valid = true;
+      return;
+    }
+    call.valid = false;
+    const output = `error: ${parsed.reason}`;
+    call.resultOutput = output;
+    const args = storedArguments(call.arguments);
+    this.db.transaction(() => {
+      this.recordToolBlocks(ctx, state, call, args, false, output);
+    })();
+  }
+
   private endChoiceToolCall(ctx: TurnContext, state: TurnState, call: StreamingCall): void {
     const args = storedArguments(call.arguments);
     const parsed = parseAskChoice(call.arguments);
@@ -959,6 +988,29 @@ export class TurnRunner {
       return "stop";
     }
     for (const call of calls) {
+      if (isWebTool(call.name) && call.valid === true) {
+        if (ctx.signal.aborted) {
+          this.abortTurn(ctx, state);
+          return "stop";
+        }
+        let result: WebToolResult;
+        try {
+          result = await runWebTool(this.web, call.name, call.arguments, ctx.signal);
+        } catch (error) {
+          console.error(error);
+          result = { valid: true, ok: false, output: "error: web tools could not be used right now" };
+        }
+        call.resultOutput = result.output;
+        const webArgs = storedArguments(call.arguments);
+        this.db.transaction(() => {
+          this.recordToolBlocks(ctx, state, call, webArgs, result.ok, result.output);
+        })();
+        if (ctx.signal.aborted) {
+          this.abortTurn(ctx, state);
+          return "stop";
+        }
+        continue;
+      }
       if (!state.toolset.has(call.name) || call.valid === false) continue;
       if (ctx.signal.aborted) {
         this.abortTurn(ctx, state);

@@ -39,6 +39,7 @@ import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/even
 import type { TaskRunner } from "../tasks/runner.ts";
 import { RoutineScheduler } from "../routines/scheduler.ts";
 import type { TurnRunner } from "../turns/runner.ts";
+import { WebService } from "../web/service.ts";
 import { handleAttachmentCollection, handleAttachmentItem } from "./attachments.ts";
 import {
   answerApproval,
@@ -99,6 +100,7 @@ export interface RouterDeps {
   readonly approvals?: ApprovalService | undefined;
   readonly routineScheduler?: RoutineScheduler | undefined;
   readonly adminToken?: string | undefined;
+  readonly web?: WebService | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
@@ -162,6 +164,7 @@ export class Router {
   private readonly providerDetector: ProviderDetector;
   private readonly approvals: ApprovalService | undefined;
   private readonly memoryRoutes: MemoryRoutes;
+  private readonly web: WebService;
   private readonly providerCheckLimiter = new ProviderCheckLimiter();
 
   constructor(deps: RouterDeps) {
@@ -176,6 +179,7 @@ export class Router {
     this.disconnectGraceMs = deps.disconnectGraceMs ?? 30_000;
     this.attachments = deps.attachments;
     this.approvals = deps.approvals;
+    this.web = deps.web ?? new WebService();
     this.pages = new PageRoutes(deps.db);
     const routineScheduler =
       deps.routineScheduler ?? new RoutineScheduler({ db: deps.db, tasks: deps.tasks });
@@ -214,6 +218,10 @@ export class Router {
     }
 
     if (segments.length === 2) {
+      if (resource === "web") {
+        if (method !== "GET") throw methodNotAllowed(["GET"]);
+        return Response.json(this.web.publicConfig());
+      }
       if (resource === "providers") {
         if (method === "GET") return listProvidersResponse(this.providerRouteDeps());
         if (method === "POST") return createProvider(request, this.providerRouteDeps());
