@@ -70,7 +70,7 @@ struct PhoneShell: View {
             let sidebarVisible = navigation.isSidebarOpen || sidebarDrag > 0
             ZStack(alignment: .leading) {
                 Palette.background.color.ignoresSafeArea()
-                screenContent(model: chatModel)
+                tabPager(width: panelWidth, chatModel: chatModel)
                     .safeAreaInset(edge: .top, spacing: 0) {
                         HeaderBar(
                             app: app,
@@ -213,13 +213,14 @@ struct PhoneShell: View {
     #endif
 
     private var isSideChat: Bool {
-        app.navigation.section == .chat && app.navigation.chatPlace != .main
+        app.navigation.displayedSection == .chat && app.navigation.chatPlace != .main
     }
 
     private func headerTitle(chatModel: ChatModel?) -> String {
         let navigation = app.navigation
-        guard navigation.section == .chat else {
-            return navigation.section.title
+        let displayed = navigation.displayedSection
+        guard displayed == .chat else {
+            return displayed.title
         }
         switch navigation.chatPlace {
         case .main:
@@ -280,13 +281,38 @@ struct PhoneShell: View {
         )
     }
 
+    private func tabPager(width: CGFloat, chatModel: ChatModel?) -> some View {
+        let navigation = app.navigation
+        let progress = navigation.activeTabProgress
+        let offset = TabBarDrag.contentOffset(progress: progress, pageWidth: width)
+        let animation: Animation? = navigation.isScrubbingTabs
+            ? Motion.pillFollow.animation(reduceMotion: reduceMotion)
+            : Motion.tabSettle.animation(reduceMotion: reduceMotion)
+        return HStack(spacing: 0) {
+            ForEach(AppSection.allCases) { section in
+                tabPage(section, chatModel: chatModel)
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity)
+                    .clipped()
+                    .allowsHitTesting(
+                        section == navigation.section && !navigation.isScrubbingTabs
+                    )
+                    .accessibilityHidden(section != navigation.section)
+            }
+        }
+        .offset(x: offset)
+        .animation(animation, value: progress)
+        .frame(width: width, alignment: .leading)
+        .clipped()
+    }
+
     @ViewBuilder
-    private func screenContent(model: ChatModel?) -> some View {
-        switch app.navigation.section {
+    private func tabPage(_ section: AppSection, chatModel: ChatModel?) -> some View {
+        switch section {
         case .chat:
-            if let model {
-                ChatScreen(model: model, maxColumnWidth: Metrics.columnWidthPad)
-                    .id(ObjectIdentifier(model))
+            if let chatModel {
+                ChatScreen(model: chatModel, maxColumnWidth: Metrics.columnWidthPad)
+                    .id(ObjectIdentifier(chatModel))
             } else {
                 Color.clear
             }

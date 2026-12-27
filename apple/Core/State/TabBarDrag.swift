@@ -38,6 +38,32 @@ public struct TabBarDrag: Equatable, Sendable {
         updateHovered()
     }
 
+    public var progress: CGFloat {
+        geometry.progress(for: center)
+    }
+
+    /// Horizontal offset for a side-by-side strip of tab pages of width `pageWidth`.
+    public static func contentOffset(
+        progress: CGFloat,
+        pageWidth: CGFloat,
+        sectionCount: Int = AppSection.allCases.count
+    ) -> CGFloat {
+        guard pageWidth > 0, sectionCount > 1 else {
+            return 0
+        }
+        let maxProgress = CGFloat(sectionCount - 1)
+        let overscrollLimit = min(pageWidth * 0.15, Metrics.tabPageOverscroll)
+        if progress < 0 {
+            let overscroll = -progress * pageWidth
+            return rubberBand(overscroll, limit: overscrollLimit)
+        }
+        if progress > maxProgress {
+            let overscroll = (progress - maxProgress) * pageWidth
+            return -maxProgress * pageWidth - rubberBand(overscroll, limit: overscrollLimit)
+        }
+        return -progress * pageWidth
+    }
+
     private mutating func updateHovered() {
         let nearest = geometry.nearestSection(to: center)
         guard nearest != hovered else {

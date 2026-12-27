@@ -57,6 +57,7 @@ struct DesignTokenTests {
         #expect(Motion.cameraOptionsClose == SpringToken(duration: 0.2, bounce: 0))
         #expect(Motion.sheet == SpringToken(duration: 0.38, bounce: 0))
         #expect(Motion.sheetAfterFlick == SpringToken(duration: 0.38, bounce: 0.15))
+        #expect(Motion.tabSettle == SpringToken(duration: 0.32, bounce: 0))
         #expect(Motion.tabLabelVisible == .seconds(1))
         #expect(Motion.pillLeadingEdge.animation(reduceMotion: true) == nil)
         #expect(Motion.pillLeadingEdge.animation(reduceMotion: false) != nil)
@@ -75,6 +76,7 @@ struct DesignTokenTests {
         #expect(Metrics.tabPillWidth == 68)
         #expect(Metrics.tabPillHeight == 44)
         #expect(Metrics.tabLabelHeight == 32)
+        #expect(Metrics.tabPageOverscroll == 44)
         #expect(Metrics.messageFieldHeight == 56)
         #expect(Metrics.messageFieldMaxHeight == 150)
         #expect(Metrics.attachMenuWidth == 280)
@@ -98,5 +100,10 @@ struct DesignTokenTests {
     @Test func appSectionOrderAndTitles() {
         #expect(AppSection.allCases.map(\.rawValue) == ["chat", "tasks", "pages", "connectors"])
         #expect(AppSection.allCases.map(\.title) == ["Chat", "Tasks", "Pages", "Connectors"])
+        #expect(AppSection.allCases.map(\.index) == [0, 1, 2, 3])
+        #expect(AppSection.chat.index == 0)
+        #expect(AppSection.tasks.index == 1)
+        #expect(AppSection.pages.index == 2)
+        #expect(AppSection.connectors.index == 3)
     }
 }

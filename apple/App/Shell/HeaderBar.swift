@@ -53,7 +53,7 @@ struct HeaderBar: View {
     }
 
     private var showsAddConnector: Bool {
-        app.navigation.section == .connectors && app.connectorManager?.canManage == true
+        app.navigation.displayedSection == .connectors && app.connectorManager?.canManage == true
     }
 
     private var pageHeader: some View {

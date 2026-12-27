@@ -20,4 +20,17 @@ public enum AppSection: String, CaseIterable, Identifiable, Sendable {
             return "Connectors"
         }
     }
+
+    public var index: Int {
+        switch self {
+        case .chat:
+            return 0
+        case .tasks:
+            return 1
+        case .pages:
+            return 2
+        case .connectors:
+            return 3
+        }
+    }
 }
