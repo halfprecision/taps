@@ -962,6 +962,7 @@ describe("TaskEvents", () => {
       id: "task_a",
       botId: "bot_1",
       chatId: "chat_1",
+      routineId: null,
       title: "T",
       status: "running",
       summary: null,

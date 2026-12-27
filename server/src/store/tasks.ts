@@ -13,6 +13,7 @@ interface TaskRow {
   readonly id: string;
   readonly bot_id: string;
   readonly chat_id: string | null;
+  readonly routine_id: string | null;
   readonly title: string;
   readonly prompt: string;
   readonly status: TaskStatus;
@@ -30,6 +31,7 @@ interface TaskListRow {
   readonly id: string;
   readonly bot_id: string;
   readonly chat_id: string | null;
+  readonly routine_id: string | null;
   readonly title: string;
   readonly status: TaskStatus;
   readonly summary: string | null;
@@ -50,9 +52,9 @@ interface TaskEventRow {
 }
 
 const COLUMNS =
-  "id, bot_id, chat_id, title, prompt, status, summary, result, error_code, error_message, created_at, updated_at, started_at, completed_at";
+  "id, bot_id, chat_id, routine_id, title, prompt, status, summary, result, error_code, error_message, created_at, updated_at, started_at, completed_at";
 const LIST_COLUMNS =
-  "id, bot_id, chat_id, title, status, summary, error_code, error_message, created_at, updated_at, started_at, completed_at";
+  "id, bot_id, chat_id, routine_id, title, status, summary, error_code, error_message, created_at, updated_at, started_at, completed_at";
 
 function errorInfo(code: string | null, message: string | null): TaskErrorInfo | null {
   return code === null ? null : { code, message: message ?? "" };
@@ -63,6 +65,7 @@ function toTask(row: TaskRow): Task {
     id: row.id,
     botId: row.bot_id,
     chatId: row.chat_id,
+    routineId: row.routine_id,
     title: row.title,
     status: row.status,
     summary: row.summary,
@@ -81,6 +84,7 @@ function toListItem(row: TaskListRow): TaskListItem {
     id: row.id,
     botId: row.bot_id,
     chatId: row.chat_id,
+    routineId: row.routine_id,
     title: row.title,
     status: row.status,
     summary: row.summary,
@@ -118,15 +122,21 @@ function insertEvent(
 
 export function insertTask(
   db: Database,
-  input: { botId: string; chatId?: string | null | undefined; title: string; prompt: string },
+  input: {
+    botId: string;
+    chatId?: string | null | undefined;
+    routineId?: string | null | undefined;
+    title: string;
+    prompt: string;
+  },
 ): Task {
   return db.transaction(() => {
     const now = nowIso();
     const id = newId();
     db.run(
-      `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
-      [id, input.botId, input.chatId ?? null, input.title, input.prompt, now, now],
+      `INSERT INTO tasks (id, bot_id, chat_id, routine_id, title, prompt, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      [id, input.botId, input.chatId ?? null, input.routineId ?? null, input.title, input.prompt, now, now],
     );
     insertEvent(db, id, "created", "", now);
     const task = getTask(db, id);
@@ -146,6 +156,7 @@ export function listTasks(
     status?: TaskStatus | undefined;
     botId?: string | undefined;
     chatId?: string | undefined;
+    routineId?: string | undefined;
     limit?: number | undefined;
   },
 ): TaskListItem[] {
@@ -163,6 +174,10 @@ export function listTasks(
     clauses.push("chat_id = ?");
     params.push(options.chatId);
   }
+  if (options.routineId !== undefined) {
+    clauses.push("routine_id = ?");
+    params.push(options.routineId);
+  }
   const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`;
   params.push(options.limit ?? 50);
   return db
@@ -171,6 +186,18 @@ export function listTasks(
     )
     .all(...params)
     .map((row) => toListItem(row));
+}
+
+export function hasActiveRoutineTask(db: Database, routineId: string): boolean {
+  const row = db
+    .query<{ active: number }, [string]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM tasks
+         WHERE routine_id = ? AND status IN ('queued', 'running', 'waiting_approval')
+       ) AS active`,
+    )
+    .get(routineId);
+  return row?.active === 1;
 }
 
 export function countUnfinishedTasks(db: Database, botId: string): number {
@@ -202,7 +229,12 @@ export function claimNextQueuedTask(db: Database): Task | null {
             row.id,
           ]);
     if (result.changes === 0) return null;
-    if (row.started_at === null) insertEvent(db, row.id, "started", "", now);
+    if (row.started_at === null) {
+      insertEvent(db, row.id, "started", "", now);
+      db.run("UPDATE routine_runs SET status = 'running', started_at = ? WHERE task_id = ?", [now, row.id]);
+    } else {
+      db.run("UPDATE routine_runs SET status = 'running' WHERE task_id = ?", [row.id]);
+    }
     return getTask(db, row.id);
   })();
 }
@@ -231,6 +263,10 @@ export function completeTask(
     );
     if (result.changes === 0) return null;
     insertEvent(db, id, "completed", input.summary, now);
+    db.run(
+      "UPDATE routine_runs SET status = 'completed', summary = ?, error_message = NULL, completed_at = ? WHERE task_id = ?",
+      [input.summary, now, id],
+    );
     return getTask(db, id);
   })();
 }
@@ -246,6 +282,11 @@ export function failTask(db: Database, id: string, code: string, message: string
     );
     if (result.changes === 0) return null;
     insertEvent(db, id, "failed", message, now);
+    db.run("UPDATE routine_runs SET status = 'failed', error_message = ?, completed_at = ? WHERE task_id = ?", [
+      message,
+      now,
+      id,
+    ]);
     return getTask(db, id);
   })();
 }
@@ -261,6 +302,7 @@ export function cancelTask(db: Database, id: string): Task | null {
     );
     if (result.changes === 0) return null;
     insertEvent(db, id, "canceled", "", now);
+    db.run("UPDATE routine_runs SET status = 'canceled', completed_at = ? WHERE task_id = ?", [now, id]);
     db.run("UPDATE approvals SET status = 'canceled' WHERE task_id = ? AND status = 'pending'", [id]);
     db.run(
       "UPDATE approvals SET execution = 'skipped' WHERE task_id = ? AND status = 'approved' AND execution = 'ready'",
@@ -289,6 +331,7 @@ export function markTaskWaitingForApproval(
       [at, id],
     );
     if (result.changes === 0) return null;
+    db.run("UPDATE routine_runs SET status = 'waiting_approval' WHERE task_id = ?", [id]);
     const event = insertEvent(db, id, "progress", message, at);
     const task = getTask(db, id);
     return task === null ? null : { task, event };
@@ -308,6 +351,7 @@ export function requeueTaskForApproval(
       [at, id],
     );
     if (result.changes === 0) return null;
+    db.run("UPDATE routine_runs SET status = 'queued' WHERE task_id = ?", [id]);
     const event = insertEvent(db, id, "progress", message, at);
     const task = getTask(db, id);
     return task === null ? null : { task, event };
@@ -333,6 +377,7 @@ export function requeueRunningTasksWithCheckpoint(db: Database): Task[] {
         [now, row.id],
       );
       if (result.changes === 0) continue;
+      db.run("UPDATE routine_runs SET status = 'queued' WHERE task_id = ?", [row.id]);
       const task = getTask(db, row.id);
       if (task !== null) requeued.push(task);
     }

@@ -42,6 +42,7 @@ All shapes are camelCase. Errors are always:
 | 409 | `too_many_connectors` | The server already stores the maximum number of managed connectors. |
 | 409 | `task_finished` | The task has already finished and cannot be canceled. |
 | 409 | `task_active` | The task has not finished yet and cannot be deleted. |
+| 409 | `too_many_routines` | The bot already has the maximum of 100 routines. |
 | 409 | `approval_answered` | This approval was already answered. |
 | 409 | `approval_expired` | This approval has expired. |
 | 409 | `approval_canceled` | This approval was canceled. |
@@ -86,7 +87,7 @@ All shapes are camelCase. Errors are always:
 | `GET /v1/memories/:id` | `{memory}`. |
 | `PATCH /v1/memories/:id` | `{memory}` — any of `path`, `title`, `body`; at least one field. |
 | `DELETE /v1/memories/:id` | 204, empty body. Permanent. |
-| `GET /v1/tasks?status=&botId=&chatId=&limit=` | `{tasks}` — newest first, see Tasks below. |
+| `GET /v1/tasks?status=&botId=&chatId=&routineId=&limit=` | `{tasks}` — newest first, see Tasks below. |
 | `POST /v1/tasks` `{botId, title, prompt, chatId?}` | 201 `{task}`; `chatId` is a chat id or `null`. |
 | `GET /v1/tasks/events?botId=&chatId=` | 200 `text/event-stream` — all matching task events; stays open. |
 | `GET /v1/tasks/:id` | `{task, events}` — newest 200 events, ascending. |
@@ -104,6 +105,13 @@ All shapes are camelCase. Errors are always:
 | `DELETE /v1/pages/:id` | 204, empty body. Removes the page and its revisions. |
 | `GET /v1/pages/:id/revisions?limit=&before=` | `{revisions}` — newest version first, without content. |
 | `GET /v1/pages/:id/revisions/:version` | `{revision}` with content. |
+| `GET /v1/routines?botId=&limit=` | `{routines}` — enabled first, then next run, see Routines below. |
+| `POST /v1/routines` `{botId, title, prompt, schedule, timeZone, enabled?}` | 201 `{routine}`. |
+| `GET /v1/routines/:id` | `{routine}`. |
+| `PATCH /v1/routines/:id` | `{routine}` — any subset of `title`, `prompt`, `schedule`, `timeZone`, `enabled`; at least one field. |
+| `DELETE /v1/routines/:id` | 204, empty body. Removes its runs and keeps its tasks with `routineId: null`. |
+| `POST /v1/routines/:id/run` | 201 `{task}` — start one manual run now; no body needed. |
+| `GET /v1/routines/:id/runs?limit=` | `{runs}` — newest first. |
 
 Field limits (checked after trimming): name 1–100, title 0–200, provider/model
 1–200, instructions 0–50000, message text 1–32000 and not blank (stored
@@ -112,7 +120,9 @@ is at most 32000 characters when present. `attachmentIds` is 1–10 distinct
 non-blank strings; `[]` counts as absent. Memory path 1–8 segments (each
 `[a-z0-9][a-z0-9_-]{0,63}`), at most 200 characters; memory title 1–200,
 body 1–4000, search query `q` 1–500. Task title 1–200, prompt 1–32000,
-summary 1–500. Page title 1–200, summary 0–500, content 0–200000 (stored
+summary 1–500. Routine title 1–200, prompt 1–32000, `everyMinutes` a
+whole number 15–43200, cron expression 1–100 after trimming, time zone
+1–100 with no whitespace. Page title 1–200, summary 0–500, content 0–200000 (stored
 untrimmed), search query `q` 1–500, `contentType` one of `markdown`,
 `json-blocks`, `html-sandbox`, `expectedVersion` a safe integer of at least 1;
 page text fields reject NUL characters. Unknown body fields are rejected.
@@ -245,12 +255,28 @@ Approval = {
   createdAt, expiresAt, answeredAt: string | null
 }
 TaskListItem = {
-  id, botId, chatId: string | null, title,
+  id, botId, chatId: string | null, routineId: string | null, title,
   status: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "canceled",
   summary: string | null, error: { code, message } | null,
   createdAt, updatedAt, startedAt: string | null, completedAt: string | null
 }
 Task = TaskListItem & { prompt, result: string | null }
+RoutineSchedule =
+  | { type: "cron", expression }
+  | { type: "interval", everyMinutes }
+RoutineRun = {
+  id, routineId, taskId: string | null,
+  trigger: "scheduled" | "manual",
+  status: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "canceled" | "skipped",
+  scheduledFor: string | null, skipReason: "still_running" | "server_offline" | null,
+  summary: string | null, errorMessage: string | null,
+  startedAt, completedAt: string | null
+}
+Routine = {
+  id, botId, title, prompt, schedule: RoutineSchedule, timeZone,
+  enabled: boolean, nextRunAt: string | null, lastRun: RoutineRun | null,
+  createdAt, updatedAt
+}
 TaskEventRecord = {
   id: number, taskId,
   type: "created" | "started" | "progress" | "completed" | "failed" | "canceled",
@@ -767,9 +793,11 @@ missing summary defaults to the result with whitespace collapsed and cut to
 chat id or `null` (no chat). An unknown bot or chat is 404 `not_found`; a chat
 that belongs to another bot is 400 `invalid_request` with message
 `The chat belongs to another bot.`. `GET /v1/tasks` returns `{tasks}` newest
-first; `status`, `botId` and `chatId` filter it (empty parameters count as
-absent), `limit` is 1–200 (default 50), and a bad `status` is 400 naming the
-allowed values. Unknown bot or chat filters simply return an empty list.
+first; `status`, `botId`, `chatId` and `routineId` filter it (empty parameters
+count as absent), `limit` is 1–200 (default 50), and a bad `status` is 400
+naming the allowed values. Every task carries `routineId`: the routine that
+created it, or `null` for a task started directly or a routine that has been
+deleted. Unknown bot or chat filters simply return an empty list.
 `GET /v1/tasks/:id` returns `{task, events}` with the newest 200 event records
 in ascending `id` order.
 
@@ -810,6 +838,7 @@ task.progress  {type, taskId, botId, chatId, event: TaskEventRecord}
 task.completed {type, task}
 task.failed    {type, task}
 task.canceled  {type, task}
+task.deleted   {type, taskId, botId, chatId}   after a finished task is deleted
 approval.created {type, approval}   approval = Approval shape
 approval.updated {type, approval}
 ```
@@ -821,14 +850,67 @@ close a stream.
 `GET /v1/tasks/events?botId=&chatId=` streams live events for all matching
 tasks with no first state and stays open. `GET /v1/tasks/:id/events` first
 sends the current state (`task.updated`, or the matching final event when the
-task is already finished) and closes after `task.completed`, `task.failed` or
-`task.canceled`. Both filters take empty parameters as absent and unknown ids
-on the per-task stream are a JSON 404.
+task is already finished) and closes after `task.completed`, `task.failed`,
+`task.canceled` or `task.deleted`. Both filters take empty parameters as
+absent and unknown ids on the per-task stream are a JSON 404.
 
 To avoid missing an event, open the stream first and then fetch the task list
 or task; events that arrive while fetching are already on the stream. Use the
 `event.id` in `task.progress` to skip duplicate progress notes, and fetch
 again after a reconnect, because streams do not replay missed events.
+
+## Routines
+
+A routine is a saved prompt with a schedule for one bot. Its runs create
+ordinary background tasks with `routineId` set, so connector approvals, task
+events and task history work the same way as any other task. Each routine
+stores `schedule` (`{type: "cron", expression}` or `{type: "interval",
+everyMinutes}`), `timeZone`, `enabled`, `nextRunAt`, and its newest
+`lastRun`.
+
+- Titles are 1–200 characters and prompts 1–32000 after trimming. Interval
+  schedules are whole minutes from 15 to 43200. Cron schedules are five
+  fields (`minute hour dayOfMonth month dayOfWeek`) supporting `*`, `*/step`,
+  `N`, `N-M`, `N-M/step` and comma lists, three-letter month and weekday
+  names, Sunday `0` and `7`, and the usual OR rule when both day fields are
+  restricted. A schedule may not fire more often than every 15 minutes,
+  including across hour and midnight boundaries; otherwise the server answers
+  400 `invalid_request` with `Schedule cannot run more often than every 15
+  minutes.`. A cron expression with no upcoming match (such as 31 February)
+  is rejected. `timeZone` must be a named time zone with no whitespace and
+  no leading `+` or `-`. Unknown schedule keys and unknown fields are 400.
+- `POST /v1/routines` checks that the bot exists (404), refuses a bot that
+  already has 100 routines (409 `too_many_routines`), defaults `enabled` to
+  `true`, computes `nextRunAt` when enabled and stores `null` when paused.
+  `GET /v1/routines` orders enabled routines first, then by next run, newest
+  created first; `botId` filters it and `limit` is 1–200 (default 50).
+- `PATCH /v1/routines/:id` takes any subset of `title`, `prompt`,
+  `schedule`, `timeZone` and `enabled`, with at least one field. Disabling
+  clears `nextRunAt`. Enabling a paused routine, changing the schedule or
+  changing the time zone recomputes `nextRunAt` from the current time; changing
+  only title, prompt or an already-true `enabled` keeps the existing next run.
+- `DELETE /v1/routines/:id` removes the routine and its runs; its tasks stay
+  and get `routineId: null`. Deleting a task keeps its routine run with
+  `taskId: null`. Deleting a bot or routine also removes its runs.
+- `POST /v1/routines/:id/run` needs no body and creates a task and a manual run
+  immediately without changing `nextRunAt` or `enabled`. It returns 201
+  `{task}`, 404 for an unknown routine and 503 `shutting_down` while the server
+  stops. `GET /v1/routines/:id/runs` returns `{runs}` newest first, with
+  `limit` 1–200 (default 50); unknown routines are 404.
+- Scheduled runs are checked by an unref'd 15-second scheduler. A run records
+  one row in `routine_runs` and advances `nextRunAt` to the next slot strictly
+  after the current time, never catching up missed slots. If the previous task
+  for that routine is still `queued`, `running` or `waiting_approval`, the slot
+  is recorded as `skipped` with `skipReason: "still_running"`. If a slot is
+  past its 5-minute grace window, or was due when the server starts, it is
+  recorded once as `skipped` with `skipReason: "server_offline"` and no task is
+  created. A unique `(routineId, scheduledFor)` slot prevents duplicate runs,
+  and manual runs have no scheduled slot.
+- DST transitions use local wall-clock times: a skipped spring-forward time
+  runs once at the transition, and an ambiguous fall-back time runs once at
+  its first occurrence. Wrong methods get 405 with the exact `Allow` header
+  (`GET, POST` on the collection; `GET, PATCH, DELETE` on a routine; `POST`
+  on `run`; `GET` on `runs`).
 
 ## Pages
 

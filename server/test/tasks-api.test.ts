@@ -201,6 +201,7 @@ describe("tasks HTTP API", () => {
       "id",
       "prompt",
       "result",
+      "routineId",
       "startedAt",
       "status",
       "summary",

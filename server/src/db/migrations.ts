@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -411,6 +411,57 @@ const VERSION_9: Migration = {
   },
 };
 
+const VERSION_10: Migration = {
+  version: 10,
+  up(db) {
+    db.run(`CREATE TABLE routines (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      schedule_type TEXT NOT NULL CHECK (schedule_type IN ('cron', 'interval')),
+      cron_expression TEXT,
+      interval_minutes INTEGER,
+      time_zone TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      next_run_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK ((schedule_type = 'cron') = (cron_expression IS NOT NULL AND interval_minutes IS NULL)),
+      CHECK ((schedule_type = 'interval') = (interval_minutes IS NOT NULL AND cron_expression IS NULL AND interval_minutes >= 15))
+    ) STRICT`);
+    db.run("CREATE INDEX routines_bot_created ON routines (bot_id, created_at)");
+    db.run(
+      "CREATE INDEX routines_enabled_next ON routines (enabled, next_run_at) WHERE enabled = 1 AND next_run_at IS NOT NULL",
+    );
+    db.run("ALTER TABLE tasks ADD COLUMN routine_id TEXT REFERENCES routines(id) ON DELETE SET NULL");
+    db.run(
+      "CREATE INDEX tasks_routine_created ON tasks (routine_id, created_at) WHERE routine_id IS NOT NULL",
+    );
+    db.run(`CREATE TABLE routine_runs (
+      id TEXT PRIMARY KEY,
+      routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+      task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+      trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'manual')),
+      status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'waiting_approval', 'completed', 'failed', 'canceled', 'skipped')),
+      scheduled_for TEXT,
+      skip_reason TEXT CHECK (skip_reason IS NULL OR skip_reason IN ('still_running', 'server_offline')),
+      summary TEXT,
+      error_message TEXT,
+      started_at TEXT NOT NULL,
+      completed_at TEXT,
+      CHECK ((status = 'skipped') = (skip_reason IS NOT NULL)),
+      CHECK (status != 'skipped' OR task_id IS NULL)
+    ) STRICT`);
+    // rowid cannot appear in an SQLite index key; SQLite keeps it implicitly as the tie-breaker.
+    db.run("CREATE INDEX routine_runs_routine_started ON routine_runs (routine_id, started_at DESC)");
+    db.run("CREATE INDEX routine_runs_task ON routine_runs (task_id) WHERE task_id IS NOT NULL");
+    db.run(
+      "CREATE UNIQUE INDEX routine_runs_unique_slot ON routine_runs (routine_id, scheduled_for) WHERE scheduled_for IS NOT NULL",
+    );
+  },
+};
+
 export const MIGRATIONS: readonly Migration[] = [
   VERSION_1,
   VERSION_2,
@@ -421,6 +472,7 @@ export const MIGRATIONS: readonly Migration[] = [
   VERSION_7,
   VERSION_8,
   VERSION_9,
+  VERSION_10,
 ];
 
 function currentVersion(db: Database): number {

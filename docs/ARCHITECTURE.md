@@ -395,6 +395,46 @@ shutdown running tasks with a checkpoint go back to `queued`, the rest fail as
 the transaction that records the call in the chat history, because a rollback
 there could not take back an event already sent or work already scheduled.
 
+**Routines.** Migration 10 adds `routines`, `routine_runs` and an additive
+`tasks.routine_id` foreign key (`ON DELETE SET NULL`) without touching data
+from earlier migrations. A routine belongs to one bot, stores a prompt, a
+schedule type (`cron` or `interval`), time zone, enabled flag and next run,
+with SQLite `CHECK` constraints tying the schedule columns together and a
+unique `(routine_id, scheduled_for)` partial index so one scheduled slot can
+only run once. Deleting a routine cascades its runs and sets its tasks'
+`routine_id` to null; deleting a task sets a run's `task_id` to null, keeping
+the history. `TaskRunner` keeps `routine_runs` in sync in the same transaction
+as every task state change: claim starts it, waiting for approval pauses it,
+requeueing returns it to queued, and completion, failure or cancellation
+stores the final status, summary, error message and completion time.
+
+The dependency-free schedule engine parses five-field cron expressions
+(`minute hour dayOfMonth month dayOfWeek`) with wildcards, steps, ranges,
+lists, case-insensitive month and weekday names, Sunday `0`/`7`, and Vixie
+DOM/DOW OR semantics when both day fields are restricted. It enforces a
+15-minute minimum gap within an hour and across hour and midnight boundaries.
+Cron wall-clock times are resolved through cached `Intl.DateTimeFormat` parts:
+fall-back ambiguous times resolve to their earliest UTC instant so each
+scheduled local time fires at most once that day, spring-forward gaps resolve
+by a minute-precision binary search to the transition instant, and impossible
+dates (such as 31 February) are refused when saved. `nextCronRunAfter` searches
+up to 8 years forward; intervals advance by exact minutes from an anchor slot
+or, on create/enable/edit, from the current time.
+
+`RoutineScheduler` starts in `recoverTasks()` and runs an unref'd 15-second
+tick (deterministically callable in tests). Each due routine is processed in
+an `IMMEDIATE` transaction that re-reads the row, computes the next slot
+strictly after now, and either creates a task plus a queued run, records one
+skipped run with `still_running` while a queued/running/waiting_approval task
+exists for that routine, or records `server_offline` when the slot is more
+than 5 minutes late. Startup recovery records one `server_offline` skip for
+every overdue routine and advances past now instead of catching up; repeated
+ticks at the same timestamp cannot duplicate a slot. Because every run creates
+a normal task, approval modes and checkpoints apply unchanged: read-only tools
+run directly, gated tools move both the task and its `routine_runs` row to
+`waiting_approval`, surface an approval card, and complete or cancel the run
+when answered. Task deletion emits `task.deleted` on task event streams.
+
 **Groundwork tables.** `vault_items` (encrypted secrets — values are always
 encrypted before they reach the table), `audit_log` (append-only) and
 `sandboxes`/`sandbox_events` exist in the schema but no code uses them yet;
