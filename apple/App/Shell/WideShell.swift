@@ -214,33 +214,65 @@ private struct WideHeader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 8) {
-            RoundButton(
-                systemName: "sidebar.left",
-                label: app.navigation.isSidebarVisible ? "Hide sidebar" : "Show sidebar",
-                fill: Palette.surface.color,
-                action: {
-                    withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-                        app.navigation.isSidebarVisible.toggle()
-                    }
+        Group {
+            if PageHeader.isShown(
+                navigation: app.navigation,
+                editor: session.pageEditor
+            ) {
+                pageHeader
+            } else {
+                ShellHeader(title: title) {
+                    sidebarButton
+                } trailing: {
+                    Color.clear
+                        .frame(width: Metrics.roundButton, height: Metrics.roundButton)
                 }
-            )
-            Spacer(minLength: 0)
-            Text(title)
-                .font(TypeToken.body.font.weight(.semibold))
-                .foregroundStyle(Palette.textPrimary.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 32)
-                .background(Palette.control.color, in: Capsule())
-                .layoutPriority(1)
-            Spacer(minLength: 0)
-            Color.clear
-                .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+            }
         }
-        .padding(.horizontal, Metrics.controlMargin)
         .padding(.vertical, 6)
+    }
+
+    private var sidebarButton: some View {
+        RoundButton(
+            systemName: "sidebar.left",
+            label: app.navigation.isSidebarVisible ? "Hide sidebar" : "Show sidebar",
+            fill: Palette.surface.color,
+            action: {
+                withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                    app.navigation.isSidebarVisible.toggle()
+                }
+            }
+        )
+    }
+
+    private var pageHeader: some View {
+        let editor = session.pageEditor
+        return ShellHeader(title: PageHeader.title(editor: editor)) {
+            HStack(spacing: 8) {
+                sidebarButton
+                PageHeaderLeftButton(
+                    app: app,
+                    session: session,
+                    fill: Palette.surface.color
+                )
+            }
+        } trailing: {
+            pageHeaderTrailing
+        }
+    }
+
+    @ViewBuilder
+    private var pageHeaderTrailing: some View {
+        let editor = session.pageEditor
+        if editor.isEditing {
+            PageHeaderSaveButton(editor: editor)
+        } else {
+            PageReadingMenuButton(
+                app: app,
+                session: session,
+                fill: Palette.surface.color
+            )
+        }
     }
 
     private var title: String {

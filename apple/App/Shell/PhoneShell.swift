@@ -73,6 +73,8 @@ struct PhoneShell: View {
                 screenContent(model: chatModel)
                     .safeAreaInset(edge: .top, spacing: 0) {
                         HeaderBar(
+                            app: app,
+                            session: session,
                             title: headerTitle(chatModel: chatModel),
                             isSideChat: isSideChat,
                             onLeft: headerLeftAction

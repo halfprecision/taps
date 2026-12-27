@@ -459,9 +459,12 @@ notices ship with the app as `ThirdPartyNotices.txt`.
 
 `PagesModel` reads `/v1/pages` for the assistant's bot when the Pages tab
 opens and fetches the content when a page is opened; JSON and HTML pages are
-shown as plain text and never run; the model can search, create, update with a
-version check, delete and read revisions, but the screens have no controls for
-that yet.
+shown as plain text and never run. `PageEditor` owns the editing session for a
+page: the owner can change a Markdown title and text with a small formatting
+toolbar, save with a version check, keep their text or the other version when a
+conflict appears, delete the page, and restore an older version from history
+with an Undo banner. Unsaved edits make `NavigationModel` ask before leaving
+the page, and every restore or save creates a new version in the history.
 
 `ConnectorsModel` reads `GET /v1/connectors` when the Connectors tab appears
 and lists those connectors above the planned catalogue, with a catalogue logo

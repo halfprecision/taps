@@ -17,6 +17,7 @@ struct DesignTokenTests {
         #expect(Palette.tabLabelText.hex == 0x000000)
         #expect(Palette.action.hex == 0x1F6FE0)
         #expect(Palette.attention.hex == 0xE2B15A)
+        #expect(Palette.destructive.hex == 0xF0746A)
         #expect(Palette.primaryFill.hex == 0xFFFFFF)
         #expect(Palette.primaryText.hex == 0x000000)
     }

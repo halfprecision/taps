@@ -772,4 +772,39 @@ struct AppModelTests {
         #expect(service.taskListCalls.count == 2)
         #expect(session.tasks.tasks == [secondTask])
     }
+
+    @Test func navigationGuardUsesTheCurrentSessionPageEditor() async throws {
+        let address = try ServerAddress("http://ready.test:8787")
+        let store = InMemoryServerAddressStore(initial: address)
+        let (service, _, _) = readyService()
+        let app = AppModel(
+            addressStore: store,
+            mainChatStore: InMemoryMainChatStore(),
+            makeService: { _ in service }
+        )
+        await app.launch()
+        guard let session = app.session else {
+            Issue.record("Expected a session")
+            return
+        }
+        let record = fixturePageRecord(id: "p1", title: "Report", version: 1, content: "Body")
+        session.pageEditor.begin(record)
+        session.pageEditor.title = "Changed"
+        #expect(session.pageEditor.hasChanges)
+
+        app.navigation.select(.pages)
+        #expect(app.navigation.section == .chat)
+        #expect(app.navigation.isConfirmingLeave)
+        app.navigation.cancelLeave()
+        #expect(!app.navigation.isConfirmingLeave)
+
+        app.navigation.select(.pages)
+        app.navigation.confirmLeave()
+        #expect(app.navigation.section == .pages)
+
+        session.pageEditor.discard()
+        app.navigation.select(.tasks)
+        #expect(app.navigation.section == .tasks)
+        #expect(!app.navigation.isConfirmingLeave)
+    }
 }

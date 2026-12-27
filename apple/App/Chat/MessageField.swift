@@ -15,6 +15,7 @@ struct MessageField: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var thumbnails: [UUID: CGImage] = [:]
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,6 +40,21 @@ struct MessageField: View {
             Motion.sheet.animation(reduceMotion: reduceMotion),
             value: model.waitingAttachments.map(\.id)
         )
+        .onAppear {
+            serveFocusRequest()
+        }
+        .onChange(of: model.focusRequest) { _, _ in
+            serveFocusRequest()
+        }
+    }
+
+    private func serveFocusRequest() {
+        guard model.takeFocusRequest() else {
+            return
+        }
+        Task { @MainActor in
+            isFocused = true
+        }
     }
 
     @ViewBuilder
@@ -228,6 +244,7 @@ struct MessageField: View {
         .padding(.horizontal, 8)
         .frame(minHeight: 48)
         .accessibilityLabel("Message")
+        .focused($isFocused)
     }
 
     @ViewBuilder

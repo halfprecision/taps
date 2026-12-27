@@ -330,12 +330,16 @@ public final class AppModel {
             }
         }
         session = newSession
+        navigation.hasUnsavedEdits = { [weak newSession] in
+            newSession?.pageEditor.hasChanges ?? false
+        }
         navigation.reset()
     }
 
     private func stopOldSession() {
         session?.stopAll()
         session = nil
+        navigation.hasUnsavedEdits = { false }
     }
 
     private func makeSetup(
