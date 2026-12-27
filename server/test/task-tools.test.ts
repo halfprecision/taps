@@ -538,6 +538,8 @@ describe("task tools in turns", () => {
       "edit_page",
       "read_page",
       "list_pages",
+      "web_search",
+      "web_fetch",
     ]);
     const createdMessages = createdTurn.driver.requests[1]?.messages ?? [];
     const createdTool = createdMessages.at(-1);

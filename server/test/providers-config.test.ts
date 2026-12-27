@@ -25,6 +25,7 @@ describe("providers file config", () => {
       port: 8787,
       databasePath: "./data/taps.sqlite",
       logLevel: "info",
+      web: { searchProvider: "auto", timeoutSeconds: 15 },
     });
     expect("providers" in loadConfig({ TAPS_PROVIDERS_FILE: "   " }, () => "not json")).toBe(false);
   });

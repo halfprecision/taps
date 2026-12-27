@@ -26,6 +26,7 @@ describe("loadConfig", () => {
       port: 9000,
       databasePath: "/tmp/taps-test.sqlite",
       logLevel: "debug",
+      web: { searchProvider: "auto", timeoutSeconds: 15 },
     });
   });
 

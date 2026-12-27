@@ -5,6 +5,7 @@ import { MemoryCleanupService } from "./memory/cleanup.ts";
 import { MemoryLearningService } from "./memory/learning.ts";
 import { ApprovalService } from "./approvals/service.ts";
 import type { Connector } from "./domain/connectors.ts";
+import type { WebConfig } from "./config/web.ts";
 import { ConnectorManager, type ConnectorLimits } from "./mcp/manager.ts";
 import { ProviderDetector } from "./providers/detect.ts";
 import { ProviderManager } from "./providers/manager.ts";
@@ -15,6 +16,7 @@ import { handleRequest } from "./server.ts";
 import { TaskEvents } from "./tasks/events.ts";
 import { TaskRunner } from "./tasks/runner.ts";
 import { TurnRunner } from "./turns/runner.ts";
+import { WebService } from "./web/service.ts";
 
 export interface ProviderManagementOptions {
   readonly adminToken?: string | undefined;
@@ -40,6 +42,7 @@ export interface AppOptions {
   readonly connectors?: ConnectorManagementOptions | undefined;
   readonly taskConcurrency?: number | undefined;
   readonly maxTaskSteps?: number | undefined;
+  readonly web?: WebConfig | WebService | undefined;
   readonly approvals?: {
     readonly now?: (() => string | Date) | undefined;
     readonly ttlMs?: number | undefined;
@@ -76,6 +79,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     allowStdio: options.connectors?.allowStdio,
     limits: options.connectors?.limits,
   });
+  const webService = options.web instanceof WebService ? options.web : new WebService({ config: options.web });
   const taskEvents = new TaskEvents();
   const approvalService = new ApprovalService({
     db: options.db,
@@ -91,6 +95,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     maxSteps: options.maxTaskSteps,
     connectors: connectorManager,
     approvals: approvalService,
+    web: webService,
   });
   approvalService.attach(taskRunner);
   const routineScheduler = new RoutineScheduler({
@@ -119,6 +124,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     connectors: connectorManager,
     approvals: approvalService,
     onTurnCompleted: (info) => memoryLearning.onTurnCompleted(info),
+    web: webService,
   });
   const providerManager = new ProviderManager({
     db: options.db,
@@ -149,6 +155,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     approvals: approvalService,
     routineScheduler,
     adminToken: options.providerManagement?.adminToken,
+    web: webService,
   });
   return {
     fetch(request, server) {

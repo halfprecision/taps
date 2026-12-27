@@ -207,6 +207,8 @@ describe("connector tools in turns", () => {
       "edit_page",
       "read_page",
       "list_pages",
+      "web_search",
+      "web_fetch",
       "mcp__mock__echo",
     ]);
     expect(firstRequest?.tools.at(-1)).toMatchObject({
@@ -459,6 +461,8 @@ describe("connector tools in turns", () => {
       "edit_page",
       "read_page",
       "list_pages",
+      "web_search",
+      "web_fetch",
       "mcp__a__echo",
       "mcp__b__echo",
     ]);
@@ -550,6 +554,8 @@ describe("connector tools in background tasks", () => {
       "edit_page",
       "read_page",
       "list_pages",
+      "web_search",
+      "web_fetch",
       "mcp__mock__echo",
     ]);
     expect(toolMessages(h.driver.requests[1] ?? { messages: [] })).toEqual([

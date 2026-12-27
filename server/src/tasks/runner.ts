@@ -31,6 +31,8 @@ import { memoryPrompt } from "../turns/memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool } from "../turns/memory-tools.ts";
 import { isPageTool, PAGE_TOOLS, runPageTool } from "../turns/page-tools.ts";
 import { raceWithSignal } from "../turns/runner.ts";
+import { isWebTool, runWebTool, WEB_TOOLS } from "../turns/web-tools.ts";
+import { WebService } from "../web/service.ts";
 import {
   ASK_CHOICE_TOOL,
   ASK_CHOICE_TOOL_NAME,
@@ -134,6 +136,7 @@ export class TaskRunner {
   private readonly maxSteps: number;
   private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
   private readonly approvals: ApprovalService | null;
+  private readonly web: WebService;
   private readonly active = new Map<string, ActiveRun>();
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
@@ -147,6 +150,7 @@ export class TaskRunner {
     maxSteps?: number | undefined;
     connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
     approvals?: ApprovalService | null | undefined;
+    web?: WebService | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
@@ -155,6 +159,7 @@ export class TaskRunner {
     this.maxSteps = options.maxSteps ?? MAX_TASK_STEPS;
     this.connectors = options.connectors;
     this.approvals = options.approvals ?? null;
+    this.web = options.web ?? new WebService();
   }
 
   get isShuttingDown(): boolean {
@@ -474,6 +479,11 @@ export class TaskRunner {
             } else {
               output = result.output;
             }
+          } else if (isWebTool(call.name)) {
+            if (signal.aborted) return "stopped";
+            const result = await runWebTool(this.web, call.name, call.arguments, signal);
+            if (signal.aborted) return "stopped";
+            output = result.output;
           } else if (call.name === FINISH_TASK_TOOL_NAME) {
             const parsed = parseFinishTask(call.arguments);
             if (!parsed.ok) {
@@ -565,6 +575,7 @@ export class TaskRunner {
             FINISH_TASK_TOOL,
             ...MEMORY_TOOLS,
             ...PAGE_TOOLS,
+            ...WEB_TOOLS,
             ...(this.approvals === null ? [] : [ASK_CHOICE_TOOL]),
             ...toolset.definitions,
           ],

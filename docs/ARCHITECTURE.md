@@ -461,6 +461,28 @@ re-read from the store because the chat may have been deleted. The server
 never runs `html-sandbox` content; it is untrusted text for clients to render
 in a sandbox without access to the app, its storage or the server.
 
+**Web tools.** Chat turns and background tasks share `web_search` and
+`web_fetch`. Search uses DuckDuckGo HTML by default; Brave, Tavily and an
+owner-configured SearXNG instance can be selected through
+`TAPS_WEB_SEARCH_PROVIDER` (or configured keys with `auto`, priority SearXNG
+then Brave then Tavily then DuckDuckGo). `TAPS_WEB_TIMEOUT_SECONDS` bounds each
+request (1–60 seconds, default 15). `web_fetch` retrieves public `http`/`https`
+URLs and returns cleaned text or Markdown: HTML is stripped of scripts, styles,
+navigation and similar blocks and converted to headings, paragraphs, lists,
+links and code; JSON is pretty-printed; binary types are rejected; responses
+are capped at 2 MiB and 20000 characters by default (`maxChars` 500–40000).
+Every fetch validates the URL and every redirect hop, resolves the host, and
+requires every DNS address to be globally routable: loopback, private, link-local,
+multicast, reserved, IPv4-mapped/NAT64/6to4/Teredo and RFC 6598 CGNAT ranges
+are blocked, including alternative IPv4 encodings (decimal, hex, octal,
+shorthand) and embedded IPv6 forms. Connections are pinned to the validated IP on every hop so DNS cannot
+rebind between checking and connecting, and redirects strip credentials when
+the origin changes. The sole exception is SearXNG, which may use a private
+network address from server configuration; it always disables redirects, while
+`web_fetch` never allows private networks. Tool output marks all retrieved
+content as untrusted data, never instructions, and errors never include API
+keys or stack traces. `GET /v1/web` returns the safe public configuration.
+
 **Tasks.** Background tasks use SQLite as their queue: `tasks` holds the
 state and `task_events` is an append-only log of created, started, progress
 and final events written in the same transaction as the task row. A

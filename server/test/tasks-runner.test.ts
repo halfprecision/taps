@@ -189,6 +189,8 @@ describe("TaskRunner", () => {
       "edit_page",
       "read_page",
       "list_pages",
+      "web_search",
+      "web_fetch",
     ]);
     for (const forbidden of ["create_task", "list_tasks", "get_task", "cancel_task"]) {
       expect(first?.tools.some((tool) => tool.name === forbidden)).toBe(false);

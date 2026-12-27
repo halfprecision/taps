@@ -3,10 +3,19 @@ import { dirname, resolve } from "node:path";
 import type { Connector } from "../domain/connectors.ts";
 import { parseConnectorsConfig } from "./connectors.ts";
 import { checkBaseUrl, ConfigError, parseProvidersConfig, type ProviderConfig, type ReadProvidersFile } from "./providers.ts";
+import {
+  DEFAULT_WEB_CONFIG,
+  readWebConfig,
+  type ConfiguredWebSearchProvider,
+  type PublicWebConfig,
+  type WebConfig,
+  type WebSearchProviderName,
+} from "./web.ts";
 
 export { ConfigError } from "./providers.ts";
 export type { ProviderConfig } from "./providers.ts";
 export type { Connector } from "../domain/connectors.ts";
+export type { ConfiguredWebSearchProvider, PublicWebConfig, WebConfig, WebSearchProviderName };
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -31,6 +40,7 @@ export interface Config {
   readonly connectors?: readonly Connector[];
   readonly allowStdioMcp?: true;
   readonly mcpCallTimeoutSeconds?: number;
+  readonly web?: WebConfig;
 }
 
 const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
@@ -40,6 +50,7 @@ export const DEFAULT_CONFIG: Config = {
   port: 8787,
   databasePath: "./data/taps.sqlite",
   logLevel: "info",
+  web: DEFAULT_WEB_CONFIG,
 };
 
 export const DEFAULT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -196,8 +207,10 @@ export function loadConfig(
   const allowCliProviders = readFlag(env, "TAPS_ALLOW_CLI_PROVIDERS");
   const allowStdioMcp = readFlag(env, "TAPS_ALLOW_STDIO_MCP");
   const mcpCallTimeoutSeconds = readMcpCallTimeoutSeconds(env["TAPS_MCP_CALL_TIMEOUT_SECONDS"]);
+  const web = readWebConfig(env);
   return {
     ...base,
+    web,
     ...(taskConcurrency === undefined ? {} : { taskConcurrency }),
     ...(chatApi === undefined ? {} : { chatApi }),
     ...(providers === undefined ? {} : { providers }),
