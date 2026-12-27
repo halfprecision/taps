@@ -19,7 +19,7 @@ Phase 1 goals:
 `sandbox/docker-compose.sandbox.yml` layers container hardening:
 
 - `user: "10001:10001"` with `cap_drop: ["ALL"]` and `no-new-privileges:true`.
-- `read_only: true` root filesystem with `tmpfs` mounts for `/tmp`, `/dev/shm`, and `/home/taps`, sized for Chromium.
+- `read_only: true` root filesystem with `tmpfs` mounts for `/tmp` (`mode=1777`), `/dev/shm` (`mode=1777`), and `/home/taps` (`uid=10001,gid=10001,mode=0700`), ensuring non-root write access on both Docker and Podman.
 - Explicit limits: 2 GiB memory, 2 CPUs, 512 PIDs, mirrored under `deploy.resources.limits`.
 - `restart: "no"` so idle shutdown is final until the user starts the container again.
 - `init: true` and the `tini` entrypoint for clean signal forwarding.
@@ -60,7 +60,7 @@ On macOS, Docker Desktop, Colima, OrbStack, and Podman Machine run containers in
 
 ## Idle auto-shutdown and local control interface
 
-`sandbox/entrypoint.sh` starts D-Bus, the AT-SPI bus launcher, Xvfb at the configured display size (default 1280x800x24), openbox, loopback-only x11vnc and websockify/noVNC, and the Bun lifecycle controller. It supervises Chromium, Xvfb, and the controller, and cleans up every child on exit with a short grace period before killing.
+`sandbox/entrypoint.sh` starts D-Bus, Xvfb at the configured display size (default 1280x800x24), the AT-SPI bus launcher (after Xvfb is ready so `AT_SPI_BUS` registers on the X11 display), openbox, loopback-only x11vnc and websockify/noVNC, and the Bun lifecycle controller, then launches stock Chromium with `--force-renderer-accessibility` so web page content is exposed over AT-SPI2 without CDP. It supervises Chromium, Xvfb, and the controller, and cleans up every child on exit with a short grace period before killing.
 
 The controller (`sandbox/controller/`) runs on Bun with no runtime npm dependencies:
 

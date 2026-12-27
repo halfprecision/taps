@@ -51,9 +51,9 @@ Containers on macOS always run inside a Linux virtual machine (Docker Desktop, C
 ### Enforced by default
 
 - Non-root runtime user `taps` (`10001:10001`), `cap_drop: ALL`, `no-new-privileges:true`.
-- Read-only root filesystem with `tmpfs` mounts for `/tmp`, `/dev/shm`, and `/home/taps`.
+- Read-only root filesystem with `tmpfs` mounts for `/tmp` (`mode=1777`), `/dev/shm` (`mode=1777`), and `/home/taps` (`uid=10001,gid=10001,mode=0700`) so the non-root user can write cleanly on both Docker and Podman.
 - Default-deny seccomp profile (`SCMP_ACT_ERRNO`) that allows standard container syscalls plus the minimal namespace and sandbox syscalls Chromium needs, without privileged capabilities.
-- Stock Chromium with its built-in sandbox enabled and no remote-debugging, WebDriver, or automation flags.
+- Stock Chromium with its built-in sandbox enabled, `--force-renderer-accessibility` (to expose web page content over AT-SPI2), and no remote-debugging, WebDriver, or automation flags.
 - VNC, noVNC/websockify, the control server, and the egress proxy all bind strictly to `127.0.0.1` inside the container. Compose publishes no ports.
 - Fail-closed in-container HTTP/CONNECT egress proxy on `127.0.0.1:8911`. Chromium routes HTTP and HTTPS traffic through it with proxy and host-resolver flags, so web requests and DNS lookups are validated by the egress policy before a connection opens. The proxy rejects localhost, RFC 1918 private networks, link-local and metadata addresses, RFC 6598 shared address space (CGNAT, first octet 100, second octet 64–127, `/10`), IPv6 loopback/ULA/link-local/multicast, IPv4-mapped and NAT64 representations of blocked addresses, obfuscated numeric IPv4 forms, `.local`/`.internal` names, and non-HTTP(S) URLs. It resolves the host once, checks every returned address, and connects to the validated IP to prevent DNS rebinding.
 - Idle auto-shutdown after 300 seconds by default, with a local-only control API for activity pings and policy checks.

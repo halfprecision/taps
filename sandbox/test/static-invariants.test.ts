@@ -71,6 +71,12 @@ describe("sandbox static invariants", () => {
     expect(websockifyLine).toBeDefined();
     expect(websockifyLine ?? "").toContain("127.0.0.1:${NOVNC_PORT}");
     expect(websockifyLine ?? "").toContain("127.0.0.1:${VNC_PORT}");
+
+    expect(entrypoint).toContain("--force-renderer-accessibility");
+    const xvfbIndex = entrypoint.indexOf('Xvfb "$DISPLAY"');
+    const atspiIndex = entrypoint.indexOf("at-spi-bus-launcher");
+    expect(xvfbIndex).toBeGreaterThan(-1);
+    expect(atspiIndex).toBeGreaterThan(xvfbIndex);
   });
 
   test("compose applies hardened defaults, resource limits, and no published ports", () => {
@@ -79,9 +85,9 @@ describe("sandbox static invariants", () => {
     expect(compose).toContain("read_only: true");
     expect(compose).toContain('restart: "no"');
     expect(compose).toContain('user: "10001:10001"');
-    expect(compose).toContain("/tmp:rw");
-    expect(compose).toContain("/dev/shm:rw");
-    expect(compose).toContain("/home/taps:rw");
+    expect(compose).toContain("/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777");
+    expect(compose).toContain("/dev/shm:rw,noexec,nosuid,nodev,size=1g,mode=1777");
+    expect(compose).toContain("/home/taps:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700");
     expect(compose).toContain("mem_limit: 2g");
     expect(compose).toContain("cpus: 2.0");
     expect(compose).toContain("pids_limit: 512");
