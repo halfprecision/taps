@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Shadow DOM ARIA Controls</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; max-width: 640px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Shadow DOM controls</h1>
+      <p>Custom element with open shadow root and ARIA widgets.</p>
+      <taps-controls></taps-controls>
+    </main>
+    <script>
+      class TapsControls extends HTMLElement {
+        constructor() {
+          super();
+          const shadow = this.attachShadow({ mode: "open" });
+          shadow.innerHTML = `
+            <style>
+              :host { display: block; border: 1px solid #777; border-radius: 8px; padding: 16px; }
+              .section { margin: 14px 0; }
+              button, [role="slider"] { padding: 8px 12px; }
+              [role="slider"] { display: inline-block; min-width: 160px; border: 1px solid #555; border-radius: 4px; }
+              [role="tablist"] { display: flex; gap: 4px; }
+              [role="tab"] { border: 1px solid #555; background: #f3f3f3; }
+              [role="tab"][aria-selected="true"] { background: #dce9ff; }
+              [role="tabpanel"] { border: 1px solid #999; padding: 12px; margin-top: 6px; }
+              #shadow-status { margin-top: 12px; font-size: 0.95em; }
+            </style>
+            <div class="section">
+              <button id="notify-switch" type="button" role="switch" aria-checked="false">
+                Notifications off
+              </button>
+            </div>
+            <div class="section">
+              <span id="volume-label">Volume</span>
+              <div
+                id="volume-slider"
+                role="slider"
+                tabindex="0"
+                aria-labelledby="volume-label"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="40"
+              >40</div>
+            </div>
+            <div class="section">
+              <div role="tablist" aria-label="Account sections">
+                <button id="tab-overview" type="button" role="tab" aria-selected="true" aria-controls="panel-overview">Overview</button>
+                <button id="tab-activity" type="button" role="tab" aria-selected="false" aria-controls="panel-activity" tabindex="-1">Activity</button>
+              </div>
+              <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">Overview panel content.</div>
+              <div id="panel-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>Activity panel content.</div>
+            </div>
+            <div id="shadow-status" role="status" aria-live="polite">Ready.</div>
+          `;
+
+          const switchButton = shadow.getElementById("notify-switch");
+          const slider = shadow.getElementById("volume-slider");
+          const status = shadow.getElementById("shadow-status");
+          const tabOverview = shadow.getElementById("tab-overview");
+          const tabActivity = shadow.getElementById("tab-activity");
+          const panelOverview = shadow.getElementById("panel-overview");
+          const panelActivity = shadow.getElementById("panel-activity");
+
+          switchButton.addEventListener("click", () => {
+            const next = switchButton.getAttribute("aria-checked") !== "true";
+            switchButton.setAttribute("aria-checked", String(next));
+            switchButton.textContent = next ? "Notifications on" : "Notifications off";
+            status.textContent = next ? "Notifications enabled." : "Notifications disabled.";
+          });
+
+          slider.addEventListener("keydown", (event) => {
+            let value = Number(slider.getAttribute("aria-valuenow") || "0");
+            if (event.key === "ArrowRight" || event.key === "ArrowUp") value += 5;
+            else if (event.key === "ArrowLeft" || event.key === "ArrowDown") value -= 5;
+            else return;
+            event.preventDefault();
+            value = Math.max(0, Math.min(100, value));
+            slider.setAttribute("aria-valuenow", String(value));
+            slider.textContent = String(value);
+            status.textContent = "Volume set to " + value + ".";
+          });
+
+          function activateTab(name) {
+            const overview = name === "overview";
+            tabOverview.setAttribute("aria-selected", String(overview));
+            tabActivity.setAttribute("aria-selected", String(!overview));
+            tabOverview.tabIndex = overview ? 0 : -1;
+            tabActivity.tabIndex = overview ? -1 : 0;
+            panelOverview.hidden = !overview;
+            panelActivity.hidden = overview;
+            status.textContent = overview ? "Overview tab active." : "Activity tab active.";
+          }
+
+          tabOverview.addEventListener("click", () => activateTab("overview"));
+          tabActivity.addEventListener("click", () => activateTab("activity"));
+        }
+      }
+
+      customElements.define("taps-controls", TapsControls);
+    </script>
+  </body>
+</html>

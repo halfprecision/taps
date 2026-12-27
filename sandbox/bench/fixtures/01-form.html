@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Registration Form</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; max-width: 560px; }
+      fieldset { margin: 16px 0; }
+      label { display: block; margin: 10px 0 4px; }
+      input[type="text"], input[type="email"] { width: 100%; padding: 8px; box-sizing: border-box; }
+      .row { margin: 8px 0; }
+      #form-result { margin-top: 16px; padding: 10px; background: #eef6ee; min-height: 1.4em; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Create your account</h1>
+      <form id="registration-form" novalidate>
+        <label for="full-name">Full name</label>
+        <input id="full-name" name="fullName" type="text" autocomplete="name" required />
+
+        <label for="email">Email address</label>
+        <input id="email" name="email" type="email" autocomplete="email" required />
+
+        <fieldset>
+          <legend>Role</legend>
+          <label class="row"><input type="radio" name="role" value="member" checked /> Member</label>
+          <label class="row"><input type="radio" name="role" value="admin" /> Administrator</label>
+          <label class="row"><input type="radio" name="role" value="viewer" /> Viewer</label>
+        </fieldset>
+
+        <label class="row"><input id="terms" name="terms" type="checkbox" /> I accept the terms</label>
+
+        <button id="submit-button" type="submit">Submit registration</button>
+      </form>
+      <output id="form-result" role="status" aria-live="polite"></output>
+    </main>
+    <script>
+      const form = document.getElementById("registration-form");
+      const result = document.getElementById("form-result");
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        const name = String(data.get("fullName") || "").trim();
+        const email = String(data.get("email") || "").trim();
+        const role = String(data.get("role") || "member");
+        const terms = data.get("terms") === "on";
+        if (!name || !email) {
+          result.textContent = "Please fill in your name and email.";
+          return;
+        }
+        if (!terms) {
+          result.textContent = "Please accept the terms before submitting.";
+          return;
+        }
+        result.textContent = "Registered " + name + " <" + email + "> as " + role + ".";
+      });
+    </script>
+  </body>
+</html>

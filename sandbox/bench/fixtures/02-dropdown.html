@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dropdowns and Comboboxes</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; max-width: 560px; }
+      .field { margin: 18px 0; }
+      label { display: block; font-weight: 600; margin-bottom: 6px; }
+      select, .combobox { padding: 8px; border: 1px solid #555; border-radius: 4px; min-width: 240px; }
+      .combobox { background: #fff; }
+      .listbox { border: 1px solid #555; border-radius: 4px; margin-top: 4px; padding: 4px; max-width: 240px; }
+      .option { padding: 8px; }
+      .option[aria-selected="true"] { background: #dce9ff; }
+      #selection-result { margin-top: 18px; padding: 10px; background: #f3f3f3; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Choose a plan</h1>
+
+      <div class="field">
+        <label for="plan-select">Native plan selection</label>
+        <select id="plan-select">
+          <option value="starter">Starter</option>
+          <option value="team">Team</option>
+          <option value="scale">Scale</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <span id="combo-label" class="label">Custom plan selection</span>
+        <div
+          id="plan-combobox"
+          class="combobox"
+          role="combobox"
+          tabindex="0"
+          aria-labelledby="combo-label"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-controls="combo-listbox"
+          aria-activedescendant=""
+        >
+          Choose a custom plan
+        </div>
+        <div id="combo-listbox" class="listbox" role="listbox" aria-labelledby="combo-label" hidden>
+          <div id="opt-basic" class="option" role="option" data-value="Basic" aria-selected="false">Basic</div>
+          <div id="opt-pro" class="option" role="option" data-value="Pro" aria-selected="false">Pro</div>
+          <div id="opt-enterprise" class="option" role="option" data-value="Enterprise" aria-selected="false">Enterprise</div>
+        </div>
+      </div>
+
+      <output id="selection-result" role="status" aria-live="polite">Selection: none</output>
+    </main>
+    <script>
+      const nativeSelect = document.getElementById("plan-select");
+      const combobox = document.getElementById("plan-combobox");
+      const listbox = document.getElementById("combo-listbox");
+      const options = Array.from(listbox.querySelectorAll('[role="option"]'));
+      const result = document.getElementById("selection-result");
+      let selectedPlan = "none";
+
+      function updateResult() {
+        result.textContent = "Selection: " + selectedPlan;
+      }
+
+      nativeSelect.addEventListener("change", () => {
+        selectedPlan = nativeSelect.options[nativeSelect.selectedIndex].textContent || "none";
+        updateResult();
+      });
+
+      function setExpanded(expanded) {
+        listbox.hidden = !expanded;
+        combobox.setAttribute("aria-expanded", String(expanded));
+      }
+
+      combobox.addEventListener("click", () => {
+        setExpanded(combobox.getAttribute("aria-expanded") !== "true");
+      });
+
+      combobox.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          setExpanded(combobox.getAttribute("aria-expanded") !== "true");
+        } else if (event.key === "Escape") {
+          setExpanded(false);
+        }
+      });
+
+      options.forEach((option) => {
+        option.addEventListener("click", () => {
+          options.forEach((item) => item.setAttribute("aria-selected", "false"));
+          option.setAttribute("aria-selected", "true");
+          combobox.setAttribute("aria-activedescendant", option.id);
+          combobox.textContent = option.dataset.value || option.textContent || "";
+          selectedPlan = option.dataset.value || option.textContent || "none";
+          setExpanded(false);
+          combobox.focus();
+          updateResult();
+        });
+      });
+    </script>
+  </body>
+</html>

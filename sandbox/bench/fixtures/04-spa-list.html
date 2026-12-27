@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dynamic SPA List</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; max-width: 640px; }
+      .controls { display: flex; gap: 8px; align-items: end; margin-bottom: 12px; }
+      .controls label { display: block; font-weight: 600; margin-bottom: 4px; }
+      input { padding: 8px; min-width: 220px; }
+      button { padding: 8px 12px; }
+      #item-list { list-style: none; padding: 0; margin: 0; }
+      #item-list li { margin: 6px 0; }
+      .row { width: 100%; text-align: left; }
+      .row[aria-pressed="true"] { background: #dce9ff; border-color: #2b5ea8; }
+      .meta { display: flex; gap: 16px; margin-top: 12px; }
+      #item-count, #selected-item { padding: 6px 10px; background: #f3f3f3; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Project list</h1>
+      <div class="controls">
+        <div>
+          <label for="search-input">Filter items</label>
+          <input id="search-input" type="search" placeholder="Type to filter" />
+        </div>
+        <button id="add-item" type="button">Add Item</button>
+      </div>
+
+      <ul id="item-list" aria-label="Project items">
+        <li><button class="row" type="button" data-id="alpha" aria-pressed="false">Alpha report</button></li>
+        <li><button class="row" type="button" data-id="beta" aria-pressed="false">Beta report</button></li>
+        <li><button class="row" type="button" data-id="gamma" aria-pressed="false">Gamma report</button></li>
+      </ul>
+
+      <div class="meta">
+        <span id="item-count" role="status" aria-live="polite">3 items</span>
+        <span id="selected-item" role="status" aria-live="polite">Selected: none</span>
+      </div>
+    </main>
+    <script>
+      const list = document.getElementById("item-list");
+      const search = document.getElementById("search-input");
+      const addButton = document.getElementById("add-item");
+      const count = document.getElementById("item-count");
+      const selectedLabel = document.getElementById("selected-item");
+      let nextIndex = 1;
+
+      function rows() {
+        return Array.from(list.querySelectorAll(".row"));
+      }
+
+      function updateCount() {
+        const visible = rows().filter((row) => !row.parentElement.hidden);
+        count.textContent = visible.length + (visible.length === 1 ? " item" : " items");
+      }
+
+      function selectRow(row) {
+        rows().forEach((item) => item.setAttribute("aria-pressed", "false"));
+        row.setAttribute("aria-pressed", "true");
+        selectedLabel.textContent = "Selected: " + (row.textContent || "").trim();
+      }
+
+      list.addEventListener("click", (event) => {
+        const target = event.target instanceof Element ? event.target.closest(".row") : null;
+        if (target) selectRow(target);
+      });
+
+      search.addEventListener("input", () => {
+        const query = search.value.trim().toLowerCase();
+        rows().forEach((row) => {
+          const text = (row.textContent || "").toLowerCase();
+          const item = row.parentElement;
+          if (item) item.hidden = query !== "" && !text.includes(query);
+        });
+        updateCount();
+      });
+
+      addButton.addEventListener("click", () => {
+        const label = "New item " + nextIndex;
+        nextIndex += 1;
+        const li = document.createElement("li");
+        const button = document.createElement("button");
+        button.className = "row";
+        button.type = "button";
+        button.dataset.id = "new-" + nextIndex;
+        button.setAttribute("aria-pressed", "false");
+        button.textContent = label;
+        li.appendChild(button);
+        list.appendChild(li);
+        updateCount();
+      });
+    </script>
+  </body>
+</html>
