@@ -239,6 +239,36 @@ public final class ChatModel {
         }
     }
 
+    /// Loads any remaining older message pages so exports include the full
+    /// conversation rather than only the currently scrolled window.
+    public func loadAllMessagesForExport() async throws -> [Message] {
+        guard let chat else {
+            return transcript.messages
+        }
+        var exportTranscript = transcript
+        if loadState != .loaded
+            || (exportTranscript.messages.isEmpty && exportTranscript.nextBefore == nil) {
+            let newest = try await service.messages(chatId: chat.id, limit: 50, before: nil)
+            exportTranscript.merge(newest)
+        }
+        var seenCursors: Set<Int> = []
+        let maxPages = 500
+        while let before = exportTranscript.nextBefore,
+              seenCursors.insert(before).inserted,
+              seenCursors.count <= maxPages {
+            try Task.checkCancellation()
+            let page = try await service.messages(chatId: chat.id, limit: 50, before: before)
+            let previousCount = exportTranscript.messages.count
+            exportTranscript.merge(page)
+            if page.messages.isEmpty
+                || (exportTranscript.messages.count == previousCount
+                    && exportTranscript.nextBefore == before) {
+                break
+            }
+        }
+        return exportTranscript.messages
+    }
+
     public func send() {
         guard canSend else {
             return

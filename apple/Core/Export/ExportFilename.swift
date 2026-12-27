@@ -1,0 +1,72 @@
+import Foundation
+
+public enum ExportFilename: Sendable {
+    public static func sanitized(
+        title: String,
+        extension fileExtension: String,
+        fallback: String = "untitled",
+        maxSlugLength: Int = 80
+    ) -> String {
+        let limit = max(1, maxSlugLength)
+        var slug = slug(from: title, maxLength: limit)
+        if slug.isEmpty {
+            slug = slug(from: fallback, maxLength: limit)
+        }
+        if slug.isEmpty {
+            slug = slug(from: "untitled", maxLength: limit)
+        }
+        if slug.isEmpty {
+            slug = "untitled"
+        }
+        let ext = sanitizedExtension(fileExtension)
+        return ext.isEmpty ? slug : "\(slug).\(ext)"
+    }
+
+    private static func slug(from text: String, maxLength: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let locale = Locale(identifier: "en_US_POSIX")
+        let folded = trimmed
+            .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: locale)
+            .lowercased(with: locale)
+        var scalars = String.UnicodeScalarView()
+        var pendingSeparator = false
+        for scalar in folded.unicodeScalars {
+            if isASCIIAlphanumeric(scalar) {
+                if pendingSeparator && !scalars.isEmpty {
+                    scalars.append(contentsOf: "-".unicodeScalars)
+                }
+                pendingSeparator = false
+                scalars.append(scalar)
+            } else {
+                pendingSeparator = true
+            }
+        }
+        var result = String(scalars)
+        if result.count > maxLength {
+            result = String(result.prefix(maxLength))
+        }
+        while result.hasSuffix("-") {
+            result.removeLast()
+        }
+        return result
+    }
+
+    private static func sanitizedExtension(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasPrefix(".") {
+            trimmed.removeFirst()
+        }
+        let locale = Locale(identifier: "en_US_POSIX")
+        let lowered = trimmed.lowercased(with: locale)
+        var scalars = String.UnicodeScalarView()
+        for scalar in lowered.unicodeScalars where isASCIIAlphanumeric(scalar) {
+            scalars.append(scalar)
+        }
+        return String(scalars)
+    }
+
+    private static func isASCIIAlphanumeric(_ scalar: Unicode.Scalar) -> Bool {
+        (scalar.value >= 48 && scalar.value <= 57)
+            || (scalar.value >= 97 && scalar.value <= 122)
+    }
+}

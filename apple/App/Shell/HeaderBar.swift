@@ -74,6 +74,12 @@ struct HeaderBar: View {
                                 app.navigation.isAddingConnector = true
                             }
                         )
+                    } else if app.navigation.displayedSection == .chat {
+                        ChatExportMenuButton(
+                            app: app,
+                            session: session,
+                            fill: Palette.surface.color
+                        )
                     } else {
                         Color.clear
                             .frame(width: Metrics.roundButton, height: Metrics.roundButton)

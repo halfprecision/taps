@@ -286,6 +286,12 @@ private struct WideHeader: View {
                                 app.navigation.isAddingConnector = true
                             }
                         )
+                    } else if app.navigation.section == .chat {
+                        ChatExportMenuButton(
+                            app: app,
+                            session: session,
+                            fill: Palette.surface.color
+                        )
                     } else {
                         Color.clear
                             .frame(width: Metrics.roundButton, height: Metrics.roundButton)
