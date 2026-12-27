@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "start": "bun run src/index.ts",
+    "backup": "bun run src/cli/backup.ts",
+    "backup:verify": "bun run src/cli/backup-verify.ts",
+    "restore": "bun run src/cli/restore.ts",
     "lint": "oxlint --deny-warnings src test",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
