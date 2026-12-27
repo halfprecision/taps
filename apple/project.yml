@@ -64,6 +64,9 @@ targets:
     supportedDestinations: [iOS, macOS]
     sources:
       - Tests
+      - App/Components
+      - App/Setup
+      - App/Providers
     dependencies:
       - target: TapsCore
     settings:

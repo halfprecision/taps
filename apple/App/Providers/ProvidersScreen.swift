@@ -380,11 +380,8 @@ private struct ProviderListView: View {
             groupTitle("Also connected")
             CardGroup {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(otherProviders.indices, id: \.self) { index in
-                        if index > 0 {
-                            CardSeparator()
-                        }
-                        otherRow(otherProviders[index])
+                    SeparatedRows(otherProviders) { provider in
+                        otherRow(provider)
                     }
                 }
             }
@@ -443,11 +440,8 @@ private struct ProviderListView: View {
             groupTitle("Found on your server")
             CardGroup {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(foundOnServer.indices, id: \.self) { index in
-                        if index > 0 {
-                            CardSeparator()
-                        }
-                        foundRow(foundOnServer[index])
+                    SeparatedRows(foundOnServer) { detected in
+                        foundRow(detected)
                     }
                 }
             }
