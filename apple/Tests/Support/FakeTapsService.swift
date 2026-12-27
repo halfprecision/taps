@@ -155,6 +155,7 @@ final class FakeTapsService: TapsService {
     let assistant: FakeAssistantService
     let pageStore = FakePageStore()
     let routineStore = FakeRoutineStore()
+    let memoryStore = FakeMemoryStore()
 
     private struct ExtraState: Sendable {
         var health = ServerHealth(status: "ok", version: "0.1.0", uptimeSeconds: 1)

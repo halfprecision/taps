@@ -703,7 +703,7 @@ public struct TapsClient: Sendable {
         return request
     }
 
-    private func encode<T: Encodable>(_ value: T) throws -> Data {
+    func encode<T: Encodable>(_ value: T) throws -> Data {
         do {
             return try JSONEncoder().encode(value)
         } catch {
@@ -711,7 +711,7 @@ public struct TapsClient: Sendable {
         }
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         let pair: (Data, HTTPURLResponse)
         do {

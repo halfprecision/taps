@@ -24,6 +24,7 @@ public final class SessionModel {
     public let approvals: ApprovalsModel
     public let routines: RoutinesModel
     public let search: SearchModel
+    public let memory: MemoryModel
     public private(set) var sideChats: [Chat] = []
     public private(set) var sideChatsProblem: ConnectionProblem?
     /// Always empty now: the server has no routes for pages yet.
@@ -40,11 +41,19 @@ public final class SessionModel {
     public init(
         assistant: Assistant,
         service: any TapsService,
-        adminToken: @escaping @MainActor () -> String? = { nil }
+        adminToken: @escaping @MainActor () -> String? = { nil },
+        address: ServerAddress? = nil,
+        tokenStore: any AdminTokenStore = MemoryAdminTokenStore()
     ) {
         self.assistant = assistant
         self.service = service
         self.search = SearchModel(service: service, adminToken: adminToken)
+        self.memory = MemoryModel(
+            botId: assistant.bot.id,
+            address: address,
+            service: service,
+            tokenStore: tokenStore
+        )
         let library = PagesModel(botId: assistant.bot.id, service: service)
         self.pageLibrary = library
         self.pageEditor = PageEditor(pageLibrary: library)

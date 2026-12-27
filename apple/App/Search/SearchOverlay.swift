@@ -6,7 +6,6 @@ struct SearchOverlay: View {
     let app: AppModel
     let session: SessionModel
 
-    @State private var selectedMemory: SearchResult?
     @FocusState private var searchFocused: Bool
 
     private var search: SearchModel {
@@ -43,9 +42,6 @@ struct SearchOverlay: View {
         }
         .onDisappear {
             search.clear()
-        }
-        .sheet(item: $selectedMemory) { memory in
-            MemoryPreviewSheet(memory: memory, app: app)
         }
     }
 
@@ -108,18 +104,12 @@ struct SearchOverlay: View {
     }
 
     private func handleResult(_ result: SearchResult) {
-        let mainChatId = session.assistant.mainChat.id
         if result.type == .memory {
-            SearchNavigation.dispatch(
-                result: result,
-                navigation: app.navigation,
-                mainChatId: mainChatId,
-                onShowMemory: { memory in
-                    selectedMemory = memory
-                }
-            )
+            app.navigation.openMemory(id: result.memoryId ?? result.id)
+            close()
             return
         }
+        let mainChatId = session.assistant.mainChat.id
         SearchNavigation.dispatch(
             result: result,
             navigation: app.navigation,
