@@ -372,13 +372,14 @@ public struct TapsClient: Sendable {
             text: trimmed.isEmpty && !attachmentIds.isEmpty ? nil : text,
             attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds
         ))
-        let request = makeRequest(
+        var request = makeRequest(
             method: "POST",
             url: address.url.appending(components: "v1", "chats", chatId, "messages"),
             body: body,
             accept: "text/event-stream",
             timeout: 60
         )
+        request.setValue("1", forHTTPHeaderField: "X-Taps-Disconnect-Grace")
         let streaming = try await openStream(request)
         return TurnEventStream(streaming)
     }

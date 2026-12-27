@@ -101,6 +101,7 @@ export interface RouterDeps {
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
 const MEMORY_FIELDS = ["botId", "path", "title", "body"] as const;
 const TASK_FIELDS = ["botId", "title", "prompt", "chatId"] as const;
+const DISCONNECT_GRACE_HEADER = "x-taps-disconnect-grace";
 
 function taskStreamEvent(task: Task): TaskStreamEvent {
   const item = toTaskListItem(task);
@@ -752,7 +753,10 @@ export class Router {
     const bot = bots.getBot(this.db, chat.botId);
     if (bot === null) throw notFound();
 
-    // A disconnect starts a grace period; an explicit cancel or its expiry aborts the turn.
+    // A client opts into a disconnect grace period with the header; older clients abort at once.
+    const graceEnabled = request.headers.get(DISCONNECT_GRACE_HEADER)?.trim() === "1";
+    const graceMs = graceEnabled ? this.disconnectGraceMs : 0;
+
     const abortController = new AbortController();
     let turnFinished = false;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -766,7 +770,7 @@ export class Router {
 
     const scheduleDisconnectAbort = (): void => {
       if (turnFinished || abortController.signal.aborted) return;
-      if (this.disconnectGraceMs <= 0) {
+      if (graceMs <= 0) {
         abortController.abort();
         return;
       }
@@ -774,7 +778,7 @@ export class Router {
         graceTimer = setTimeout(() => {
           graceTimer = undefined;
           if (!turnFinished) abortController.abort();
-        }, this.disconnectGraceMs);
+        }, graceMs);
       }
     };
 

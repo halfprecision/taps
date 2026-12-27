@@ -97,6 +97,7 @@ public final class ChatModel {
 
     private struct StopContext: Sendable {
         let send: RunningSend?
+        var canceledTurnId: String? = nil
     }
 
     public init(
@@ -280,7 +281,7 @@ public final class ChatModel {
         }
         let turnId = runningSend?.turnId
         activity = .stopping
-        stopContext = StopContext(send: runningSend)
+        stopContext = StopContext(send: runningSend, canceledTurnId: turnId)
         bump()
         settleTask?.cancel()
         if let turnId {
@@ -344,6 +345,7 @@ public final class ChatModel {
             return
         }
         let context = stopContext
+        var canceledTurnId = context?.canceledTurnId
         guard let chat else {
             if let send = context?.send, send.restoresToField {
                 restoreText(send.text)
@@ -358,6 +360,17 @@ public final class ChatModel {
                 let page = try await service.messages(chatId: chat.id, limit: 50, before: nil)
                 transcript.merge(page)
                 bump()
+                if canceledTurnId == nil, let send = context?.send {
+                    let matched = transcript.messages.last { send.isStored($0) }
+                    if let matched,
+                       matched.turn?.status == .running
+                        || transcript.messages.contains(where: {
+                            $0.turnId == matched.turnId && $0.status == .streaming
+                        }) {
+                        canceledTurnId = matched.turnId
+                        try? await service.cancelTurn(id: matched.turnId)
+                    }
+                }
                 let stillStreaming = transcript.messages.contains { $0.status == .streaming }
                 let stillRunning = transcript.messages.contains { $0.turn?.status == .running }
                 if !stillStreaming && !stillRunning {
@@ -709,9 +722,18 @@ public final class ChatModel {
                         if Task.isCancelled || activity == .stopping {
                             return
                         }
-                        let stored = page.messages.contains { send.isStored($0) }
-                        if stored {
+                        let stored = page.messages.last(where: { send.isStored($0) })
+                        if let stored {
+                            runningSend?.turnId = stored.turnId
                             transcript.merge(page)
+                            bump()
+                            let hasStreaming = page.messages.contains {
+                                $0.turnId == stored.turnId && $0.status == .streaming
+                            }
+                            if stored.turn?.status == .running || hasStreaming {
+                                await recoverStoredTurn(chat: chat, initialPage: page)
+                                return
+                            }
                             consumeStaged(send.stagedIDs)
                             finishFailedSend()
                             notice = .lostConnection
@@ -741,13 +763,25 @@ public final class ChatModel {
         if Task.isCancelled || activity == .stopping {
             return
         }
-        let activeTurnId = runningSend?.turnId
-        if let chat {
-            var attempts = 0
-            while attempts < 60 {
-                if Task.isCancelled || activity == .stopping {
-                    return
-                }
+        guard let chat else {
+            if Task.isCancelled || activity == .stopping {
+                return
+            }
+            consumeRunningStaged()
+            notice = .lostConnection
+            completeSend()
+            return
+        }
+        await recoverStoredTurn(chat: chat, initialPage: nil)
+    }
+
+    private func recoverStoredTurn(chat: Chat, initialPage: MessagePage?) async {
+        var attempts = 0
+        while attempts < 60 {
+            if Task.isCancelled || activity == .stopping {
+                return
+            }
+            if attempts > 0 || initialPage == nil {
                 let page: MessagePage
                 do {
                     page = try await service.messages(chatId: chat.id, limit: 50, before: nil)
@@ -761,43 +795,46 @@ public final class ChatModel {
                 }
                 transcript.merge(page)
                 bump()
+            }
 
-                let target: Message?
-                if let activeTurnId {
-                    target = transcript.messages.last { $0.role == .user && $0.turnId == activeTurnId }
-                } else if let send = runningSend {
-                    target = transcript.messages.last { send.isStored($0) }
-                } else {
-                    target = nil
-                }
-                let turnId = activeTurnId ?? target?.turnId
-                let hasStreaming = turnId.map { id in
-                    transcript.messages.contains { $0.turnId == id && $0.status == .streaming }
-                } ?? false
-                let stillRunning = target?.turn?.status == .running || hasStreaming
-                if !stillRunning {
-                    if target?.turn?.status == .completed {
-                        consumeRunningStaged()
-                        notice = nil
-                        completeSend()
-                        return
-                    }
-                    break
-                }
-                attempts += 1
-                if attempts >= 60 {
-                    break
-                }
-                do {
-                    try await sleep(.milliseconds(500))
-                } catch is CancellationError {
-                    return
-                } catch {
-                    break
-                }
-                if Task.isCancelled || activity == .stopping {
+            let target: Message?
+            if let activeTurnId = runningSend?.turnId {
+                target = transcript.messages.last { $0.role == .user && $0.turnId == activeTurnId }
+            } else if let send = runningSend {
+                target = transcript.messages.last { send.isStored($0) }
+            } else {
+                target = nil
+            }
+            if let target {
+                runningSend?.turnId = target.turnId
+            }
+            let turnId = runningSend?.turnId ?? target?.turnId
+            let hasStreaming = turnId.map { id in
+                transcript.messages.contains { $0.turnId == id && $0.status == .streaming }
+            } ?? false
+            let stillRunning = target?.turn?.status == .running || hasStreaming
+            if !stillRunning {
+                if target?.turn?.status == .completed {
+                    consumeRunningStaged()
+                    notice = nil
+                    completeSend()
                     return
                 }
+                break
+            }
+            attempts += 1
+            if attempts >= 60 {
+                break
+            }
+            do {
+                try await sleep(.milliseconds(500))
+            } catch is CancellationError {
+                return
+            } catch {
+                break
+            }
+            if Task.isCancelled || activity == .stopping {
+                return
             }
         }
         if Task.isCancelled || activity == .stopping {

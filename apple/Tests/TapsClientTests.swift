@@ -1180,6 +1180,8 @@ struct TapsClientTests {
         )
         let requests = transport.requests
         #expect(requests.count == 2)
+        #expect(requests[0].headers["X-Taps-Disconnect-Grace"] == "1")
+        #expect(requests[1].headers["X-Taps-Disconnect-Grace"] == "1")
         let withText = try decodeJSONObject(requests[0].body)
         #expect(withText == [
             "text": .string("  Hi  "),

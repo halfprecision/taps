@@ -381,13 +381,10 @@ describe("HTTP API", () => {
     const gate = new Promise<void>((resolve) => {
       openGate = resolve;
     });
-    const h = await harness(
-      [
-        { gate, ignoreSignal: true, events: sendMessageCall("late") },
-        { events: sendMessageCall("after") },
-      ],
-      { disconnectGraceMs: 50 },
-    );
+    const h = await harness([
+      { gate, ignoreSignal: true, events: sendMessageCall("late") },
+      { events: sendMessageCall("after") },
+    ]);
 
     const response = await postJson(h.base, `/v1/chats/${h.chat.id}/messages`, { text: "hi" });
     expect(response.status).toBe(200);
@@ -427,7 +424,12 @@ describe("HTTP API", () => {
       disconnectGraceMs: 2000,
     });
 
-    const response = await postJson(h.base, `/v1/chats/${h.chat.id}/messages`, { text: "hi" });
+    const response = await postJson(
+      h.base,
+      `/v1/chats/${h.chat.id}/messages`,
+      { text: "hi" },
+      { "X-Taps-Disconnect-Grace": "1" },
+    );
     expect(response.status).toBe(200);
     const reader = response.body?.getReader();
     const decoder = new TextDecoder();
@@ -459,13 +461,51 @@ describe("HTTP API", () => {
     expect(assistantBlocks).toEqual([{ type: "text", text: "saved reply" }]);
   });
 
+  test("disconnecting past the grace period aborts when the grace header was sent", async () => {
+    const gate = new Promise<void>(() => {});
+    const h = await harness([{ gate, ignoreSignal: true, events: sendMessageCall("late") }], {
+      disconnectGraceMs: 50,
+    });
+
+    const response = await postJson(
+      h.base,
+      `/v1/chats/${h.chat.id}/messages`,
+      { text: "hi" },
+      { "X-Taps-Disconnect-Grace": "1" },
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body?.getReader();
+    await reader?.read();
+    await reader?.cancel();
+
+    let turnStatus = "";
+    for (let i = 0; i < 100; i++) {
+      const history = (await (await fetch(`${h.base}/v1/chats/${h.chat.id}/messages`)).json()) as {
+        messages: { turn?: { status: string; error: { code: string } | null } }[];
+      };
+      turnStatus = history.messages[0]?.turn?.status ?? "";
+      if (turnStatus === "aborted") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(turnStatus).toBe("aborted");
+    const history = (await (await fetch(`${h.base}/v1/chats/${h.chat.id}/messages`)).json()) as {
+      messages: { turn?: { status: string; error: { code: string } | null } }[];
+    };
+    expect(history.messages[0]?.turn?.error?.code).toBe("aborted");
+  });
+
   test("POST /v1/turns/:id/cancel aborts a running turn immediately during a long grace period", async () => {
     const gate = new Promise<void>(() => {});
     const h = await harness([{ gate, ignoreSignal: true, events: sendMessageCall("late") }], {
       disconnectGraceMs: 30_000,
     });
 
-    const response = await postJson(h.base, `/v1/chats/${h.chat.id}/messages`, { text: "hi" });
+    const response = await postJson(
+      h.base,
+      `/v1/chats/${h.chat.id}/messages`,
+      { text: "hi" },
+      { "X-Taps-Disconnect-Grace": "1" },
+    );
     expect(response.status).toBe(200);
     const reader = response.body?.getReader();
     const decoder = new TextDecoder();
