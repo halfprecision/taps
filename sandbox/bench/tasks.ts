@@ -19,6 +19,11 @@ export interface TaskResult {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly notes?: string;
+  readonly atspiNodesExtracted?: number;
+  readonly xdotoolActions?: number;
+  readonly verification?: string;
+  readonly screenshotPath?: string;
+  readonly screenshotBytes?: number;
 }
 
 export interface ModeSummary {
@@ -164,6 +169,29 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
     lines.push(
       `| ${escapeCell(result.taskId)} | \`${result.mode}\` | ${escapeCell(result.fixture)} | ${result.success ? "yes" : "no"} | ${result.durationMs} | ${result.steps} | ${result.attempts} | ${result.inputTokens} | ${result.outputTokens} | ${escapeCell(result.notes ?? "")} |`,
     );
+  }
+  const hasLiveDetails = report.results.some(
+    (result) =>
+      result.atspiNodesExtracted !== undefined ||
+      result.xdotoolActions !== undefined ||
+      result.verification !== undefined,
+  );
+  if (hasLiveDetails) {
+    lines.push(
+      "",
+      "## Live hybrid-control details",
+      "",
+      "| Fixture | Task | Pass | AT-SPI nodes | xdotool actions | Verification | Elapsed (ms) |",
+      "| --- | --- | --- | ---: | ---: | --- | ---: |",
+    );
+    for (const result of report.results) {
+      const nodes = result.atspiNodesExtracted ?? "";
+      const actions = result.xdotoolActions ?? "";
+      const verification = result.verification ?? "";
+      lines.push(
+        `| ${escapeCell(result.fixture)} | ${escapeCell(result.taskId)} | ${result.success ? "yes" : "no"} | ${nodes} | ${actions} | ${escapeCell(verification)} | ${result.durationMs} |`,
+      );
+    }
   }
   const notes = report.notes ?? [];
   if (notes.length > 0) {

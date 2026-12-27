@@ -38,6 +38,11 @@ describe("normalizeRole", () => {
     expect(normalizeRole("dialog")).toBe("dialog");
     expect(normalizeRole("alert")).toBe("dialog");
     expect(normalizeRole("heading")).toBe("heading");
+    expect(normalizeRole("status bar")).toBe("status");
+    expect(normalizeRole("statusbar")).toBe("status");
+    expect(normalizeRole("status")).toBe("status");
+    expect(normalizeRole("search box")).toBe("textbox");
+    expect(normalizeRole("searchbox")).toBe("textbox");
     expect(normalizeRole("panel")).toBe("panel");
   });
 });
@@ -205,6 +210,61 @@ describe("normalizeAtSpiTree", () => {
     expect(relaxed.nodes.map((node) => node.name)).toEqual(["No visible state", "No states"]);
   });
 
+  test("retains status nodes only when name or value is populated", () => {
+    const tree: RawAtSpiNode = {
+      role: "panel",
+      bounds: { x: 0, y: 0, width: 100, height: 100 },
+      states: ["visible"],
+      children: [
+        {
+          role: "status bar",
+          name: "Ready",
+          bounds: { x: 0, y: 0, width: 20, height: 10 },
+          states: ["visible"],
+        },
+        {
+          role: "statusbar",
+          value: "Saved",
+          bounds: { x: 0, y: 10, width: 20, height: 10 },
+          states: ["visible"],
+        },
+        {
+          role: "status",
+          name: "   ",
+          value: "   ",
+          bounds: { x: 0, y: 20, width: 20, height: 10 },
+          states: ["visible"],
+        },
+        {
+          role: "search box",
+          name: "Filter items",
+          bounds: { x: 0, y: 30, width: 20, height: 10 },
+          states: ["visible"],
+        },
+        {
+          role: "searchbox",
+          name: "Search",
+          bounds: { x: 0, y: 40, width: 20, height: 10 },
+          states: ["visible"],
+        },
+      ],
+    };
+    const snapshot = normalizeAtSpiTree(tree);
+    expect(snapshot.nodes.map((node) => node.role)).toEqual([
+      "status",
+      "status",
+      "textbox",
+      "textbox",
+    ]);
+    expect(snapshot.nodes.map((node) => node.name)).toEqual([
+      "Ready",
+      "",
+      "Filter items",
+      "Search",
+    ]);
+    expect(snapshot.nodes[1]?.value).toBe("Saved");
+  });
+
   test("enforces maxDepth and maxNodes deterministically", () => {
     const tree: RawAtSpiNode = {
       role: "frame",
@@ -359,6 +419,65 @@ describe("atspi-dump.py", () => {
       expect(parsed.nodes[0]?.bounds).toEqual({ x: 10, y: 20, width: 40, height: 20 });
       expect(parsed.nodes[0]?.center).toEqual({ x: 30, y: 30 });
       expect(parsed.nodes[0]?.states).toEqual(["enabled", "focusable", "showing", "visible"]);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("status node normalization matches the TypeScript normalizer", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "taps-atspi-"));
+    try {
+      const rawPath = join(tempDir, "status-tree.json");
+      const rawTree = {
+        role: "application",
+        name: "testapp",
+        bounds: { x: 0, y: 0, width: 100, height: 100 },
+        states: ["visible"],
+        children: [
+          {
+            role: "status bar",
+            name: "Ready",
+            value: "",
+            bounds: { x: 0, y: 0, width: 20, height: 10 },
+            states: ["visible"],
+          },
+          {
+            role: "statusbar",
+            name: "",
+            value: " Saved ",
+            bounds: { x: 0, y: 10, width: 20, height: 10 },
+            states: ["visible"],
+          },
+          {
+            role: "status",
+            name: "",
+            value: "",
+            bounds: { x: 0, y: 20, width: 20, height: 10 },
+            states: ["visible"],
+          },
+          {
+            role: "search box",
+            name: "Filter items",
+            bounds: { x: 0, y: 30, width: 20, height: 10 },
+            states: ["visible"],
+          },
+        ],
+      };
+      writeFileSync(rawPath, JSON.stringify(rawTree));
+      const result = Bun.spawnSync(["python3", scriptPath, "--from-json", rawPath]);
+      expect(result.exitCode).toBe(0);
+      const fromPython = JSON.parse(result.stdout.toString()) as {
+        nodes: Array<{ role: string; name: string; value?: string }>;
+      };
+      const fromTypeScript = normalizeAtSpiTree(rawTree as RawAtSpiNode, {
+        capturedAt: "fixed",
+      });
+      expect(
+        fromPython.nodes.map((node) => [node.role, node.name, node.value ?? undefined]),
+      ).toEqual(
+        fromTypeScript.nodes.map((node) => [node.role, node.name, node.value ?? undefined]),
+      );
+      expect(fromPython.nodes.map((node) => node.role)).toEqual(["status", "status", "textbox"]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

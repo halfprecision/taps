@@ -42,20 +42,21 @@ jobs:
       - name: Test
         run: bun test
       - name: Shell syntax check
-        run: bash -n entrypoint.sh scripts/smoke-test.sh
+        run: bash -n entrypoint.sh scripts/smoke-test.sh scripts/live-benchmark.sh scripts/idle-shutdown-test.sh
       - name: Python syntax check
         run: python3 -m py_compile bench/atspi-dump.py
 
   smoke:
     name: Container build and live smoke test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: sandbox
           file: sandbox/Dockerfile
@@ -65,3 +66,16 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Run live smoke test
         run: bash sandbox/scripts/smoke-test.sh taps-sandbox:ci
+      - name: Run Phase 2 live browser-control benchmark
+        run: bash sandbox/scripts/live-benchmark.sh taps-sandbox:ci "${{ runner.temp }}/bench-artifacts"
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-phase2-benchmark
+          path: ${{ runner.temp }}/bench-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Run live idle-watchdog shutdown test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash sandbox/scripts/idle-shutdown-test.sh taps-sandbox:ci 10

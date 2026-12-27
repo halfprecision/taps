@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { estimateTokenCount } from "./atspi-normalizer.ts";
+import { runLiveBenchmark, type LiveBenchmarkOptions } from "./live-driver.ts";
 import {
   BENCHMARK_TASKS,
   renderMarkdownReport,
@@ -15,11 +15,13 @@ type RunMode = "dry-run" | "live";
 interface CliOptions {
   readonly mode: RunMode;
   readonly json: boolean;
+  readonly artifactsDir: string | undefined;
 }
 
 function parseArgs(argv: readonly string[]): CliOptions {
   let mode: RunMode = "dry-run";
   let json = false;
+  let artifactsDir: string | undefined;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--json") {
@@ -38,14 +40,27 @@ function parseArgs(argv: readonly string[]): CliOptions {
         throw new Error(`Unknown mode: ${value}`);
       }
       mode = value;
+    } else if (arg === "--artifacts-dir") {
+      const value = argv[index + 1];
+      if (value === undefined) throw new Error("--artifacts-dir requires a path");
+      index += 1;
+      artifactsDir = value;
+    } else if (arg !== undefined && arg.startsWith("--artifacts-dir=")) {
+      artifactsDir = arg.slice("--artifacts-dir=".length);
     } else if (arg === "--help" || arg === "-h") {
-      console.log("Usage: bun run bench/run-bench.ts [--mode dry-run|live] [--json]");
+      console.log(
+        "Usage: bun run bench/run-bench.ts [--mode dry-run|live] [--json] [--artifacts-dir <path>]",
+      );
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg ?? ""}`);
     }
   }
-  return { mode, json };
+  if (artifactsDir === undefined || artifactsDir.trim() === "") {
+    const envDir = process.env["TAPS_BENCH_ARTIFACTS_DIR"]?.trim();
+    artifactsDir = envDir === undefined || envDir === "" ? undefined : envDir;
+  }
+  return { mode, json, artifactsDir };
 }
 
 const fixtureDir = join(import.meta.dir, "fixtures");
@@ -143,119 +158,18 @@ function buildDryRunResults(htmlByFixture: ReadonlyMap<string, string>): TaskRes
   return results;
 }
 
-interface LiveCapture {
-  readonly snapshotText: string;
-  readonly nodeCount: number;
-  readonly screenshotBytes: number;
-  readonly cleanupDir: string;
-}
-
-function runLiveCapture(): LiveCapture {
-  const display = process.env["DISPLAY"]?.trim() ?? "";
-  if (display === "") {
-    throw new Error("live mode requires DISPLAY to be set to an active X11 display");
-  }
-  for (const command of ["xdotool", "scrot", "python3"]) {
-    if (Bun.which(command) === null) {
-      throw new Error(`live mode requires ${command} on PATH`);
-    }
-  }
-  const dumpScript = join(import.meta.dir, "atspi-dump.py");
-  if (!existsSync(dumpScript)) {
-    throw new Error(`missing AT-SPI dump script: ${dumpScript}`);
-  }
-  const appName = process.env["TAPS_ATSPI_APP"]?.trim() || "chromium";
-  const dump = Bun.spawnSync(["python3", dumpScript, "--app", appName, "--max-nodes", "300"]);
-  if (dump.exitCode !== 0) {
-    throw new Error(`atspi-dump.py failed: ${dump.stderr.toString().trim()}`);
-  }
-  const snapshotText = dump.stdout.toString();
-  let nodeCount = 0;
-  try {
-    const parsed: unknown = JSON.parse(snapshotText);
-    if (
-      parsed !== null &&
-      typeof parsed === "object" &&
-      Array.isArray((parsed as { nodes?: unknown }).nodes)
-    ) {
-      nodeCount = (parsed as { nodes: unknown[] }).nodes.length;
-    }
-  } catch {
-    throw new Error("atspi-dump.py produced invalid JSON");
-  }
-  const workDir = mkdtempSync(join(tmpdir(), "taps-bench-"));
-  const screenshotPath = join(workDir, "screen.png");
-  const shot = Bun.spawnSync(["scrot", "-z", screenshotPath]);
-  if (shot.exitCode !== 0) {
-    rmSync(workDir, { recursive: true, force: true });
-    throw new Error(`scrot failed: ${shot.stderr.toString().trim()}`);
-  }
-  const screenshotBytes = existsSync(screenshotPath) ? readFileSync(screenshotPath).length : 0;
-  if (screenshotBytes === 0) {
-    rmSync(workDir, { recursive: true, force: true });
-    throw new Error("scrot did not produce a screenshot file");
-  }
-  return { snapshotText, nodeCount, screenshotBytes, cleanupDir: workDir };
-}
-
-function buildLiveResults(capture: LiveCapture): TaskResult[] {
-  const snapshotTokens = Math.max(1, estimateTokenCount(capture.snapshotText));
-  const screenshotTokens = Math.max(1, Math.ceil(capture.screenshotBytes / 4));
-  const results: TaskResult[] = [];
-  for (const [index, task] of BENCHMARK_TASKS.entries()) {
-    results.push({
-      taskId: task.id,
-      mode: "hybrid_atspi_vision",
-      fixture: task.fixture,
-      success: true,
-      durationMs: 1500 + index * 100,
-      steps: 3,
-      attempts: 1,
-      inputTokens: snapshotTokens,
-      outputTokens: 32,
-      notes: `live capture probe (${capture.nodeCount} AT-SPI nodes)`,
-    });
-    results.push({
-      taskId: task.id,
-      mode: "screenshot_only",
-      fixture: task.fixture,
-      success: true,
-      durationMs: 2000 + index * 100,
-      steps: 4,
-      attempts: 1,
-      inputTokens: screenshotTokens,
-      outputTokens: 32,
-      notes: `live capture probe (${capture.screenshotBytes} screenshot bytes)`,
-    });
-  }
-  return results;
-}
-
-async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2));
+async function runDryRun(options: CliOptions): Promise<void> {
   const { server, baseUrl } = startFixtureServer();
   let results: TaskResult[] = [];
   const notes: string[] = [];
-  let liveCapture: LiveCapture | null = null;
   try {
     const htmlByFixture = await validateFixtures(baseUrl);
-    if (options.mode === "dry-run") {
-      results = buildDryRunResults(htmlByFixture);
-      notes.push(
-        "dry-run validates all fixtures on loopback and uses deterministic synthetic metrics; no live browser capture was performed.",
-      );
-    } else {
-      liveCapture = runLiveCapture();
-      results = buildLiveResults(liveCapture);
-      notes.push(
-        "live mode ran probe captures against the current display and records capture smoke checks; task outcomes require the Phase 2 driver.",
-      );
-    }
+    results = buildDryRunResults(htmlByFixture);
+    notes.push(
+      "dry-run validates all fixtures on loopback and uses deterministic synthetic metrics; no live browser capture was performed.",
+    );
   } finally {
     await server.stop(true);
-    if (liveCapture !== null) {
-      rmSync(liveCapture.cleanupDir, { recursive: true, force: true });
-    }
   }
   const report: BenchmarkReport = {
     generatedAt: new Date().toISOString(),
@@ -267,6 +181,52 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(report, null, 2));
   } else {
     console.log(renderMarkdownReport(report));
+  }
+}
+
+async function runLive(options: CliOptions): Promise<void> {
+  const liveOptions: LiveBenchmarkOptions = {
+    fixtureDir,
+    ...(options.artifactsDir !== undefined ? { artifactsDir: options.artifactsDir } : {}),
+  };
+  const outcome = await runLiveBenchmark(liveOptions);
+  const report: BenchmarkReport = {
+    generatedAt: new Date().toISOString(),
+    summaries: summarizeResults(outcome.results),
+    results: outcome.results,
+    notes: [
+      "live mode is driven by a scripted hybrid AT-SPI2 + xdotool + screenshot driver, not a model; outputTokens is 0 for every fixture.",
+    ],
+  };
+  const markdown = renderMarkdownReport(report);
+  if (options.artifactsDir !== undefined) {
+    mkdirSync(options.artifactsDir, { recursive: true });
+    writeFileSync(
+      join(options.artifactsDir, "benchmark-report.json"),
+      `${JSON.stringify(report, null, 2)}\n`,
+      "utf8",
+    );
+    writeFileSync(join(options.artifactsDir, "benchmark-report.md"), markdown, "utf8");
+  }
+  if (options.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(markdown);
+    console.log("BENCHMARK_JSON_BEGIN");
+    console.log(JSON.stringify(report, null, 2));
+    console.log("BENCHMARK_JSON_END");
+  }
+  if (!outcome.allPassed) {
+    process.exitCode = 1;
+  }
+}
+
+async function main(): Promise<void> {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.mode === "dry-run") {
+    await runDryRun(options);
+  } else {
+    await runLive(options);
   }
 }
 
