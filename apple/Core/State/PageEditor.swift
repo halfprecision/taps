@@ -317,7 +317,7 @@ public final class PageEditor {
             finishSaved(record)
             return true
         case .conflictShown, .failed:
-            conflict = nil
+            self.conflict = nil
             problem = Self.useTheirsFailureText
             isSaving = false
             return false
