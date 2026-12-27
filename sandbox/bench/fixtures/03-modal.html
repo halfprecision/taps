@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Accessible Modal Dialog</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; max-width: 640px; }
+      .dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; align-items: center; justify-content: center; }
+      .dialog-backdrop[hidden] { display: none; }
+      .dialog-panel { background: #fff; padding: 20px; border-radius: 8px; width: 360px; max-width: 90vw; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
+      .dialog-panel h2 { margin-top: 0; }
+      .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+      label { display: block; margin-top: 10px; font-weight: 600; }
+      input { width: 100%; padding: 8px; box-sizing: border-box; margin-top: 4px; }
+      #modal-status { margin-top: 18px; padding: 10px; background: #f3f3f3; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Account action</h1>
+      <p>Use the button below to open a confirmation dialog.</p>
+      <button id="open-modal" type="button" aria-haspopup="dialog">Open confirmation dialog</button>
+      <output id="modal-status" role="status" aria-live="polite">No action yet.</output>
+    </main>
+
+    <div id="modal-backdrop" class="dialog-backdrop" hidden>
+      <div
+        id="confirm-dialog"
+        class="dialog-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dialog-title"
+        aria-describedby="dialog-description"
+      >
+        <h2 id="dialog-title">Confirm account update</h2>
+        <p id="dialog-description">Type the confirmation word to continue.</p>
+        <label for="confirmation-input">Confirmation text</label>
+        <input id="confirmation-input" type="text" autocomplete="off" />
+        <div class="actions">
+          <button id="cancel-modal" type="button">Cancel</button>
+          <button id="confirm-modal" type="button">Confirm update</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const backdrop = document.getElementById("modal-backdrop");
+      const dialog = document.getElementById("confirm-dialog");
+      const openButton = document.getElementById("open-modal");
+      const cancelButton = document.getElementById("cancel-modal");
+      const confirmButton = document.getElementById("confirm-modal");
+      const confirmationInput = document.getElementById("confirmation-input");
+      const status = document.getElementById("modal-status");
+
+      function openDialog() {
+        backdrop.hidden = false;
+        confirmationInput.focus();
+      }
+
+      function closeDialog() {
+        backdrop.hidden = true;
+        openButton.focus();
+      }
+
+      openButton.addEventListener("click", openDialog);
+      cancelButton.addEventListener("click", () => {
+        status.textContent = "Cancelled.";
+        closeDialog();
+      });
+      confirmButton.addEventListener("click", () => {
+        const text = confirmationInput.value.trim();
+        status.textContent = text ? "Confirmed: " + text : "Confirmation text was empty.";
+        confirmationInput.value = "";
+        closeDialog();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !backdrop.hidden) {
+          status.textContent = "Cancelled.";
+          closeDialog();
+        }
+      });
+      dialog.addEventListener("keydown", (event) => {
+        if (event.key !== "Tab") return;
+        if (event.shiftKey && document.activeElement === cancelButton) {
+          event.preventDefault();
+          confirmButton.focus();
+        } else if (!event.shiftKey && document.activeElement === confirmButton) {
+          event.preventDefault();
+          cancelButton.focus();
+        }
+      });
+    </script>
+  </body>
+</html>

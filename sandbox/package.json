@@ -1,0 +1,18 @@
+{
+  "name": "taps-sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint --deny-warnings controller bench test",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "controller": "bun run controller/index.ts",
+    "bench": "bun run bench/run-bench.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "oxlint": "^1.99.0",
+    "typescript": "^7.1.2"
+  }
+}

@@ -6,7 +6,7 @@ Taps is a lightweight personal assistant: a small TypeScript server on Bun with 
 
 - `server/` — TypeScript / Bun core server
 - `apple/` — SwiftUI multiplatform app (iOS, iPadOS, macOS)
-- `sandbox/` — on-demand browser and desktop sandbox
+- `sandbox/` — on-demand browser and desktop sandbox ([docs/SANDBOX.md](docs/SANDBOX.md))
 - `docs/` — architecture notes
 
 ## Status
