@@ -474,6 +474,20 @@ struct KeyStepView: View {
         )
     }
 
+    private var customKindBinding: Binding<String> {
+        Binding(
+            get: { model.customKind },
+            set: { model.customKind = $0 }
+        )
+    }
+
+    private var reasoningEffortBinding: Binding<ReasoningEffort?> {
+        Binding(
+            get: { model.reasoningEffort },
+            set: { model.reasoningEffort = $0 }
+        )
+    }
+
     private var preset: ProviderPreset? {
         if case .preset(let preset) = model.choice {
             return preset
@@ -550,6 +564,11 @@ struct KeyStepView: View {
             .urlFieldInput()
             .disabled(!isInteractionEnabled)
 
+            apiKindPicker
+            if model.effectiveKind == "openai-responses" {
+                reasoningEffortPicker
+            }
+
             keyFieldCard(prompt: "API key (optional)")
             Text("Kept on your server, not on this device.")
                 .font(TypeToken.secondary.font)
@@ -569,6 +588,42 @@ struct KeyStepView: View {
         }
     }
 
+    private var apiKindPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("API type")
+                .font(TypeToken.secondary.font)
+                .foregroundStyle(Palette.textSecondary.color)
+            Picker("API type", selection: customKindBinding) {
+                Text("Chat Completions").tag("chat-completions")
+                Text("OpenAI Responses").tag("openai-responses")
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .foregroundStyle(Palette.textPrimary.color)
+            .tint(Palette.textPrimary.color)
+            .disabled(!isInteractionEnabled)
+        }
+    }
+
+    private var reasoningEffortPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Reasoning effort")
+                .font(TypeToken.secondary.font)
+                .foregroundStyle(Palette.textSecondary.color)
+            Picker("Reasoning effort", selection: reasoningEffortBinding) {
+                Text("Default").tag(Optional<ReasoningEffort>.none)
+                ForEach(ReasoningEffort.allCases) { effort in
+                    Text(effort.displayName).tag(Optional(effort))
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .foregroundStyle(Palette.textPrimary.color)
+            .tint(Palette.textPrimary.color)
+            .disabled(!isInteractionEnabled)
+        }
+    }
+
     @ViewBuilder
     private func presetFields(_ preset: ProviderPreset) -> some View {
         if preset.needsKey {
@@ -580,6 +635,9 @@ struct KeyStepView: View {
             Text("Your server connects to it at this address.")
                 .font(TypeToken.secondary.font)
                 .foregroundStyle(Palette.textSecondary.color)
+        }
+        if preset.kind == "openai-responses" {
+            reasoningEffortPicker
         }
         advancedCard(preset)
     }

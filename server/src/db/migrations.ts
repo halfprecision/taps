@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -646,6 +646,40 @@ const VERSION_12: Migration = {
   },
 };
 
+const VERSION_13: Migration = {
+  version: 13,
+  up(db) {
+    // Nothing references managed_providers via foreign keys, so rebuilding it inside this transaction is safe.
+    db.run(`CREATE TABLE managed_providers_new (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('chat-completions','openai-responses','codex-cli','claude-cli','vibe-cli')),
+      name TEXT NOT NULL,
+      base_url TEXT,
+      api_key TEXT,
+      default_model TEXT,
+      reasoning_effort TEXT CHECK (reasoning_effort IS NULL OR reasoning_effort IN ('minimal','low','medium','high')),
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK ((kind IN ('chat-completions','openai-responses')) = (base_url IS NOT NULL)),
+      CHECK (kind IN ('chat-completions','openai-responses') OR api_key IS NULL),
+      CHECK (kind = 'openai-responses' OR reasoning_effort IS NULL)
+    ) STRICT`);
+    db.run(`INSERT INTO managed_providers_new (id, kind, name, base_url, api_key, default_model, reasoning_effort, enabled, created_at, updated_at)
+      SELECT id, kind, name, base_url, api_key, default_model, NULL, enabled, created_at, updated_at FROM managed_providers`);
+    db.run("DROP TABLE managed_providers");
+    db.run("ALTER TABLE managed_providers_new RENAME TO managed_providers");
+    db.run(`CREATE TABLE web_search_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      provider TEXT CHECK (provider IS NULL OR provider IN ('auto','duckduckgo','brave','tavily','searxng')),
+      brave_api_key TEXT,
+      tavily_api_key TEXT,
+      searxng_url TEXT,
+      updated_at TEXT NOT NULL
+    ) STRICT`);
+  },
+};
+
 export const MIGRATIONS: readonly Migration[] = [
   VERSION_1,
   VERSION_2,
@@ -659,6 +693,7 @@ export const MIGRATIONS: readonly Migration[] = [
   VERSION_10,
   VERSION_11,
   VERSION_12,
+  VERSION_13,
 ];
 
 function currentVersion(db: Database): number {

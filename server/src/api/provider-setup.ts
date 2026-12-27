@@ -11,7 +11,7 @@ import type { CliKind, DetectedProvider, ProviderDetector } from "../providers/d
 import type { ProviderManager } from "../providers/manager.ts";
 import type { ProviderModel } from "../providers/models.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
-import { OpenAIResponsesDriver } from "../providers/responses.ts";
+import { DEFAULT_OPENAI_BASE_URL, OpenAIResponsesDriver } from "../providers/responses.ts";
 import {
   ProviderError,
   type ProviderDriver,
@@ -28,6 +28,7 @@ import {
   readApiKey,
   readBaseUrl,
   readKind,
+  readReasoningEffort,
 } from "./providers.ts";
 import {
   expectObject,
@@ -47,6 +48,7 @@ export interface ProviderSetupDeps {
 }
 
 const CHAT_TEST_FIELDS = ["kind", "baseUrl", "apiKey", "model"] as const;
+const RESPONSES_TEST_FIELDS = ["kind", "baseUrl", "apiKey", "model", "reasoningEffort"] as const;
 const CLI_TEST_FIELDS = ["kind", "model"] as const;
 const PROVIDER_TEST_FIELDS = ["providerId", "apiKey", "baseUrl", "model"] as const;
 const MAX_CHECKS = 4;
@@ -219,29 +221,39 @@ function planForProvider(
   }
   const effectiveBaseUrl = overrideBaseUrl ?? row.baseUrl ?? "";
   const effectiveKey = overrideKey === undefined ? row.apiKey : overrideKey;
-  const driver = new ChatCompletionsDriver({
-    baseUrl: effectiveBaseUrl,
-    ...(effectiveKey === null ? {} : { apiKey: effectiveKey }),
-  });
+  const driver =
+    row.kind === "openai-responses"
+      ? new OpenAIResponsesDriver({
+          baseUrl: effectiveBaseUrl,
+          ...(effectiveKey === null ? {} : { apiKey: effectiveKey }),
+          ...(row.reasoningEffort === null ? {} : { reasoningEffort: row.reasoningEffort }),
+        })
+      : new ChatCompletionsDriver({
+          baseUrl: effectiveBaseUrl,
+          ...(effectiveKey === null ? {} : { apiKey: effectiveKey }),
+        });
   if (model === undefined) return { type: "chat-list", driver };
   return { type: "model", driver, model };
 }
 
 function planForKind(body: Record<string, unknown>, deps: ProviderSetupDeps): CheckPlan {
-  if (body["kind"] === "openai-responses") {
-    rejectUnknownFields(body, CHAT_TEST_FIELDS);
-    const baseUrl = readBaseUrl(body);
+  const kind = readKind(body);
+  if (kind === "openai-responses") {
+    rejectUnknownFields(body, RESPONSES_TEST_FIELDS);
+    const baseUrl = body["baseUrl"] === undefined ? DEFAULT_OPENAI_BASE_URL : readBaseUrl(body);
     const rawKey = body["apiKey"];
     const apiKey = rawKey === undefined || rawKey === null ? null : readApiKeyValue(rawKey);
     const model = readOptionalModel(body);
+    const rawEffort = body["reasoningEffort"];
+    const reasoningEffort = rawEffort === undefined ? null : readReasoningEffort(rawEffort);
     const driver = new OpenAIResponsesDriver({
       baseUrl,
       ...(apiKey === null ? {} : { apiKey }),
+      ...(reasoningEffort === null ? {} : { reasoningEffort }),
     });
     if (model === undefined) return { type: "chat-list", driver };
     return { type: "model", driver, model };
   }
-  const kind = readKind(body);
   if (kind === "chat-completions") {
     rejectUnknownFields(body, CHAT_TEST_FIELDS);
     const baseUrl = readBaseUrl(body);

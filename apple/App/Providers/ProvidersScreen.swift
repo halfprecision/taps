@@ -555,7 +555,7 @@ private struct ProviderDetailView: View {
     }
 
     private var isAPI: Bool {
-        draft.kind == "chat-completions"
+        draft.kind == "chat-completions" || draft.kind == "openai-responses"
     }
 
     private var savedKeyPreview: String? {
@@ -693,6 +693,9 @@ private struct ProviderDetailView: View {
                     addressField
                     keyField
                     defaultModelField
+                    if draft.supportsReasoningEffort {
+                        reasoningEffortField
+                    }
                 } else {
                     nameField
                     defaultModelField
@@ -784,6 +787,38 @@ private struct ProviderDetailView: View {
             .foregroundStyle(Palette.textPrimary.color)
             .providerFieldBox(background: Palette.surface)
             .plainFieldInput()
+        }
+    }
+
+    private var reasoningEffortBinding: Binding<ReasoningEffort?> {
+        Binding(
+            get: { draft.reasoningEffort },
+            set: { draft.reasoningEffort = $0 }
+        )
+    }
+
+    private var reasoningEffortField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Reasoning effort")
+                .font(TypeToken.secondary.font)
+                .foregroundStyle(Palette.textSecondary.color)
+            Picker("Reasoning effort", selection: reasoningEffortBinding) {
+                Text("Default").tag(Optional<ReasoningEffort>.none)
+                ForEach(ReasoningEffort.allCases) { effort in
+                    Text(effort.displayName).tag(Optional(effort))
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .foregroundStyle(Palette.textPrimary.color)
+            .tint(Palette.textPrimary.color)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Palette.surface.color,
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
         }
     }
 

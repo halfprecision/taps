@@ -186,7 +186,7 @@ describe("web config", () => {
     expect(timeoutError.message).not.toContain(tavilyPlanted);
   });
 
-  test("public config exposes provider availability without keys or private URLs", () => {
+  test("public config exposes provider availability and sources without keys", () => {
     const config: WebConfig = {
       searchProvider: "auto",
       braveApiKey: "secret-brave",
@@ -199,6 +199,7 @@ describe("web config", () => {
       search: {
         activeProvider: "searxng",
         configuredProvider: "auto",
+        provider: "auto",
         providers: {
           duckduckgo: { configured: true, requiresKey: false },
           brave: { configured: true, requiresKey: true },
@@ -206,6 +207,14 @@ describe("web config", () => {
           searxng: { configured: true, requiresKey: false },
         },
         timeoutSeconds: 20,
+        hasBraveApiKey: true,
+        hasTavilyApiKey: true,
+        braveApiKeySource: "env",
+        tavilyApiKeySource: "env",
+        searxngUrl: "http://10.0.0.9:8080",
+        searxngUrlSource: "env",
+        canManage: false,
+        requiresAdminToken: false,
       },
       fetch: {
         enabled: true,
@@ -217,7 +226,6 @@ describe("web config", () => {
     const serialized = JSON.stringify(publicConfig);
     expect(serialized).not.toContain("secret-brave");
     expect(serialized).not.toContain("secret-tavily");
-    expect(serialized).not.toContain("10.0.0.9");
   });
 });
 

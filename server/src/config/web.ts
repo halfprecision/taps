@@ -1,7 +1,10 @@
+import type { StoredWebSettings } from "../store/web-settings.ts";
 import { checkBaseUrl, ConfigError } from "./providers.ts";
 
 export type WebSearchProviderName = "duckduckgo" | "brave" | "tavily" | "searxng";
 export type ConfiguredWebSearchProvider = "auto" | WebSearchProviderName;
+
+export type WebSecretSource = "saved" | "env" | "none";
 
 export interface WebConfig {
   readonly searchProvider: ConfiguredWebSearchProvider;
@@ -11,10 +14,19 @@ export interface WebConfig {
   readonly timeoutSeconds: number;
 }
 
+export interface WebConfigMetadata {
+  readonly braveApiKeySource: WebSecretSource;
+  readonly tavilyApiKeySource: WebSecretSource;
+  readonly searxngUrlSource: WebSecretSource;
+  readonly canManage: boolean;
+  readonly requiresAdminToken: boolean;
+}
+
 export interface PublicWebConfig {
   readonly search: {
     readonly activeProvider: WebSearchProviderName;
     readonly configuredProvider: ConfiguredWebSearchProvider;
+    readonly provider: ConfiguredWebSearchProvider;
     readonly providers: {
       readonly duckduckgo: { readonly configured: true; readonly requiresKey: false };
       readonly brave: { readonly configured: boolean; readonly requiresKey: true };
@@ -22,6 +34,14 @@ export interface PublicWebConfig {
       readonly searxng: { readonly configured: boolean; readonly requiresKey: false };
     };
     readonly timeoutSeconds: number;
+    readonly hasBraveApiKey: boolean;
+    readonly hasTavilyApiKey: boolean;
+    readonly braveApiKeySource: WebSecretSource;
+    readonly tavilyApiKeySource: WebSecretSource;
+    readonly searxngUrl: string | null;
+    readonly searxngUrlSource: WebSecretSource;
+    readonly canManage: boolean;
+    readonly requiresAdminToken: boolean;
   };
   readonly fetch: {
     readonly enabled: true;
@@ -129,11 +149,53 @@ export function resolveActiveSearchProvider(config: WebConfig): WebSearchProvide
   return "duckduckgo";
 }
 
-export function toPublicWebConfig(config: WebConfig): PublicWebConfig {
+function sourceFor(savedValue: string | null, baseValue: string | undefined): WebSecretSource {
+  if (savedValue !== null) return "saved";
+  return baseValue !== undefined ? "env" : "none";
+}
+
+export function resolveEffectiveWebConfig(
+  base: WebConfig,
+  stored: StoredWebSettings | null,
+): {
+  readonly config: WebConfig;
+  readonly braveApiKeySource: WebSecretSource;
+  readonly tavilyApiKeySource: WebSecretSource;
+  readonly searxngUrlSource: WebSecretSource;
+} {
+  const savedBrave = stored?.braveApiKey ?? null;
+  const savedTavily = stored?.tavilyApiKey ?? null;
+  const savedSearxng = stored?.searxngUrl ?? null;
+  const braveApiKey = savedBrave ?? base.braveApiKey;
+  const tavilyApiKey = savedTavily ?? base.tavilyApiKey;
+  const searxngUrl = savedSearxng ?? base.searxngUrl;
+  return {
+    config: {
+      searchProvider: stored?.provider ?? base.searchProvider,
+      ...(braveApiKey === undefined ? {} : { braveApiKey }),
+      ...(tavilyApiKey === undefined ? {} : { tavilyApiKey }),
+      ...(searxngUrl === undefined ? {} : { searxngUrl }),
+      timeoutSeconds: base.timeoutSeconds,
+    },
+    braveApiKeySource: sourceFor(savedBrave, base.braveApiKey),
+    tavilyApiKeySource: sourceFor(savedTavily, base.tavilyApiKey),
+    searxngUrlSource: sourceFor(savedSearxng, base.searxngUrl),
+  };
+}
+
+export function toPublicWebConfig(config: WebConfig, metadata?: WebConfigMetadata): PublicWebConfig {
+  const resolved: WebConfigMetadata = metadata ?? {
+    braveApiKeySource: config.braveApiKey !== undefined ? "env" : "none",
+    tavilyApiKeySource: config.tavilyApiKey !== undefined ? "env" : "none",
+    searxngUrlSource: config.searxngUrl !== undefined ? "env" : "none",
+    canManage: false,
+    requiresAdminToken: false,
+  };
   return {
     search: {
       activeProvider: resolveActiveSearchProvider(config),
       configuredProvider: config.searchProvider,
+      provider: config.searchProvider,
       providers: {
         duckduckgo: { configured: true, requiresKey: false },
         brave: { configured: config.braveApiKey !== undefined, requiresKey: true },
@@ -141,6 +203,14 @@ export function toPublicWebConfig(config: WebConfig): PublicWebConfig {
         searxng: { configured: config.searxngUrl !== undefined, requiresKey: false },
       },
       timeoutSeconds: config.timeoutSeconds,
+      hasBraveApiKey: config.braveApiKey !== undefined,
+      hasTavilyApiKey: config.tavilyApiKey !== undefined,
+      braveApiKeySource: resolved.braveApiKeySource,
+      tavilyApiKeySource: resolved.tavilyApiKeySource,
+      searxngUrl: config.searxngUrl ?? null,
+      searxngUrlSource: resolved.searxngUrlSource,
+      canManage: resolved.canManage,
+      requiresAdminToken: resolved.requiresAdminToken,
     },
     fetch: {
       enabled: true,

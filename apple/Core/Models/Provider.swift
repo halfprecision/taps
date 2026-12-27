@@ -1,5 +1,29 @@
 import Foundation
 
+public enum ReasoningEffort: String, CaseIterable, Codable, Equatable, Sendable, Identifiable {
+    case minimal
+    case low
+    case medium
+    case high
+
+    public var id: String {
+        rawValue
+    }
+
+    public var displayName: String {
+        switch self {
+        case .minimal:
+            return "Minimal"
+        case .low:
+            return "Low"
+        case .medium:
+            return "Medium"
+        case .high:
+            return "High"
+        }
+    }
+}
+
 public struct Provider: Decodable, Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String?
@@ -12,6 +36,7 @@ public struct Provider: Decodable, Equatable, Sendable, Identifiable {
     public let apiKeyPreview: String?
     public let defaultModel: String?
     public let preset: String?
+    public let reasoningEffort: ReasoningEffort?
 
     public init(
         id: String,
@@ -24,7 +49,8 @@ public struct Provider: Decodable, Equatable, Sendable, Identifiable {
         hasApiKey: Bool? = nil,
         apiKeyPreview: String? = nil,
         defaultModel: String? = nil,
-        preset: String? = nil
+        preset: String? = nil,
+        reasoningEffort: ReasoningEffort? = nil
     ) {
         self.id = id
         self.name = name
@@ -37,6 +63,42 @@ public struct Provider: Decodable, Equatable, Sendable, Identifiable {
         self.apiKeyPreview = apiKeyPreview
         self.defaultModel = defaultModel
         self.preset = preset
+        self.reasoningEffort = reasoningEffort
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case kind
+        case available
+        case source
+        case enabled
+        case baseUrl
+        case hasApiKey
+        case apiKeyPreview
+        case defaultModel
+        case preset
+        case reasoningEffort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name)
+        self.kind = try container.decodeIfPresent(String.self, forKey: .kind)
+        self.available = try container.decodeIfPresent(Bool.self, forKey: .available)
+        self.source = try container.decodeIfPresent(String.self, forKey: .source)
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled)
+        self.baseUrl = try container.decodeIfPresent(String.self, forKey: .baseUrl)
+        self.hasApiKey = try container.decodeIfPresent(Bool.self, forKey: .hasApiKey)
+        self.apiKeyPreview = try container.decodeIfPresent(String.self, forKey: .apiKeyPreview)
+        self.defaultModel = try container.decodeIfPresent(String.self, forKey: .defaultModel)
+        self.preset = try container.decodeIfPresent(String.self, forKey: .preset)
+        if let raw = try? container.decode(String.self, forKey: .reasoningEffort) {
+            self.reasoningEffort = ReasoningEffort(rawValue: raw)
+        } else {
+            self.reasoningEffort = nil
+        }
     }
 
     public var displayName: String {
@@ -51,7 +113,11 @@ public struct Provider: Decodable, Equatable, Sendable, Identifiable {
     }
 
     public var usesAPI: Bool {
-        kind == "chat-completions"
+        kind == "chat-completions" || kind == "openai-responses"
+    }
+
+    public var supportsReasoningEffort: Bool {
+        kind == "openai-responses"
     }
 
     public var pickerLabel: String {
@@ -131,19 +197,22 @@ public struct ProviderCreate: Encodable, Equatable, Sendable {
     public var baseUrl: String?
     public var apiKey: String?
     public var defaultModel: String?
+    public var reasoningEffort: ReasoningEffort?
 
     public init(
         kind: String,
         name: String? = nil,
         baseUrl: String? = nil,
         apiKey: String? = nil,
-        defaultModel: String? = nil
+        defaultModel: String? = nil,
+        reasoningEffort: ReasoningEffort? = nil
     ) {
         self.kind = kind
         self.name = name
         self.baseUrl = baseUrl
         self.apiKey = apiKey
         self.defaultModel = defaultModel
+        self.reasoningEffort = reasoningEffort
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -152,6 +221,7 @@ public struct ProviderCreate: Encodable, Equatable, Sendable {
         case baseUrl
         case apiKey
         case defaultModel
+        case reasoningEffort
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -169,6 +239,9 @@ public struct ProviderCreate: Encodable, Equatable, Sendable {
         if let defaultModel {
             try container.encode(defaultModel, forKey: .defaultModel)
         }
+        if let reasoningEffort {
+            try container.encode(reasoningEffort.rawValue, forKey: .reasoningEffort)
+        }
     }
 }
 
@@ -179,28 +252,42 @@ public struct ProviderPatch: Encodable, Equatable, Sendable {
         case remove
     }
 
+    public enum ReasoningEffortChange: Equatable, Sendable {
+        case keep
+        case set(ReasoningEffort)
+        case remove
+    }
+
     public var name: String?
     public var baseUrl: String?
     public var enabled: Bool?
     public var apiKey: Change
     public var defaultModel: Change
+    public var reasoningEffort: ReasoningEffortChange
 
     public init(
         name: String? = nil,
         baseUrl: String? = nil,
         enabled: Bool? = nil,
         apiKey: Change = .keep,
-        defaultModel: Change = .keep
+        defaultModel: Change = .keep,
+        reasoningEffort: ReasoningEffortChange = .keep
     ) {
         self.name = name
         self.baseUrl = baseUrl
         self.enabled = enabled
         self.apiKey = apiKey
         self.defaultModel = defaultModel
+        self.reasoningEffort = reasoningEffort
     }
 
     public var isEmpty: Bool {
-        name == nil && baseUrl == nil && enabled == nil && apiKey == .keep && defaultModel == .keep
+        name == nil
+            && baseUrl == nil
+            && enabled == nil
+            && apiKey == .keep
+            && defaultModel == .keep
+            && reasoningEffort == .keep
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -209,6 +296,7 @@ public struct ProviderPatch: Encodable, Equatable, Sendable {
         case enabled
         case apiKey
         case defaultModel
+        case reasoningEffort
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -238,6 +326,14 @@ public struct ProviderPatch: Encodable, Equatable, Sendable {
         case .remove:
             try container.encodeNil(forKey: .defaultModel)
         }
+        switch reasoningEffort {
+        case .keep:
+            break
+        case .set(let value):
+            try container.encode(value.rawValue, forKey: .reasoningEffort)
+        case .remove:
+            try container.encodeNil(forKey: .reasoningEffort)
+        }
     }
 }
 
@@ -249,6 +345,7 @@ public struct ProviderDraft: Equatable, Sendable {
     public var removesKey: Bool
     public var defaultModel: String
     public var enabled: Bool
+    public var reasoningEffort: ReasoningEffort?
 
     public init() {
         self.kind = "chat-completions"
@@ -258,6 +355,7 @@ public struct ProviderDraft: Equatable, Sendable {
         self.removesKey = false
         self.defaultModel = ""
         self.enabled = true
+        self.reasoningEffort = nil
     }
 
     public init(provider: Provider) {
@@ -268,10 +366,15 @@ public struct ProviderDraft: Equatable, Sendable {
         self.removesKey = false
         self.defaultModel = provider.defaultModel ?? ""
         self.enabled = provider.enabled ?? true
+        self.reasoningEffort = provider.reasoningEffort
     }
 
     private var isAPI: Bool {
-        kind == "chat-completions"
+        kind == "chat-completions" || kind == "openai-responses"
+    }
+
+    public var supportsReasoningEffort: Bool {
+        kind == "openai-responses"
     }
 
     private var trimmedName: String {
@@ -305,11 +408,12 @@ public struct ProviderDraft: Equatable, Sendable {
         let modelValue = trimmedDefaultModel.isEmpty ? nil : trimmedDefaultModel
         if isAPI {
             return ProviderCreate(
-                kind: "chat-completions",
+                kind: kind,
                 name: nameValue,
                 baseUrl: trimmedBaseUrl.isEmpty ? nil : trimmedBaseUrl,
                 apiKey: trimmedApiKey.isEmpty ? nil : trimmedApiKey,
-                defaultModel: modelValue
+                defaultModel: modelValue,
+                reasoningEffort: supportsReasoningEffort ? reasoningEffort : nil
             )
         }
         return ProviderCreate(
@@ -334,6 +438,16 @@ public struct ProviderDraft: Equatable, Sendable {
                 patch.apiKey = .remove
             } else if !trimmedApiKey.isEmpty {
                 patch.apiKey = .set(trimmedApiKey)
+            }
+        }
+        if supportsReasoningEffort {
+            let existingEffort = provider.reasoningEffort
+            if let effort = reasoningEffort {
+                if effort != existingEffort {
+                    patch.reasoningEffort = .set(effort)
+                }
+            } else if existingEffort != nil {
+                patch.reasoningEffort = .remove
             }
         }
         let existingModel = provider.defaultModel ?? ""

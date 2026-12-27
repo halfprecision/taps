@@ -4,6 +4,7 @@ import { findCommand } from "../providers/cli/process.ts";
 import { isCliKind, type ProviderManager } from "../providers/manager.ts";
 import { listPresets } from "../providers/presets.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
+import { DEFAULT_OPENAI_BASE_URL, type ReasoningEffort } from "../providers/responses.ts";
 import type { ProviderInfo } from "../providers/types.ts";
 import * as store from "../store/providers.ts";
 import type { TaskRunner } from "../tasks/runner.ts";
@@ -25,12 +26,37 @@ export interface ProviderRouteDeps {
   readonly tasks: Pick<TaskRunner, "usesProvider">;
 }
 
-const KINDS: readonly ManagedProviderKind[] = ["chat-completions", "codex-cli", "claude-cli", "vibe-cli"];
+const KINDS: readonly ManagedProviderKind[] = [
+  "chat-completions",
+  "openai-responses",
+  "codex-cli",
+  "claude-cli",
+  "vibe-cli",
+];
 const CLI_KINDS = ["codex-cli", "claude-cli", "vibe-cli"] as const;
 const CHAT_CREATE_FIELDS = ["kind", "name", "baseUrl", "apiKey", "defaultModel", "enabled"] as const;
+const RESPONSES_CREATE_FIELDS = [
+  "kind",
+  "name",
+  "baseUrl",
+  "apiKey",
+  "defaultModel",
+  "enabled",
+  "reasoningEffort",
+] as const;
 const CLI_CREATE_FIELDS = ["kind", "name", "defaultModel", "enabled"] as const;
 const CHAT_PATCH_FIELDS = ["name", "baseUrl", "apiKey", "defaultModel", "enabled"] as const;
+const RESPONSES_PATCH_FIELDS = [
+  "name",
+  "baseUrl",
+  "apiKey",
+  "defaultModel",
+  "enabled",
+  "reasoningEffort",
+] as const;
 const CLI_PATCH_FIELDS = ["name", "defaultModel", "enabled"] as const;
+const KIND_ERROR_MESSAGE =
+  "Field \"kind\" must be chat-completions, openai-responses, codex-cli, claude-cli or vibe-cli.";
 const MAX_STORED_PROVIDERS = 32;
 
 interface DescribedProvider {
@@ -59,10 +85,13 @@ function managedEntry(row: ManagedProvider, info: DescribedProvider, preset: str
     enabled: row.enabled,
     defaultModel: row.defaultModel,
   };
-  if (row.kind === "chat-completions") {
+  if (row.kind === "chat-completions" || row.kind === "openai-responses") {
     entry["baseUrl"] = row.baseUrl ?? "";
     entry["hasApiKey"] = row.apiKey !== null;
     entry["apiKeyPreview"] = previewKey(row.apiKey);
+  }
+  if (row.kind === "openai-responses") {
+    entry["reasoningEffort"] = row.reasoningEffort;
   }
   return entry;
 }
@@ -101,14 +130,16 @@ export function listProvidersResponse(deps: ProviderRouteDeps): Response {
 export function readKind(body: Record<string, unknown>): ManagedProviderKind {
   const raw = body["kind"];
   if (raw === undefined) throw invalidRequest('Field "kind" is required.');
-  if (typeof raw !== "string") {
-    throw invalidRequest("Field \"kind\" must be chat-completions, codex-cli, claude-cli or vibe-cli.");
-  }
+  if (typeof raw !== "string") throw invalidRequest(KIND_ERROR_MESSAGE);
   const kind = KINDS.find((candidate) => candidate === raw);
-  if (kind === undefined) {
-    throw invalidRequest("Field \"kind\" must be chat-completions, codex-cli, claude-cli or vibe-cli.");
-  }
+  if (kind === undefined) throw invalidRequest(KIND_ERROR_MESSAGE);
   return kind;
+}
+
+export function readReasoningEffort(raw: unknown): ReasoningEffort | null {
+  if (raw === null) return null;
+  if (raw === "minimal" || raw === "low" || raw === "medium" || raw === "high") return raw;
+  throw invalidRequest('Field "reasoningEffort" must be minimal, low, medium, high or null.');
 }
 
 export function readBaseUrl(body: Record<string, unknown>): string {
@@ -161,21 +192,29 @@ export async function createProvider(request: Request, deps: ProviderRouteDeps):
   const body = expectObject(await readJsonBody(request));
   const kind = readKind(body);
   const cli = isCliKind(kind);
-  rejectUnknownFields(body, cli ? CLI_CREATE_FIELDS : CHAT_CREATE_FIELDS);
+  const responses = kind === "openai-responses";
+  rejectUnknownFields(
+    body,
+    cli ? CLI_CREATE_FIELDS : responses ? RESPONSES_CREATE_FIELDS : CHAT_CREATE_FIELDS,
+  );
 
   let name: string;
   let baseUrl: string | null = null;
   let apiKey: string | null = null;
   let defaultModel: string | null;
+  let reasoningEffort: ReasoningEffort | null = null;
   if (cli) {
     name = readOptionalString(body, "name", 1, 100) ?? DEFAULT_NAMES[kind];
     defaultModel = readOptionalModelForCreate(body);
   } else {
     name = readRequiredString(body, "name", 1, 100);
-    baseUrl = readBaseUrl(body);
+    baseUrl = responses && body["baseUrl"] === undefined ? DEFAULT_OPENAI_BASE_URL : readBaseUrl(body);
     const rawKey = body["apiKey"];
     apiKey = rawKey === undefined || rawKey === null ? null : readApiKey(rawKey);
     defaultModel = readOptionalModelForCreate(body);
+    if (responses && body["reasoningEffort"] !== undefined) {
+      reasoningEffort = readReasoningEffort(body["reasoningEffort"]);
+    }
   }
   const enabled = readOptionalBoolean(body, "enabled") ?? true;
 
@@ -195,7 +234,16 @@ export async function createProvider(request: Request, deps: ProviderRouteDeps):
   }
 
   const id = deps.manager.idFor(kind, name);
-  const row = store.insertProvider(deps.db, { id, kind, name, baseUrl, apiKey, defaultModel, enabled });
+  const row = store.insertProvider(deps.db, {
+    id,
+    kind,
+    name,
+    baseUrl,
+    apiKey,
+    defaultModel,
+    reasoningEffort,
+    enabled,
+  });
   deps.manager.apply(row);
   return Response.json({ provider: responseFor(deps.registry, row) }, { status: 201 });
 }
@@ -210,7 +258,8 @@ export async function updateProvider(request: Request, id: string, deps: Provide
   const existing = store.getProvider(deps.db, id);
   if (existing === null) throw notFound();
   const cli = isCliKind(existing.kind);
-  const fields = cli ? CLI_PATCH_FIELDS : CHAT_PATCH_FIELDS;
+  const responses = existing.kind === "openai-responses";
+  const fields = cli ? CLI_PATCH_FIELDS : responses ? RESPONSES_PATCH_FIELDS : CHAT_PATCH_FIELDS;
   rejectUnknownFields(body, fields);
   if (fields.every((field) => body[field] === undefined)) {
     throw invalidRequest("Provide at least one field to update.");
@@ -246,6 +295,9 @@ export async function updateProvider(request: Request, id: string, deps: Provide
         "api_key_required",
         "Enter the API key again when you change the server of a provider.",
       );
+    }
+    if (responses && body["reasoningEffort"] !== undefined) {
+      patch.reasoningEffort = readReasoningEffort(body["reasoningEffort"]);
     }
   }
   if (cli && patch.enabled === true && !deps.manager.cliAllowed) {

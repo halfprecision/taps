@@ -29,12 +29,14 @@ const TASK_COLUMNS_BEFORE_V10 =
   "id, bot_id, chat_id, title, prompt, status, summary, result, error_code, error_message, created_at, updated_at, started_at, completed_at";
 const MEMORY_COLUMNS_BEFORE_V11 =
   "num, id, bot_id, path, title, body, created_at, updated_at";
+const PROVIDER_COLUMNS_BEFORE_V13 =
+  "id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at";
 
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(12);
-    expect(migrationRows(db)).toEqual([12]);
+    expect(schemaVersion(db)).toBe(13);
+    expect(migrationRows(db)).toEqual([13]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
@@ -52,8 +54,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
-      expect(migrationRows(db)).toEqual([1, 12]);
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([1, 13]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -68,7 +70,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([12]);
+      expect(migrationRows(second)).toEqual([13]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -227,7 +229,7 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
+      expect(schemaVersion(db)).toBe(13);
       expect(tableExists(db, "tasks")).toBe(true);
       expect(tableExists(db, "task_events")).toBe(true);
       expect(db.query("SELECT * FROM bots").all()).toEqual([
@@ -368,8 +370,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
-      expect(migrationRows(db)).toEqual([4, 12]);
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([4, 13]);
       expect(tableExists(db, "managed_providers")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -463,7 +465,13 @@ describe("migrate", () => {
       ]);
       const tables = ["bots", "chats", "turns", "messages", "message_blocks", "memory_nodes", "task_events", "managed_providers", "attachments"];
       const columnsFor = (table: string): string =>
-        table === "tasks" ? TASK_COLUMNS_BEFORE_V10 : table === "memory_nodes" ? MEMORY_COLUMNS_BEFORE_V11 : "*";
+        table === "tasks"
+          ? TASK_COLUMNS_BEFORE_V10
+          : table === "memory_nodes"
+            ? MEMORY_COLUMNS_BEFORE_V11
+            : table === "managed_providers"
+              ? PROVIDER_COLUMNS_BEFORE_V13
+              : "*";
       const taskSnapshot = (db: Database) =>
         db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks ORDER BY rowid`).all();
       const before: Record<string, unknown[]> = Object.fromEntries(
@@ -473,8 +481,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
-      expect(migrationRows(db)).toEqual([6, 12]);
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([6, 13]);
       for (const table of tables) {
         expect(db.query(`SELECT ${columnsFor(table)} FROM ${table} ORDER BY rowid`).all(), table).toEqual(before[table] ?? []);
       }
@@ -662,16 +670,19 @@ describe("migration version 6", () => {
         hand.run(insertProvider, ["api", "chat-completions", "API", "https://example.com/v1", "placeholder", "m1", 1, now, now]);
         hand.run(insertProvider, ["cli", "codex-cli", "CLI", null, null, null, 0, now, now]);
       }
-      const providersBefore = from >= 5 ? hand.query("SELECT * FROM managed_providers ORDER BY id").all() : [];
+      const providersBefore =
+        from >= 5 ? hand.query(`SELECT ${PROVIDER_COLUMNS_BEFORE_V13} FROM managed_providers ORDER BY id`).all() : [];
       expect(providersBefore).toHaveLength(from >= 5 ? 2 : 0);
       const tasksBefore = hand.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all();
       const eventsBefore = hand.query("SELECT * FROM task_events").all();
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
-      expect(migrationRows(db)).toEqual([from, 12]);
-      expect(db.query("SELECT * FROM managed_providers ORDER BY id").all()).toEqual(providersBefore);
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([from, 13]);
+      expect(db.query(`SELECT ${PROVIDER_COLUMNS_BEFORE_V13} FROM managed_providers ORDER BY id`).all()).toEqual(
+        providersBefore,
+      );
       expect(db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all()).toEqual(tasksBefore);
       expect(db.query("SELECT * FROM task_events").all()).toEqual(eventsBefore);
       const rows = db
@@ -838,7 +849,7 @@ describe("migration version 8", () => {
         blocks: hand.query("SELECT * FROM message_blocks ORDER BY position").all(),
         tasks: hand.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         taskEvents: hand.query("SELECT * FROM task_events").all(),
-        providers: hand.query("SELECT * FROM managed_providers").all(),
+        providers: hand.query(`SELECT ${PROVIDER_COLUMNS_BEFORE_V13} FROM managed_providers`).all(),
         attachments: hand.query("SELECT * FROM attachments").all(),
         pages: hand.query("SELECT * FROM pages").all(),
         revisions: hand.query("SELECT * FROM page_revisions").all(),
@@ -846,8 +857,8 @@ describe("migration version 8", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
-      expect(migrationRows(db)).toEqual([7, 12]);
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([7, 13]);
       expect(tableExists(db, "mcp_connectors")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -857,7 +868,7 @@ describe("migration version 8", () => {
         blocks: db.query("SELECT * FROM message_blocks ORDER BY position").all(),
         tasks: db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all(),
         taskEvents: db.query("SELECT * FROM task_events").all(),
-        providers: db.query("SELECT * FROM managed_providers").all(),
+        providers: db.query(`SELECT ${PROVIDER_COLUMNS_BEFORE_V13} FROM managed_providers`).all(),
         attachments: db.query("SELECT * FROM attachments").all(),
         pages: db.query("SELECT * FROM pages").all(),
         revisions: db.query("SELECT * FROM page_revisions").all(),
@@ -967,8 +978,8 @@ describe("migration version 9", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
-      expect(migrationRows(db)).toEqual([8, 12]);
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([8, 13]);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
         chats: db.query("SELECT * FROM chats").all(),
@@ -1194,8 +1205,8 @@ describe("migration version 10", () => {
 
       const db = openDatabase(path);
       try {
-        expect(schemaVersion(db)).toBe(12);
-        expect(migrationRows(db)).toEqual([9, 12]);
+        expect(schemaVersion(db)).toBe(13);
+        expect(migrationRows(db)).toEqual([9, 13]);
         expect({
           bots: db.query("SELECT * FROM bots ORDER BY id").all(),
           chats: db.query("SELECT * FROM chats ORDER BY id").all(),
@@ -1345,8 +1356,8 @@ describe("migration version 10", () => {
 describe("migration version 11", () => {
   test("fresh database creates schema v11 tables, memory columns and indexes", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(12);
-    expect(migrationRows(db)).toEqual([12]);
+    expect(schemaVersion(db)).toBe(13);
+    expect(migrationRows(db)).toEqual([13]);
     expect(tableExists(db, "memory_settings")).toBe(true);
     expect(tableExists(db, "memory_processed_messages")).toBe(true);
     expect(tableExists(db, "memory_forgotten")).toBe(true);
@@ -1433,8 +1444,8 @@ describe("migration version 11", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(12);
-      expect(migrationRows(db)).toEqual([10, 12]);
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([10, 13]);
       expect(
         db
           .query<{ message_id: string; bot_id: string; chat_id: string; status: string; attempts: number }, []>(
@@ -1798,8 +1809,8 @@ describe("migration version 12", () => {
 
   test("fresh database creates all search indexes with secure-delete and passes integrity checks", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(12);
-    expect(migrationRows(db)).toEqual([12]);
+    expect(schemaVersion(db)).toBe(13);
+    expect(migrationRows(db)).toEqual([13]);
     expectSecureDeletesAndIntegrity(db);
     db.close();
   });
@@ -1945,8 +1956,8 @@ describe("migration version 12", () => {
 
       const db = openDatabase(path);
       try {
-        expect(schemaVersion(db)).toBe(12);
-        expect(migrationRows(db)).toEqual([11, 12]);
+        expect(schemaVersion(db)).toBe(13);
+        expect(migrationRows(db)).toEqual([11, 13]);
         expect(snapshot(db)).toEqual(before);
         expectSecureDeletesAndIntegrity(db);
 
@@ -1971,6 +1982,313 @@ describe("migration version 12", () => {
         expect(found("Vaultbackfill")).toEqual([]);
         expect(db.query("SELECT * FROM vault_items").all()).toHaveLength(1);
         expect(db.query("SELECT * FROM message_blocks").all()).toHaveLength(4);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("migration version 13", () => {
+  const FTS_TABLES = [
+    "chats_fts",
+    "pages_fts",
+    "tasks_fts",
+    "message_blocks_fts",
+    "memory_nodes_fts",
+  ] as const;
+
+  function expectFtsIntegrity(db: Database): void {
+    for (const table of FTS_TABLES) {
+      expect(tableExists(db, table), table).toBe(true);
+      expect(() => db.run(`INSERT INTO ${table} (${table}) VALUES ('integrity-check')`), table).not.toThrow();
+    }
+  }
+
+  test("fresh database stores openai-responses providers and singleton web settings with checks", () => {
+    const db = openDatabase(":memory:");
+    try {
+      expect(schemaVersion(db)).toBe(13);
+      expect(migrationRows(db)).toEqual([13]);
+      const now = "2025-09-01T00:00:00.000Z";
+      const insertProvider = (
+        id: string,
+        kind: string,
+        baseUrl: string | null,
+        apiKey: string | null,
+        reasoningEffort: string | null,
+      ): void => {
+        db.run(
+          `INSERT INTO managed_providers
+             (id, kind, name, base_url, api_key, default_model, reasoning_effort, enabled, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)`,
+          [id, kind, id, baseUrl, apiKey, reasoningEffort, now, now],
+        );
+      };
+      insertProvider("responses-min", "openai-responses", "https://api.example.com/v1", "key", "minimal");
+      insertProvider("responses-low", "openai-responses", "https://api.example.com/v1", null, "low");
+      insertProvider("responses-medium", "openai-responses", "https://api.example.com/v1", "key", "medium");
+      insertProvider("responses-high", "openai-responses", "https://api.example.com/v1", "key", "high");
+      insertProvider("responses-default", "openai-responses", "https://api.example.com/v1", null, null);
+      insertProvider("chat", "chat-completions", "https://api.example.com/v1", "key", null);
+      insertProvider("codex", "codex-cli", null, null, null);
+
+      expect(() =>
+        insertProvider("bad-effort", "openai-responses", "https://api.example.com/v1", null, "extreme"),
+      ).toThrow();
+      expect(() =>
+        insertProvider("chat-effort", "chat-completions", "https://api.example.com/v1", null, "low"),
+      ).toThrow();
+      expect(() => insertProvider("codex-effort", "codex-cli", null, null, "low")).toThrow();
+      expect(() => insertProvider("responses-no-url", "openai-responses", null, null, null)).toThrow();
+      expect(() => insertProvider("chat-no-url", "chat-completions", null, null, null)).toThrow();
+      expect(() => insertProvider("codex-key", "codex-cli", null, "key", null)).toThrow();
+      expect(() => insertProvider("unknown-kind", "other", "https://api.example.com/v1", null, null)).toThrow();
+
+      db.run(
+        `INSERT INTO web_search_settings (id, provider, brave_api_key, tavily_api_key, searxng_url, updated_at)
+         VALUES (1, 'auto', NULL, NULL, NULL, ?)`,
+        [now],
+      );
+      expect(() =>
+        db.run(
+          `INSERT INTO web_search_settings (id, provider, updated_at) VALUES (2, 'brave', ?)`,
+          [now],
+        ),
+      ).toThrow();
+      expect(() => db.run("UPDATE web_search_settings SET provider = 'google' WHERE id = 1")).toThrow();
+      for (const provider of ["auto", "duckduckgo", "brave", "tavily", "searxng", null]) {
+        db.run("UPDATE web_search_settings SET provider = ? WHERE id = 1", [provider]);
+        expect(db.query<{ provider: string | null }, []>("SELECT provider FROM web_search_settings").get()).toEqual({
+          provider,
+        });
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  test("upgrades a version 12 file preserving every row, keeping providers and adding empty web settings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run("PRAGMA foreign_keys = ON");
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.filter((item) => item.version <= 12)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (12)");
+      const now = "2025-10-11T12:13:14.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_v12", "Bot", "Be kind.", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_v12", "bot_v12", "Old chat", now, now],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn_v12", "chat_v12", "completed", "mock", "m", now, now],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_v12", "chat_v12", "turn_v12", 1, "user", "visible", "complete", now, now],
+      );
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_v12",
+        0,
+        "text",
+        JSON.stringify({ text: "hello v12" }),
+      ]);
+      hand.run(
+        `INSERT INTO pages (id, bot_id, chat_id, title, summary, content_type, content, version, created_at, updated_at)
+         VALUES ('page_v12', 'bot_v12', 'chat_v12', 'Page', '', 'markdown', 'body', 1, ?, ?)`,
+        [now, now],
+      );
+      hand.run(
+        `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+         VALUES ('page_v12', 1, 'Page', '', 'markdown', 'body', 'user', ?)`,
+        [now],
+      );
+      hand.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at)
+         VALUES ('task_v12', 'bot_v12', 'chat_v12', 'Task', 'Do it.', 'queued', ?, ?)`,
+        [now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_v12",
+        "created",
+        "Kept.",
+        now,
+      ]);
+      hand.run(
+        `INSERT INTO routines
+           (id, bot_id, title, prompt, schedule_type, interval_minutes, time_zone, enabled, next_run_at, created_at, updated_at)
+         VALUES ('routine_v12', 'bot_v12', 'Routine', 'Do it.', 'interval', 30, 'UTC', 1, ?, ?, ?)`,
+        [now, now, now],
+      );
+      hand.run(
+        `INSERT INTO routine_runs
+           (id, routine_id, task_id, trigger, status, scheduled_for, summary, started_at, completed_at)
+         VALUES ('run_v12', 'routine_v12', 'task_v12', 'scheduled', 'completed', ?, 'Done.', ?, ?)`,
+        [now, now, now],
+      );
+      hand.run(
+        `INSERT INTO memory_nodes (id, bot_id, path, title, body, created_at, updated_at)
+         VALUES ('mem_v12', 'bot_v12', 'notes', 'Memory', 'Kept fact.', ?, ?)`,
+        [now, now],
+      );
+      hand.run("INSERT INTO memory_settings (scope_key, updated_at) VALUES ('global', ?)", [now]);
+      hand.run(
+        `INSERT INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at)
+         VALUES ('msg_v12', 'bot_v12', 'chat_v12', 'processed', 1, ?)`,
+        [now],
+      );
+      hand.run(
+        `INSERT INTO memory_forgotten (bot_id, scope_key, fingerprint, forgotten_at)
+         VALUES (NULL, 'global', 'fp_v12', ?)`,
+        [now],
+      );
+      hand.run(
+        "INSERT INTO vault_items (id, name, ciphertext, nonce, key_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["vault_v12", "Vault", new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6]), "key1", now, now],
+      );
+      hand.run(
+        `INSERT INTO attachments
+           (id, chat_id, message_id, filename, mime_type, size_bytes, sha256, storage_path, created_at)
+         VALUES ('att_v12', 'chat_v12', 'msg_v12', 'notes.txt', 'text/plain', 5, 'abc', 'storage-v12', ?)`,
+        [now],
+      );
+      hand.run(
+        `INSERT INTO approvals (
+          id, bot_id, chat_id, task_id, turn_id, origin, kind, title, detail,
+          facts_json, facts_cut, options_json, recommended_option_id, selected_option_id, action_label, risk,
+          connector_id, connector_name, tool_name, arguments_json, connection_hash,
+          call_id, call_name, call_arguments, status, execution, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "approval_v12",
+          "bot_v12",
+          "chat_v12",
+          "task_v12",
+          null,
+          "task",
+          "choice",
+          "Which?",
+          "",
+          "[]",
+          0,
+          "[]",
+          null,
+          null,
+          "Choose",
+          "normal",
+          null,
+          null,
+          null,
+          null,
+          null,
+          "call_v12",
+          "tool",
+          "{}",
+          "pending",
+          "none",
+          now,
+          "2025-10-12T12:13:14.000Z",
+        ],
+      );
+      hand.run(
+        "INSERT INTO task_checkpoints (task_id, approval_id, state_json, updated_at) VALUES (?, ?, ?, ?)",
+        ["task_v12", "approval_v12", "{}", now],
+      );
+      hand.run(
+        `INSERT INTO mcp_connectors
+           (id, name, transport, url, headers_json, enabled, approval, created_at, updated_at)
+         VALUES ('conn_v12', 'Connector', 'streamable-http', 'https://example.com/mcp', '{}', 1, 'always', ?, ?)`,
+        [now, now],
+      );
+      hand.run(
+        "INSERT INTO config_connector_settings (connector_id, approval, updated_at) VALUES (?, ?, ?)",
+        ["conn_v12", "never", now],
+      );
+      hand.run(
+        `INSERT INTO managed_providers
+           (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at)
+         VALUES ('api_v12', 'chat-completions', 'API', 'https://example.com/v1', 'placeholder', 'm', 1, ?, ?)`,
+        [now, now],
+      );
+      hand.run(
+        `INSERT INTO managed_providers
+           (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at)
+         VALUES ('cli_v12', 'codex-cli', 'CLI', NULL, NULL, NULL, 0, ?, ?)`,
+        [now, now],
+      );
+      const providerQuery =
+        "SELECT id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at FROM managed_providers ORDER BY id";
+      const tables = [
+        "bots",
+        "chats",
+        "turns",
+        "messages",
+        "message_blocks",
+        "pages",
+        "page_revisions",
+        "tasks",
+        "task_events",
+        "routines",
+        "routine_runs",
+        "memory_nodes",
+        "memory_settings",
+        "memory_processed_messages",
+        "memory_forgotten",
+        "vault_items",
+        "attachments",
+        "approvals",
+        "task_checkpoints",
+        "mcp_connectors",
+        "config_connector_settings",
+      ];
+      const snapshot = (db: Database): Record<string, unknown[]> =>
+        Object.fromEntries(
+          tables.map((table) => [
+            table,
+            table === "vault_items"
+              ? db
+                  .query(
+                    "SELECT id, name, hex(ciphertext) AS ciphertext, hex(nonce) AS nonce, key_id, created_at, updated_at FROM vault_items ORDER BY id",
+                  )
+                  .all()
+              : db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+          ]),
+        );
+      const before = snapshot(hand);
+      const providersBefore = hand.query(providerQuery).all();
+      hand.close();
+
+      const db = openDatabase(path);
+      try {
+        expect(schemaVersion(db)).toBe(13);
+        expect(migrationRows(db)).toEqual([12, 13]);
+        expect(snapshot(db)).toEqual(before);
+        expect(db.query(providerQuery).all()).toEqual(providersBefore);
+        expect(
+          db.query<{ id: string; reasoning_effort: string | null }, []>(
+            "SELECT id, reasoning_effort FROM managed_providers ORDER BY id",
+          ).all(),
+        ).toEqual([
+          { id: "api_v12", reasoning_effort: null },
+          { id: "cli_v12", reasoning_effort: null },
+        ]);
+        expect(tableExists(db, "web_search_settings")).toBe(true);
+        expect(db.query("SELECT * FROM web_search_settings").all()).toEqual([]);
+        expectFtsIntegrity(db);
+        expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
       } finally {
         db.close();
       }

@@ -53,6 +53,8 @@ public final class ProviderSetupModel {
     public private(set) var check: ProviderCheckResult?
     public private(set) var models: [ProviderModelInfo] = []
     public private(set) var isFinished = false
+    public var customKind: String = "chat-completions"
+    public var reasoningEffort: ReasoningEffort? = nil
 
     @ObservationIgnored private let onUse: @MainActor (_ provider: String, _ model: String) async -> ConnectionProblem?
     @ObservationIgnored private var generation = 0
@@ -237,6 +239,25 @@ public final class ProviderSetupModel {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    public var effectiveKind: String {
+        switch choice {
+        case .preset(let preset):
+            return preset.kind
+        case .detected(let detected):
+            return detected.kind
+        case .saved(let provider):
+            return provider.kind ?? "chat-completions"
+        case .custom:
+            return customKind
+        case .none:
+            return "chat-completions"
+        }
+    }
+
+    private var reasoningEffortForDraft: ReasoningEffort? {
+        effectiveKind == "openai-responses" ? reasoningEffort : nil
+    }
+
     public var canContinue: Bool {
         guard activity == .idle else {
             return false
@@ -363,9 +384,10 @@ public final class ProviderSetupModel {
         let trimmedKey = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
         let keySent = !trimmedKey.isEmpty
         let providerCheck = ProviderCheck(
-            kind: "chat-completions",
+            kind: effectiveKind,
             baseUrl: trimmedAddress,
-            apiKey: keySent ? .set(trimmedKey) : .keep
+            apiKey: keySent ? .set(trimmedKey) : .keep,
+            reasoningEffort: reasoningEffortForDraft
         )
         if purpose == .firstRun {
             step = .checking
@@ -632,19 +654,25 @@ public final class ProviderSetupModel {
         case .saved(let provider):
             return ProviderCheck(providerId: provider.id, model: model)
         case .detected(let detected):
-            if detected.kind == "chat-completions" {
+            if detected.kind == "chat-completions" || detected.kind == "openai-responses" {
                 let baseUrl = detected.baseUrl ?? addressText.trimmingCharacters(in: .whitespacesAndNewlines)
-                return ProviderCheck(kind: detected.kind, baseUrl: baseUrl, model: model)
+                return ProviderCheck(
+                    kind: detected.kind,
+                    baseUrl: baseUrl,
+                    model: model,
+                    reasoningEffort: reasoningEffortForDraft
+                )
             }
             return ProviderCheck(kind: detected.kind, model: model)
         case .preset, .custom, .none:
             let trimmedKey = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedAddress = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
             return ProviderCheck(
-                kind: "chat-completions",
+                kind: effectiveKind,
                 baseUrl: trimmedAddress,
                 model: model,
-                apiKey: trimmedKey.isEmpty ? .keep : .set(trimmedKey)
+                apiKey: trimmedKey.isEmpty ? .keep : .set(trimmedKey),
+                reasoningEffort: reasoningEffortForDraft
             )
         }
     }
@@ -665,20 +693,23 @@ public final class ProviderSetupModel {
         var draft = ProviderDraft()
         switch choice {
         case .preset, .custom, .none:
-            draft.kind = "chat-completions"
+            draft.kind = effectiveKind
             draft.name = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
             draft.baseUrl = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
             draft.apiKey = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
             draft.enabled = true
+            draft.reasoningEffort = reasoningEffortForDraft
         case .detected(let detected):
             draft.kind = detected.kind
             draft.name = detected.name
             draft.baseUrl = detected.baseUrl ?? ""
             draft.apiKey = ""
             draft.enabled = true
+            draft.reasoningEffort = reasoningEffortForDraft
         case .saved(let provider):
             draft = ProviderDraft(provider: provider)
             draft.enabled = true
+            draft.reasoningEffort = provider.reasoningEffort ?? reasoningEffortForDraft
         }
         draft.removesKey = false
         draft.defaultModel = model
@@ -712,6 +743,8 @@ public final class ProviderSetupModel {
         lastCheckKeySent = false
         verifiedModel = nil
         isFinished = false
+        customKind = "chat-completions"
+        reasoningEffort = nil
     }
 
     private func clearAfterFieldEdit() {

@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { ApiError } from "./errors.ts";
 
-export type AdminSubject = "providers" | "connectors";
+export type AdminSubject = "providers" | "connectors" | "web";
 
 export interface AdminAuthOptions {
   readonly adminToken: string | undefined;
@@ -10,15 +10,15 @@ export interface AdminAuthOptions {
 }
 
 function readonlyMessage(subject: AdminSubject): string {
-  return subject === "providers"
-    ? "Provider settings are read-only on this server."
-    : "Connector settings are read-only on this server.";
+  if (subject === "providers") return "Provider settings are read-only on this server.";
+  if (subject === "connectors") return "Connector settings are read-only on this server.";
+  return "Web search settings are read-only on this server.";
 }
 
 function missingTokenMessage(subject: AdminSubject): string {
-  return subject === "providers"
-    ? "This server needs an admin token to change providers."
-    : "This server needs an admin token to change connectors.";
+  if (subject === "providers") return "This server needs an admin token to change providers.";
+  if (subject === "connectors") return "This server needs an admin token to change connectors.";
+  return "This server needs an admin token to change web search settings.";
 }
 
 /**

@@ -16,6 +16,7 @@ public final class AppModel {
     public private(set) var setup: SetupModel?
     public private(set) var providerManager: ProvidersModel?
     public private(set) var connectorManager: ConnectorsModel?
+    public private(set) var webSearchSettings: WebSearchSettingsModel?
     public let navigation: NavigationModel
     public private(set) var serverAddress: ServerAddress?
 
@@ -314,9 +315,15 @@ public final class AppModel {
                 service: service,
                 tokenStore: adminTokenStore
             )
+            webSearchSettings = WebSearchSettingsModel(
+                address: address,
+                service: service,
+                tokenStore: adminTokenStore
+            )
         } else {
             providerManager = nil
             connectorManager = nil
+            webSearchSettings = nil
         }
     }
 

@@ -1683,4 +1683,99 @@ struct ProviderSetupModelTests {
         model.searchText = "   "
         #expect(model.filteredModels.count == 3)
     }
+
+    @Test func openAIPresetCreatesResponsesProviderAndKeepsChatCompatibility() async throws {
+        let openAI = ProviderPreset(
+            id: "openai",
+            name: "OpenAI",
+            kind: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            needsKey: true,
+            keyUrl: URL(string: "https://example.com/keys")
+        )
+        let service = FakeTapsService()
+        service.setProviderListing(listing(presets: [openAI]))
+        let manager = try makeManager(service)
+        let model = ProviderSetupModel(
+            manager: manager,
+            purpose: .settings,
+            onUse: { _, _ in nil }
+        )
+        await model.start()
+        await model.choose(.preset(openAI))
+        #expect(model.effectiveKind == "openai-responses")
+        model.keyText = "key-value"
+        model.reasoningEffort = .medium
+        service.enqueueCheckReply(.passed(result(models: ["gpt-5"], suggested: "gpt-5")))
+        await model.continueFromKey()
+        #expect(service.checkProviderCalls.first?.check == ProviderCheck(
+            kind: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            apiKey: .set("key-value"),
+            reasoningEffort: .medium
+        ))
+        service.enqueueCheckReply(.passed(result(models: ["gpt-5"], suggested: "gpt-5")))
+        await model.finish(use: false)
+        #expect(service.createProviderCalls.first?.provider == ProviderCreate(
+            kind: "openai-responses",
+            name: "OpenAI",
+            baseUrl: "https://api.openai.com/v1",
+            apiKey: "key-value",
+            defaultModel: "gpt-5",
+            reasoningEffort: .medium
+        ))
+        #expect(service.createProviderCalls.first?.provider.kind == "openai-responses")
+        #expect(model.isFinished)
+
+        await model.choose(.custom)
+        #expect(model.customKind == "chat-completions")
+        #expect(model.reasoningEffort == nil)
+        #expect(model.effectiveKind == "chat-completions")
+        model.nameText = "Custom Chat"
+        model.addressText = "https://api.example.com/v1"
+        model.keyText = "key-value"
+        model.reasoningEffort = .high
+        service.enqueueCheckReply(.passed(result(models: ["m1"], suggested: "m1")))
+        await model.continueFromKey()
+        #expect(service.checkProviderCalls.last?.check == ProviderCheck(
+            kind: "chat-completions",
+            baseUrl: "https://api.example.com/v1",
+            apiKey: .set("key-value")
+        ))
+        service.enqueueCheckReply(.passed(result(models: ["m1"], suggested: "m1")))
+        await model.finish(use: false)
+        #expect(service.createProviderCalls.last?.provider == ProviderCreate(
+            kind: "chat-completions",
+            name: "Custom Chat",
+            baseUrl: "https://api.example.com/v1",
+            apiKey: "key-value",
+            defaultModel: "m1"
+        ))
+
+        await model.choose(.custom)
+        model.customKind = "openai-responses"
+        #expect(model.effectiveKind == "openai-responses")
+        model.nameText = "Custom Responses"
+        model.addressText = "https://api.example.com/v1"
+        model.keyText = "key-value"
+        model.reasoningEffort = .low
+        service.enqueueCheckReply(.passed(result(models: ["gpt-5"], suggested: "gpt-5")))
+        await model.continueFromKey()
+        #expect(service.checkProviderCalls.last?.check == ProviderCheck(
+            kind: "openai-responses",
+            baseUrl: "https://api.example.com/v1",
+            apiKey: .set("key-value"),
+            reasoningEffort: .low
+        ))
+        service.enqueueCheckReply(.passed(result(models: ["gpt-5"], suggested: "gpt-5")))
+        await model.finish(use: false)
+        #expect(service.createProviderCalls.last?.provider == ProviderCreate(
+            kind: "openai-responses",
+            name: "Custom Responses",
+            baseUrl: "https://api.example.com/v1",
+            apiKey: "key-value",
+            defaultModel: "gpt-5",
+            reasoningEffort: .low
+        ))
+    }
 }

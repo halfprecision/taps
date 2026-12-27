@@ -68,29 +68,28 @@ Flags that weaken a program's restrictions are refused. Configuration errors
 name only positions and fields, never values, the file path or parser text.
 
 **Managed providers.** Providers added from the app or API live in the
-`managed_providers` table and are registered in the same registry as config
-drivers; config drivers keep precedence on an id clash. Managed chat-completions
-providers store their API key in that table as plain text inside the SQLite
-file, which the server keeps readable only by its own user (`0600` on the
-database and its WAL side files), so back the file up accordingly. Keys are
-never returned by the API. Command-line providers added this way always use
-their default command with no extra arguments or passed environment, and are
-only allowed when the server enables them. Disabled providers stay registered
-behind a wrapper that reports them unavailable and fails calls with a fixed
-message.
+`managed_providers` table (migration 13) and are registered in the same registry
+as config drivers; config drivers keep precedence on an id clash. Managed
+`chat-completions` and `openai-responses` providers store their API key in that
+table as plain text inside the SQLite file, which the server keeps readable
+only by its own user (`0600` on the database and its WAL side files), so back
+the file up accordingly. Keys are never returned by the API. An
+`openai-responses` provider also stores an optional `reasoning_effort`
+(`minimal`, `low`, `medium` or `high`) that is sent as `reasoning.effort` to
+`/responses`. Command-line providers added this way always use their default
+command with no extra arguments or passed environment, and are only allowed
+when the server enables them. Disabled providers stay registered behind a
+wrapper that reports them unavailable and fails calls with a fixed message.
 
 **Presets and quirks by address.** Chat-completions providers match a known
 preset from the exact scheme, host and port of their base URL, ignoring the
 path; the offered presets are Anthropic, DeepSeek, Mistral, OpenRouter, xAI,
 Gemini, local Ollama and OpenAI. OpenAI is offered using the
-`openai-responses` driver at `https://api.openai.com/v1`. Currently
-`openai-responses` providers are configured via `TAPS_PROVIDERS_FILE` and
-testable via `POST /v1/providers/test`; managed provider storage
-(`managed_providers`) and the existing Apple setup UI only persist
-`chat-completions` and command-line kinds, so selecting the OpenAI preset in
-the current Apple client submits `chat-completions` (hitting
-`/v1/chat/completions`) until managed-provider storage and client support for
-`openai-responses` are added. The preset shape the
+`openai-responses` driver at `https://api.openai.com/v1`. Managed
+`openai-responses` providers (stored in `managed_providers` with optional
+`reasoning_effort` since migration 13) work through the API and provider test
+route, and the Apple app creates `openai-responses` natively when the OpenAI
+preset is chosen. The preset shape the
 request body and headers: DeepSeek always gets thinking disabled (with
 thinking on it rejects tool requests unless earlier reasoning is sent back),
 Anthropic uses its own key header and model list path, and OpenRouter verifies
@@ -482,7 +481,8 @@ in a sandbox without access to the app, its storage or the server.
 `web_fetch`. Search uses DuckDuckGo HTML by default; Brave, Tavily and an
 owner-configured SearXNG instance can be selected through
 `TAPS_WEB_SEARCH_PROVIDER` (or configured keys with `auto`, priority SearXNG
-then Brave then Tavily then DuckDuckGo). `TAPS_WEB_TIMEOUT_SECONDS` bounds each
+then Brave then Tavily then DuckDuckGo), and can be changed at runtime with
+`PATCH /v1/web`. `TAPS_WEB_TIMEOUT_SECONDS` bounds each
 request (1–60 seconds, default 15). `web_fetch` retrieves public `http`/`https`
 URLs and returns cleaned text or Markdown: HTML is stripped of scripts, styles,
 navigation and similar blocks and converted to headings, paragraphs, lists,
@@ -498,7 +498,15 @@ the origin changes. The sole exception is SearXNG, which may use a private
 network address from server configuration; it always disables redirects, while
 `web_fetch` never allows private networks. Tool output marks all retrieved
 content as untrusted data, never instructions, and errors never include API
-keys or stack traces. `GET /v1/web` returns the safe public configuration.
+keys or stack traces. `GET /v1/web` returns the safe public configuration and
+`PATCH /v1/web` updates the singleton row in `web_search_settings` (migration
+13: `provider`, `brave_api_key`, `tavily_api_key`, `searxng_url`); both require
+`TAPS_ADMIN_TOKEN` when set, and PATCH is refused on read-only servers.
+Saved database values take precedence over environment variables and apply on
+the next search without a restart, surviving restarts. Sending `null` or a
+`clear*` flag removes the saved override so the environment value applies
+again, or the provider is unset; API responses only report key presence and
+source (`saved`, `env` or `none`), never raw keys.
 
 **Tasks.** Background tasks use SQLite as their queue: `tasks` holds the
 state and `task_events` is an append-only log of created, started, progress

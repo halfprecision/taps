@@ -28,6 +28,11 @@ public protocol TapsService: AssistantService {
     func providerListing() async throws -> ProviderListing
     func detectedProviders() async throws -> [DetectedProvider]
     func checkProvider(_ check: ProviderCheck, adminToken: String?) async throws -> ProviderCheckReply
+    func webSearchSettings(adminToken: String?) async throws -> WebSearchConfigResponse
+    func updateWebSearchSettings(
+        _ patch: WebSearchSettingsPatch,
+        adminToken: String?
+    ) async throws -> WebSearchConfigResponse
     func listPages(botId: String?, chatId: String?, query: String?, limit: Int?) async throws -> [PageListItem]
     func getPage(id: String) async throws -> PageRecord
     func createPage(_ page: PageCreate) async throws -> PageRecord

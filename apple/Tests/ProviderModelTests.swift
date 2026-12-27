@@ -234,4 +234,143 @@ struct ProviderModelTests {
         #expect(oldDraft.enabled)
         #expect(oldDraft.patch(from: oldProvider).isEmpty)
     }
+
+    @Test func decodesResponsesProviderAndReasoningEffortDefensively() throws {
+        let provider = try decodeModel(
+            Provider.self,
+            from: #"{"id":"openai","name":"OpenAI","kind":"openai-responses","baseUrl":"https://api.openai.com/v1","reasoningEffort":"high"}"#
+        )
+        #expect(provider.kind == "openai-responses")
+        #expect(provider.reasoningEffort == .high)
+        #expect(provider.usesAPI)
+        #expect(provider.supportsReasoningEffort)
+        #expect(ReasoningEffort.allCases.map(\.displayName) == ["Minimal", "Low", "Medium", "High"])
+        #expect(ReasoningEffort.high.id == "high")
+
+        let unknown = try decodeModel(
+            Provider.self,
+            from: #"{"id":"openai","kind":"openai-responses","reasoningEffort":"extreme"}"#
+        )
+        #expect(unknown.reasoningEffort == nil)
+        let nullValue = try decodeModel(
+            Provider.self,
+            from: #"{"id":"openai","kind":"openai-responses","reasoningEffort":null}"#
+        )
+        #expect(nullValue.reasoningEffort == nil)
+        let numberValue = try decodeModel(
+            Provider.self,
+            from: #"{"id":"openai","kind":"openai-responses","reasoningEffort":5}"#
+        )
+        #expect(numberValue.reasoningEffort == nil)
+        let missing = try decodeModel(Provider.self, from: #"{"id":"chat","kind":"chat-completions"}"#)
+        #expect(missing.reasoningEffort == nil)
+        #expect(missing.usesAPI)
+        #expect(!missing.supportsReasoningEffort)
+        #expect(!Provider(id: "cli", kind: "codex-cli").usesAPI)
+    }
+
+    @Test func responsesCreateAndPatchEncodeReasoningEffort() throws {
+        let create = ProviderCreate(
+            kind: "openai-responses",
+            name: "OpenAI",
+            baseUrl: "https://api.openai.com/v1",
+            reasoningEffort: .medium
+        )
+        let createBody = try decodeJSONObject(try JSONEncoder().encode(create))
+        #expect(createBody == [
+            "kind": .string("openai-responses"),
+            "name": .string("OpenAI"),
+            "baseUrl": .string("https://api.openai.com/v1"),
+            "reasoningEffort": .string("medium"),
+        ])
+        let withoutEffort = ProviderCreate(kind: "openai-responses", name: "OpenAI")
+        let withoutBody = try decodeJSONObject(try JSONEncoder().encode(withoutEffort))
+        #expect(withoutBody["reasoningEffort"] == nil)
+
+        let setPatch = ProviderPatch(reasoningEffort: .set(.low))
+        #expect(!setPatch.isEmpty)
+        let setBody = try decodeJSONObject(try JSONEncoder().encode(setPatch))
+        #expect(setBody == [
+            "reasoningEffort": .string("low"),
+        ])
+        let removePatch = ProviderPatch(reasoningEffort: .remove)
+        let removeBody = try decodeJSONObject(try JSONEncoder().encode(removePatch))
+        #expect(removeBody == [
+            "reasoningEffort": .null,
+        ])
+        let keepPatch = ProviderPatch(name: "Renamed", reasoningEffort: .keep)
+        let keepBody = try decodeJSONObject(try JSONEncoder().encode(keepPatch))
+        #expect(keepBody == [
+            "name": .string("Renamed"),
+        ])
+        #expect(ProviderPatch().isEmpty)
+    }
+
+    @Test func responsesDraftCreatesAndPatchesReasoningEffort() throws {
+        var draft = ProviderDraft()
+        #expect(draft.kind == "chat-completions")
+        #expect(draft.reasoningEffort == nil)
+        #expect(!draft.supportsReasoningEffort)
+        draft.kind = "openai-responses"
+        draft.name = "OpenAI"
+        draft.baseUrl = "https://api.openai.com/v1"
+        draft.apiKey = " key-value "
+        draft.defaultModel = "gpt-5"
+        draft.reasoningEffort = .high
+        #expect(draft.supportsReasoningEffort)
+        #expect(draft.canSave(isNew: true))
+        #expect(draft.create() == ProviderCreate(
+            kind: "openai-responses",
+            name: "OpenAI",
+            baseUrl: "https://api.openai.com/v1",
+            apiKey: "key-value",
+            defaultModel: "gpt-5",
+            reasoningEffort: .high
+        ))
+        let body = try decodeJSONObject(try JSONEncoder().encode(draft.create()))
+        #expect(body["kind"] == .string("openai-responses"))
+        #expect(body["reasoningEffort"] == .string("high"))
+
+        var chatDraft = ProviderDraft()
+        chatDraft.name = "Chat"
+        chatDraft.baseUrl = "https://api.example.com/v1"
+        chatDraft.reasoningEffort = .high
+        #expect(chatDraft.create().reasoningEffort == nil)
+        let chatBody = try decodeJSONObject(try JSONEncoder().encode(chatDraft.create()))
+        #expect(chatBody["reasoningEffort"] == nil)
+
+        let provider = Provider(
+            id: "openai",
+            name: "OpenAI",
+            kind: "openai-responses",
+            available: true,
+            source: "managed",
+            enabled: true,
+            baseUrl: "https://api.openai.com/v1",
+            defaultModel: "gpt-5",
+            reasoningEffort: .low
+        )
+        var edit = ProviderDraft(provider: provider)
+        #expect(edit.reasoningEffort == .low)
+        #expect(edit.supportsReasoningEffort)
+        #expect(edit.patch(from: provider).isEmpty)
+        edit.reasoningEffort = .high
+        #expect(edit.patch(from: provider) == ProviderPatch(reasoningEffort: .set(.high)))
+        edit.reasoningEffort = nil
+        #expect(edit.patch(from: provider) == ProviderPatch(reasoningEffort: .remove))
+
+        let chatProvider = Provider(
+            id: "chat",
+            name: "Chat",
+            kind: "chat-completions",
+            available: true,
+            source: "managed",
+            enabled: true,
+            baseUrl: "https://api.example.com/v1"
+        )
+        var chatEdit = ProviderDraft(provider: chatProvider)
+        chatEdit.reasoningEffort = .high
+        #expect(chatEdit.patch(from: chatProvider).isEmpty)
+        #expect(!chatEdit.supportsReasoningEffort)
+    }
 }

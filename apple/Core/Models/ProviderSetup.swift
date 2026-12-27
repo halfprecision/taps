@@ -153,19 +153,22 @@ public struct ProviderCheck: Encodable, Equatable, Sendable {
     public var providerId: String?
     public var model: String?
     public var apiKey: ProviderPatch.Change
+    public var reasoningEffort: ReasoningEffort?
 
     public init(
         kind: String? = nil,
         baseUrl: String? = nil,
         providerId: String? = nil,
         model: String? = nil,
-        apiKey: ProviderPatch.Change = .keep
+        apiKey: ProviderPatch.Change = .keep,
+        reasoningEffort: ReasoningEffort? = nil
     ) {
         self.kind = kind
         self.baseUrl = baseUrl
         self.providerId = providerId
         self.model = model
         self.apiKey = apiKey
+        self.reasoningEffort = reasoningEffort
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -174,6 +177,7 @@ public struct ProviderCheck: Encodable, Equatable, Sendable {
         case providerId
         case model
         case apiKey
+        case reasoningEffort
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -197,6 +201,9 @@ public struct ProviderCheck: Encodable, Equatable, Sendable {
             try container.encode(value, forKey: .apiKey)
         case .remove:
             try container.encodeNil(forKey: .apiKey)
+        }
+        if let reasoningEffort {
+            try container.encode(reasoningEffort.rawValue, forKey: .reasoningEffort)
         }
     }
 }
