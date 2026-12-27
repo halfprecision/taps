@@ -1,4 +1,5 @@
 import { isRecord } from "../domain/blocks.ts";
+import { DEFAULT_OPENAI_BASE_URL, type ReasoningEffort } from "../providers/responses.ts";
 
 export class ConfigError extends Error {
   override readonly name = "ConfigError";
@@ -10,6 +11,15 @@ export interface ChatCompletionsProviderConfig {
   readonly name: string;
   readonly baseUrl: string;
   readonly apiKey?: string;
+}
+
+export interface OpenAIResponsesProviderConfig {
+  readonly kind: "openai-responses";
+  readonly id: string;
+  readonly name: string;
+  readonly baseUrl: string;
+  readonly apiKey?: string;
+  readonly reasoningEffort?: ReasoningEffort;
 }
 
 interface CommandProviderConfigBase {
@@ -35,11 +45,13 @@ export interface VibeProviderConfig extends CommandProviderConfigBase {
 
 export type ProviderConfig =
   | ChatCompletionsProviderConfig
+  | OpenAIResponsesProviderConfig
   | CodexProviderConfig
   | ClaudeProviderConfig
   | VibeProviderConfig;
 
 export type ProviderKind = ProviderConfig["kind"];
+type CommandProviderKind = "codex-cli" | "claude-cli" | "vibe-cli";
 type Env = Readonly<Record<string, string | undefined>>;
 export type ReadProvidersFile = (path: string) => string;
 
@@ -52,12 +64,13 @@ const DEFAULT_TIMEOUT_SECONDS = 300;
 
 export const DEFAULT_NAMES: Readonly<Record<ProviderKind, string>> = {
   "chat-completions": "",
+  "openai-responses": "OpenAI",
   "codex-cli": "Codex",
   "claude-cli": "Claude",
   "vibe-cli": "Mistral Vibe",
 };
 
-export const DEFAULT_COMMANDS: Readonly<Record<Exclude<ProviderKind, "chat-completions">, string>> = {
+export const DEFAULT_COMMANDS: Readonly<Record<CommandProviderKind, string>> = {
   "codex-cli": "codex",
   "claude-cli": "claude",
   "vibe-cli": "vibe",
@@ -68,7 +81,7 @@ interface ForbiddenFlags {
   readonly prefixes: readonly string[];
 }
 
-const FORBIDDEN_FLAGS: Readonly<Record<Exclude<ProviderKind, "chat-completions">, ForbiddenFlags>> = {
+const FORBIDDEN_FLAGS: Readonly<Record<CommandProviderKind, ForbiddenFlags>> = {
   "codex-cli": {
     exact: [
       "--dangerously-bypass-approvals-and-sandbox",
@@ -119,7 +132,7 @@ const FORBIDDEN_FLAGS: Readonly<Record<Exclude<ProviderKind, "chat-completions">
   },
 };
 
-function isForbiddenArg(kind: Exclude<ProviderKind, "chat-completions">, arg: string): boolean {
+function isForbiddenArg(kind: CommandProviderKind, arg: string): boolean {
   const flags = FORBIDDEN_FLAGS[kind];
   for (const prefix of flags.prefixes) {
     if (arg.startsWith(prefix)) return true;
@@ -188,7 +201,7 @@ function readName(value: Record<string, unknown>, index: number, fallback: strin
   return trimmed;
 }
 
-function readCommand(value: Record<string, unknown>, index: number, kind: Exclude<ProviderKind, "chat-completions">): string {
+function readCommand(value: Record<string, unknown>, index: number, kind: CommandProviderKind): string {
   const raw = value["command"];
   if (raw === undefined) return DEFAULT_COMMANDS[kind];
   if (typeof raw !== "string") throw fieldError(index, "command", "must be a string.");
@@ -208,7 +221,7 @@ function readCommand(value: Record<string, unknown>, index: number, kind: Exclud
 function readExtraArgs(
   value: Record<string, unknown>,
   index: number,
-  kind: Exclude<ProviderKind, "chat-completions">,
+  kind: CommandProviderKind,
 ): string[] {
   const raw = value["extraArgs"];
   if (raw === undefined) return [];
@@ -284,10 +297,60 @@ function parseChatCompletions(
   return { kind: "chat-completions", id, name, baseUrl, apiKey: key };
 }
 
+function parseOpenAIResponses(
+  value: Record<string, unknown>,
+  index: number,
+  env: Env,
+  id: string,
+): OpenAIResponsesProviderConfig {
+  checkObjectFields(value, ["kind", "id", "name", "baseUrl", "apiKeyEnv", "reasoningEffort"], index);
+  let baseUrl = DEFAULT_OPENAI_BASE_URL;
+  const rawBaseUrl = value["baseUrl"];
+  if (rawBaseUrl !== undefined) {
+    if (typeof rawBaseUrl !== "string") throw fieldError(index, "baseUrl", "must be a string.");
+    baseUrl = rawBaseUrl.trim();
+    if (baseUrl === "") throw fieldError(index, "baseUrl", "is required.");
+    const problem = checkBaseUrl(baseUrl);
+    if (problem !== null) throw fieldError(index, "baseUrl", problem);
+  }
+  const name = readName(value, index, id);
+
+  let apiKey: string | undefined;
+  const rawKeyEnv = value["apiKeyEnv"];
+  if (rawKeyEnv !== undefined) {
+    if (typeof rawKeyEnv !== "string" || !ENV_NAME_PATTERN.test(rawKeyEnv)) {
+      throw fieldError(index, "apiKeyEnv", "must be a valid environment variable name.");
+    }
+    const key = (env[rawKeyEnv] ?? "").trim();
+    if (key === "") {
+      throw fieldError(index, "apiKeyEnv", "refers to a variable that is not set.");
+    }
+    apiKey = key;
+  }
+
+  let reasoningEffort: ReasoningEffort | undefined;
+  const rawEffort = value["reasoningEffort"];
+  if (rawEffort !== undefined) {
+    if (rawEffort !== "minimal" && rawEffort !== "low" && rawEffort !== "medium" && rawEffort !== "high") {
+      throw fieldError(index, "reasoningEffort", "must be minimal, low, medium or high.");
+    }
+    reasoningEffort = rawEffort;
+  }
+
+  return {
+    kind: "openai-responses",
+    id,
+    name,
+    baseUrl,
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  };
+}
+
 function parseCommand(
   value: Record<string, unknown>,
   index: number,
-  kind: Exclude<ProviderKind, "chat-completions">,
+  kind: CommandProviderKind,
   id: string,
 ): CodexProviderConfig | ClaudeProviderConfig | VibeProviderConfig {
   checkObjectFields(value, ["kind", "id", "name", "command", "extraArgs", "passEnv", "timeoutSeconds"], index);
@@ -350,17 +413,20 @@ export function parseProvidersConfig(
     const kindRaw = raw["kind"];
     if (
       kindRaw !== "chat-completions" &&
+      kindRaw !== "openai-responses" &&
       kindRaw !== "codex-cli" &&
       kindRaw !== "claude-cli" &&
       kindRaw !== "vibe-cli"
     ) {
-      throw fieldError(i, "kind", "must be chat-completions, codex-cli, claude-cli or vibe-cli.");
+      throw fieldError(i, "kind", "must be chat-completions, openai-responses, codex-cli, claude-cli or vibe-cli.");
     }
     const kind: ProviderKind = kindRaw;
     const id = readId(raw, i, seen, chatUrlSet);
     let provider: ProviderConfig;
     if (kind === "chat-completions") {
       provider = parseChatCompletions(raw, i, env, id);
+    } else if (kind === "openai-responses") {
+      provider = parseOpenAIResponses(raw, i, env, id);
     } else {
       provider = parseCommand(raw, i, kind, id);
     }

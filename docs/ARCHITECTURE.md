@@ -34,6 +34,8 @@ Kinds:
 - `chat-completions` speaks a chat-completions style streaming HTTP API with
   native function calling. `TAPS_CHAT_API_URL` and `TAPS_CHAT_API_KEY`
   configure one under the id `chat-completions`, registered first.
+- `openai-responses` speaks the OpenAI Responses API (`POST /responses`) with
+  streaming SSE and native function calling.
 - `codex-cli`, `claude-cli` and `vibe-cli` run a local command-line program as
   a subprocess and ask it for one JSON reply that calls Taps tools.
 
@@ -45,6 +47,7 @@ off):
 {
   "providers": [
     { "id": "example-api", "kind": "chat-completions", "name": "Example API", "baseUrl": "https://api.example.com/v1", "apiKeyEnv": "EXAMPLE_API_KEY" },
+    { "id": "openai", "kind": "openai-responses", "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKeyEnv": "OPENAI_API_KEY", "reasoningEffort": "medium" },
     { "id": "codex", "kind": "codex-cli" },
     { "id": "claude", "kind": "claude-cli", "command": "/usr/local/bin/claude", "extraArgs": ["--effort", "low"], "timeoutSeconds": 300 },
     { "id": "vibe", "kind": "vibe-cli", "passEnv": ["MISTRAL_API_KEY"] }
@@ -54,9 +57,12 @@ off):
 
 Every entry has a unique lowercase `id` (`[a-z0-9][a-z0-9_-]{0,63}`), a
 `kind`, and an optional display `name`. Chat-completions entries need a
-`baseUrl` and may name an `apiKeyEnv` environment variable; the file never
-contains keys. Command-line entries take an optional `command` (a bare name or
-absolute path), `extraArgs`, `passEnv` names, and `timeoutSeconds` (1–3600,
+`baseUrl` and may name an `apiKeyEnv` environment variable; `openai-responses`
+entries may omit `baseUrl` (defaulting to `https://api.openai.com/v1`), may name
+an `apiKeyEnv`, and may set `reasoningEffort` to `minimal`, `low`, `medium` or
+`high`. The file never contains keys. Command-line entries take an optional
+`command` (a bare name or absolute path), `extraArgs`, `passEnv` names, and
+`timeoutSeconds` (1–3600,
 default 300). `passEnv` must not name a `TAPS_` variable.
 Flags that weaken a program's restrictions are refused. Configuration errors
 name only positions and fields, never values, the file path or parser text.
@@ -76,8 +82,15 @@ message.
 **Presets and quirks by address.** Chat-completions providers match a known
 preset from the exact scheme, host and port of their base URL, ignoring the
 path; the offered presets are Anthropic, DeepSeek, Mistral, OpenRouter, xAI,
-Gemini and local Ollama, while OpenAI is recognised but not offered because
-this driver cannot use its newest models with tools yet. The preset shape the
+Gemini, local Ollama and OpenAI. OpenAI is offered using the
+`openai-responses` driver at `https://api.openai.com/v1`. Currently
+`openai-responses` providers are configured via `TAPS_PROVIDERS_FILE` and
+testable via `POST /v1/providers/test`; managed provider storage
+(`managed_providers`) and the existing Apple setup UI only persist
+`chat-completions` and command-line kinds, so selecting the OpenAI preset in
+the current Apple client submits `chat-completions` (hitting
+`/v1/chat/completions`) until managed-provider storage and client support for
+`openai-responses` are added. The preset shape the
 request body and headers: DeepSeek always gets thinking disabled (with
 thinking on it rejects tool requests unless earlier reasoning is sent back),
 Anthropic uses its own key header and model list path, and OpenRouter verifies
@@ -173,6 +186,7 @@ Capability differences:
 | Kind | Taps tools | Streaming | Own tools turned off |
 | --- | --- | --- | --- |
 | `chat-completions` | native function calling | yes | not applicable |
+| `openai-responses` | native function calling | yes | not applicable |
 | `codex-cli` | structured JSON reply enforced by `--output-schema` | no | read-only sandbox, approvals `never`, shell and unified exec disabled, feature flags off, empty scratch dir |
 | `claude-cli` | structured JSON reply enforced by `--json-schema` | no | `--tools ""`, MCP tools disallowed, `--permission-mode dontAsk`, safe mode, slash commands off, strict MCP config |
 | `vibe-cli` | JSON reply asked for in the prompt | no | `--disabled-tools *`, approvals `ask`, subagents, background processes, connectors and session logging disabled |
@@ -308,10 +322,11 @@ pictures get up to 20 MiB of raw image bytes per request, except that the
 newest image in the history is always included whatever its size. Missing or
 unreadable files become missing notes and the turn still runs. Every user
 message has a complete plain-text `text` form (previews and a note per image).
-`chat-completions` providers also receive `parts` as a content array with
-image data URIs when attachments exist; command-line providers read only the
-plain text, so the model sees file previews and image notes but not image
-pixels. If a provider rejects image or array content (`provider_rejected`),
+`chat-completions` and `openai-responses` providers also receive `parts` as a
+content array with image data URIs when attachments exist (`image_url` objects
+for the former, `input_image` data URIs for the latter); command-line providers
+read only the plain text, so the model sees file previews and image notes but
+not image pixels. If a provider rejects image or array content (`provider_rejected`),
 the turn drops `parts` from the history for the rest of the turn and repeats
 the same call once with the plain-text forms; the repeat does not count as a
 step, and a turn without `parts` is never repeated.

@@ -36,7 +36,7 @@ const MAX_STORED_PROVIDERS = 32;
 interface DescribedProvider {
   readonly id: string;
   readonly name?: string;
-  readonly kind?: ManagedProviderKind;
+  readonly kind?: ProviderInfo["kind"];
   readonly available?: boolean;
   readonly capabilities?: ProviderInfo["capabilities"];
 }

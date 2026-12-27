@@ -60,8 +60,15 @@ describe("provider presets", () => {
         key: "none",
         keyUrl: null,
       },
+      {
+        id: "openai",
+        name: "OpenAI",
+        kind: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        key: "required",
+        keyUrl: "https://platform.openai.com/api-keys",
+      },
     ]);
-    expect(listPresets().some((preset) => preset.id === "openai")).toBe(false);
   });
 
   test("matches protocol, host and port exactly and ignores the path", () => {
@@ -75,7 +82,15 @@ describe("provider presets", () => {
     expect(presetIdFor("https://generativelanguage.googleapis.com/v1beta/openai")).toBe("gemini");
   });
 
-  test("openai is recognised but not offered", () => {
+  test("openai is offered and recognised", () => {
+    expect(listPresets().find((preset) => preset.id === "openai")).toEqual({
+      id: "openai",
+      name: "OpenAI",
+      kind: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      key: "required",
+      keyUrl: "https://platform.openai.com/api-keys",
+    });
     expect(presetIdFor("https://api.openai.com/v1")).toBe("openai");
     expect(presetIdFor("https://api.openai.com:8443/v1")).toBeNull();
   });

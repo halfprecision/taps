@@ -4,6 +4,7 @@ import { claudeAdapter } from "./cli/claude.ts";
 import { codexAdapter } from "./cli/codex.ts";
 import { CliDriver } from "./cli/driver.ts";
 import { vibeAdapter } from "./cli/vibe.ts";
+import { OpenAIResponsesDriver } from "./responses.ts";
 import type { ProviderDriver, ProviderInfo } from "./types.ts";
 
 export function createProviderDriver(provider: ProviderConfig): ProviderDriver & { describe(): ProviderInfo } {
@@ -15,6 +16,14 @@ export function createProviderDriver(provider: ProviderConfig): ProviderDriver &
           : { id: provider.id, name: provider.name, baseUrl: provider.baseUrl, apiKey: provider.apiKey };
       return new ChatCompletionsDriver(options);
     }
+    case "openai-responses":
+      return new OpenAIResponsesDriver({
+        id: provider.id,
+        name: provider.name,
+        baseUrl: provider.baseUrl,
+        ...(provider.apiKey === undefined ? {} : { apiKey: provider.apiKey }),
+        ...(provider.reasoningEffort === undefined ? {} : { reasoningEffort: provider.reasoningEffort }),
+      });
     case "codex-cli":
       return new CliDriver(codexAdapter, {
         id: provider.id,
