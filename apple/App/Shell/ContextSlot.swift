@@ -7,6 +7,7 @@ struct ChatComposer: View {
     let onAddPicture: (() -> Void)?
     var onPlusFrame: ((CGRect) -> Void)? = nil
     var isAttachOpen: Bool = false
+    var isPasteEnabled: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -21,7 +22,8 @@ struct ChatComposer: View {
                 model: model,
                 onAddPicture: onAddPicture,
                 onPlusFrame: onPlusFrame,
-                isAttachOpen: isAttachOpen
+                isAttachOpen: isAttachOpen,
+                isPasteEnabled: isPasteEnabled
             )
         }
         .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: approvals.map(\.id))

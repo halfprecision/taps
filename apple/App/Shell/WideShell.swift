@@ -13,6 +13,7 @@ struct WideShell: View {
     @State private var plusFrame: CGRect = .zero
     @State private var attachTarget: ChatModel?
     @State private var isFileImporterPresented = false
+    @State private var isDropTargeted = false
 
     private var isMac: Bool {
         device == .mac
@@ -116,8 +117,10 @@ struct WideShell: View {
             }
         }
         #else
-        _ = model
-        return nil
+        return {
+            attachTarget = model
+            isFileImporterPresented = true
+        }
         #endif
     }
 
@@ -128,20 +131,10 @@ struct WideShell: View {
             return
         }
         Task { @MainActor in
-            var outcomes: [Result<AttachmentDraft, AttachmentProblem>] = []
-            for url in urls {
-                do {
-                    let draft = try await Task.detached(priority: .userInitiated) {
-                        try AttachmentDraft.file(at: url)
-                    }.value
-                    outcomes.append(.success(draft))
-                } catch {
-                    outcomes.append(.failure(AttachmentProblem(error)))
-                }
-            }
-            for outcome in outcomes {
-                target.stage(outcome)
-            }
+            let outcomes = await Task.detached(priority: .userInitiated) {
+                AttachmentIntake.drafts(fromFileURLs: urls)
+            }.value
+            AttachmentIntake.stage(outcomes, into: target)
         }
     }
 
@@ -150,22 +143,41 @@ struct WideShell: View {
         switch app.navigation.section {
         case .chat:
             if let model = session.chatModel(for: app.navigation.chatPlace) {
-                ChatScreen(model: model, maxColumnWidth: maxColumnWidth)
-                    .id(ObjectIdentifier(model))
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        ChatComposer(
-                            session: session,
-                            model: model,
-                            onAddPicture: addPictureAction(for: model),
-                            onPlusFrame: { newFrame in
-                                plusFrame = newFrame
-                            },
-                            isAttachOpen: isAttachOpen
-                        )
-                        .frame(maxWidth: maxColumnWidth)
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 12)
+                Group {
+                    ChatScreen(model: model, maxColumnWidth: maxColumnWidth)
+                        .id(ObjectIdentifier(model))
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            ChatComposer(
+                                session: session,
+                                model: model,
+                                onAddPicture: addPictureAction(for: model),
+                                onPlusFrame: { newFrame in
+                                    plusFrame = newFrame
+                                },
+                                isAttachOpen: isAttachOpen,
+                                isPasteEnabled: app.navigation.overlay == nil
+                                    && session.pendingDecision == nil
+                            )
+                            .frame(maxWidth: maxColumnWidth)
+                            .frame(maxWidth: .infinity)
+                            .padding(.bottom, 12)
+                        }
+                }
+                #if os(macOS)
+                .dropDestination(for: MacDroppedItem.self) { items, _ in
+                    handleDroppedItems(items, into: model)
+                } isTargeted: { targeted in
+                    withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                        isDropTargeted = targeted
                     }
+                }
+                .overlay {
+                    if isDropTargeted {
+                        MacDropTargetOverlay()
+                            .transition(.opacity)
+                    }
+                }
+                #endif
             }
         case .tasks:
             let barItems = approvalBarItems(
@@ -208,6 +220,22 @@ struct WideShell: View {
             )
         }
     }
+
+    #if os(macOS)
+    private func handleDroppedItems(_ items: [MacDroppedItem], into model: ChatModel) -> Bool {
+        guard !items.isEmpty else {
+            return false
+        }
+        let payloads = items.map(\.payload)
+        Task { @MainActor in
+            let outcomes = await Task.detached(priority: .userInitiated) {
+                payloads.flatMap { AttachmentIntake.process($0) }
+            }.value
+            AttachmentIntake.stage(outcomes, into: model)
+        }
+        return true
+    }
+    #endif
 }
 
 private struct WideHeader: View {

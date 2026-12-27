@@ -464,7 +464,9 @@ so a message can carry attachments without text. Uploads go to
 stored them. Pictures in other formats are sent as JPEG, camera pictures are
 cropped to the chosen format, and PDFs are marked as unreadable for now. The
 transcript lists attachments by name and size. There is no attachment viewer
-yet, and the Mac has no way to add attachments.
+yet. On macOS, the + button opens a multi-select file picker, files and images
+can be dropped onto the chat area, and pasting an image from the clipboard
+stages it without affecting normal text paste.
 
 State lives in `TapsCore`, in `apple/Core/State`: `AppModel` owns the launch
 phases, the server connection and the navigation model; `SessionModel` owns the

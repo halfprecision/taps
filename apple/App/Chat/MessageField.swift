@@ -12,6 +12,7 @@ struct MessageField: View {
     var onAddPicture: (() -> Void)? = nil
     var onPlusFrame: ((CGRect) -> Void)? = nil
     var isAttachOpen: Bool = false
+    var isPasteEnabled: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var thumbnails: [UUID: CGImage] = [:]
@@ -40,6 +41,15 @@ struct MessageField: View {
             Motion.sheet.animation(reduceMotion: reduceMotion),
             value: model.waitingAttachments.map(\.id)
         )
+        #if os(macOS)
+        .modifier(
+            MacComposerPasteModifier(
+                isFocused: isFocused,
+                isEnabled: isPasteEnabled,
+                onPastePayload: stagePastedPayload
+            )
+        )
+        #endif
         .onAppear {
             serveFocusRequest()
         }
@@ -59,7 +69,6 @@ struct MessageField: View {
 
     @ViewBuilder
     private var leadingButton: some View {
-        #if os(iOS)
         if let onAddPicture {
             RoundButton(
                 systemName: "plus",
@@ -69,6 +78,7 @@ struct MessageField: View {
                 fill: Palette.surfaceRaised.color,
                 action: onAddPicture
             )
+            #if os(iOS)
             .opacity(isAttachOpen ? 0 : 1)
             .accessibilityHidden(isAttachOpen)
             .animation(
@@ -80,8 +90,8 @@ struct MessageField: View {
             } action: { newFrame in
                 onPlusFrame?(newFrame)
             }
+            #endif
         }
-        #endif
     }
 
     private var attachmentStrip: some View {
@@ -310,6 +320,19 @@ struct MessageField: View {
     private var hasContent: Bool {
         hasText || !model.waitingAttachments.isEmpty
     }
+
+    #if os(macOS)
+    @MainActor
+    private func stagePastedPayload(_ payload: AttachmentIntakePayload) {
+        let model = model
+        Task { @MainActor in
+            let outcomes = await Task.detached(priority: .userInitiated) {
+                AttachmentIntake.process(payload)
+            }.value
+            AttachmentIntake.stage(outcomes, into: model)
+        }
+    }
+    #endif
 
     private func submit() {
         if model.canSend {
