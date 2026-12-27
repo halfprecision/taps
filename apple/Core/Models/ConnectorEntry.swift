@@ -32,7 +32,17 @@ public enum ConnectorDirectory {
     public static let authErrorMessage = "The connector refused the credentials."
 
     public static func match(_ connector: Connector) -> ConnectorInfo? {
-        match(candidates: [connector.name, connector.id])
+        if let info = match(candidates: [connector.name, connector.id]) {
+            return info
+        }
+        if let urlText = connector.url,
+           let host = URLComponents(string: urlText)?.host,
+           !host.isEmpty,
+           let preset = ConnectorService.match(host: host),
+           let info = ConnectorCatalog.all.first(where: { $0.id == preset.id }) {
+            return info
+        }
+        return nil
     }
 
     public static func match(id: String?, name: String?) -> ConnectorInfo? {
@@ -50,13 +60,6 @@ public enum ConnectorDirectory {
             }) {
                 return info
             }
-        }
-        if let urlText = connector.url,
-           let host = URLComponents(string: urlText)?.host,
-           !host.isEmpty,
-           let preset = ConnectorService.match(host: host),
-           let info = ConnectorCatalog.all.first(where: { $0.id == preset.id }) {
-            return info
         }
         return nil
     }
