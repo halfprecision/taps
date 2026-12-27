@@ -46,5 +46,6 @@ struct PageReaderView: View {
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity)
         }
+        .dismissesKeyboard()
     }
 }

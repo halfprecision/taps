@@ -14,8 +14,9 @@ struct PhoneShell: View {
     @State private var isKeyboardVisible = false
     @State private var connectorSearch = ""
     @State private var isAttachOpen = false
-    @State private var openingDrag: CGFloat = 0
+    @State private var sidebarDrag: CGFloat = 0
     @State private var plusFrame: CGRect = .zero
+    @State private var tabBarFrame: CGRect?
 
     var body: some View {
         #if os(iOS)
@@ -25,14 +26,18 @@ struct PhoneShell: View {
                     for: UIResponder.keyboardWillShowNotification
                 )
             ) { _ in
-                isKeyboardVisible = true
+                withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                    isKeyboardVisible = true
+                }
             }
             .onReceive(
                 NotificationCenter.default.publisher(
                     for: UIResponder.keyboardWillHideNotification
                 )
             ) { _ in
-                isKeyboardVisible = false
+                withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                    isKeyboardVisible = false
+                }
             }
             .task {
                 await session.refresh()
@@ -50,7 +55,7 @@ struct PhoneShell: View {
             let panelWidth = geometry.size.width
             let navigation = app.navigation
             let chatModel = session.chatModel(for: navigation.chatPlace)
-            let sidebarVisible = navigation.isSidebarOpen || openingDrag > 0
+            let sidebarVisible = navigation.isSidebarOpen || sidebarDrag > 0
             ZStack(alignment: .leading) {
                 Palette.background.color.ignoresSafeArea()
                 screenContent(model: chatModel)
@@ -61,8 +66,8 @@ struct PhoneShell: View {
                             onLeft: headerLeftAction
                         )
                     }
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        VStack(spacing: 6) {
+                    .safeAreaInset(edge: .bottom, spacing: Metrics.bottomContentGap) {
+                        VStack(spacing: Metrics.bottomControlSpacing) {
                             ContextSlot(
                                 app: app,
                                 session: session,
@@ -86,9 +91,16 @@ struct PhoneShell: View {
                                     navigation: navigation,
                                     hasPendingDecision: session.pendingDecision != nil
                                 )
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .global)
+                                } action: { newFrame in
+                                    tabBarFrame = newFrame
+                                }
+                                .transition(.opacity)
                             }
                         }
-                        .padding(.bottom, 4)
+                        .padding(.bottom, isKeyboardVisible ? 8 : 4)
+                        .background(BottomFade())
                     }
                     .accessibilityHidden(sidebarVisible || isAttachOpen)
                 if sidebarVisible {
@@ -97,8 +109,8 @@ struct PhoneShell: View {
                         session: session,
                         width: panelWidth,
                         externalOffset: navigation.isSidebarOpen
-                            ? 0
-                            : openingDrag - panelWidth,
+                            ? sidebarDrag
+                            : sidebarDrag - panelWidth,
                         isPhoneLayout: device == .phone
                     )
                     .transition(.move(edge: .leading))
@@ -125,41 +137,57 @@ struct PhoneShell: View {
                     SettingsCardOverlay(app: app)
                 }
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .onChanged { value in
-                        guard !navigation.isSidebarOpen,
-                              !isAttachOpen,
-                              navigation.overlay == nil else {
-                            return
-                        }
-                        if openingDrag == 0,
-                           value.startLocation.x <= 30,
-                           value.translation.width > 0 {
-                            openingDrag = min(value.translation.width, panelWidth)
-                        } else if openingDrag > 0 {
-                            openingDrag = min(max(0, value.translation.width), panelWidth)
-                        }
-                    }
-                    .onEnded { value in
-                        guard openingDrag > 0 else {
-                            return
-                        }
-                        let shouldOpen = openingDrag > panelWidth * 0.3
-                            || value.predictedEndTranslation.width > panelWidth * 0.5
-                        withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-                            if shouldOpen {
-                                app.navigation.isSidebarOpen = true
-                            }
-                            openingDrag = 0
-                        }
-                    }
-            )
+            .modifier(sidebarPanModifier(width: panelWidth))
             .sheet(isPresented: settingsSheetBinding) {
                 PhoneSettingsSheet(app: app)
             }
         }
     }
+
+    private func sidebarPanModifier(width: CGFloat) -> some ViewModifier {
+        #if os(iOS)
+        return SidebarPanModifier(pan: sidebarPan(width: width))
+        #else
+        return EmptyModifier()
+        #endif
+    }
+
+    #if os(iOS)
+    private func sidebarPan(width: CGFloat) -> SidebarPan {
+        SidebarPan(
+            isOpen: app.navigation.isSidebarOpen,
+            isEnabled: app.navigation.overlay == nil && !isAttachOpen,
+            blockedFrame: isKeyboardVisible || app.navigation.isSidebarOpen
+                ? nil
+                : tabBarFrame,
+            onChanged: { translation in
+                sidebarDrag = SidebarDrag.clamped(
+                    translation: translation,
+                    width: width,
+                    isOpen: app.navigation.isSidebarOpen
+                )
+            },
+            onEnded: { translation, velocity in
+                let isOpen = app.navigation.isSidebarOpen
+                let shouldOpen = SidebarDrag.endsOpen(
+                    isOpen: isOpen,
+                    translation: translation,
+                    velocity: velocity,
+                    width: width
+                )
+                withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                    app.navigation.isSidebarOpen = shouldOpen
+                    sidebarDrag = 0
+                }
+            },
+            onCancelled: {
+                withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                    sidebarDrag = 0
+                }
+            }
+        )
+    }
+    #endif
 
     private var isSideChat: Bool {
         app.navigation.section == .chat && app.navigation.chatPlace != .main
@@ -235,6 +263,37 @@ struct PhoneShell: View {
                 showsSearchField: false
             )
         }
+    }
+}
+
+#if os(iOS)
+private struct SidebarPanModifier: ViewModifier {
+    let pan: SidebarPan
+
+    func body(content: Content) -> some View {
+        content.gesture(pan)
+    }
+}
+#endif
+
+private struct BottomFade: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            LinearGradient(
+                colors: [
+                    Palette.background.color.opacity(0),
+                    Palette.background.color,
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: Metrics.bottomFadeHeight)
+            Palette.background.color
+        }
+        .padding(.top, -Metrics.bottomFadeHeight)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

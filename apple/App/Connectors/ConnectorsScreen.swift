@@ -125,6 +125,7 @@ struct ConnectorsScreen: View {
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity)
         }
+        .dismissesKeyboard()
         .safeAreaInset(edge: .bottom, spacing: 8) {
             if showsSearchField {
                 ConnectorSearchField(text: $searchText)
@@ -149,6 +150,7 @@ struct ConnectorsScreen: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
             ForEach(entries) { entry in
                 Button {
+                    dismissKeyboard()
                     withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
                         selectedEntryID = entry.id
                     }

@@ -6,25 +6,27 @@ struct TabBar: View {
     let hasPendingDecision: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragX: CGFloat?
-    @State private var lastDragX: CGFloat = 0
+    @State private var drag: TabBarDrag?
+    @GestureState private var isTouching = false
     @State private var isMovingRight = true
 
     var body: some View {
+        let currentSection = navigation.section
         ZStack(alignment: .top) {
             GeometryReader { geo in
                 let barGeometry = TabBarGeometry(width: geo.size.width)
-                let activeX = dragX ?? barGeometry.centerX(for: navigation.section)
-                let leading = max(0, activeX - Metrics.tabPillWidth / 2)
-                let trailing = max(0, geo.size.width - activeX - Metrics.tabPillWidth / 2)
-                let leadingAnimation: Animation? = dragX != nil
-                    ? nil
+                let activeX = drag?.center ?? barGeometry.centerX(for: currentSection)
+                let leading = activeX - Metrics.tabPillWidth / 2
+                let trailing = geo.size.width - activeX - Metrics.tabPillWidth / 2
+                let leadingAnimation: Animation? = drag != nil
+                    ? Motion.pillFollow.animation(reduceMotion: reduceMotion)
                     : (isMovingRight ? Motion.pillTrailingEdge : Motion.pillLeadingEdge)
                         .animation(reduceMotion: reduceMotion)
-                let trailingAnimation: Animation? = dragX != nil
-                    ? nil
+                let trailingAnimation: Animation? = drag != nil
+                    ? Motion.pillFollow.animation(reduceMotion: reduceMotion)
                     : (isMovingRight ? Motion.pillLeadingEdge : Motion.pillTrailingEdge)
                         .animation(reduceMotion: reduceMotion)
+                let highlighted = drag?.hovered ?? navigation.section
                 ZStack(alignment: .topLeading) {
                     Capsule()
                         .fill(Palette.selection.color)
@@ -40,43 +42,57 @@ struct TabBar: View {
                         )
                         .allowsHitTesting(false)
                     ForEach(AppSection.allCases) { section in
-                        tabButton(section, barGeometry: barGeometry)
+                        tabButton(
+                            section,
+                            barGeometry: barGeometry,
+                            highlighted: highlighted == section
+                        )
                     }
                 }
                 .frame(width: geo.size.width, height: Metrics.tabPillHeight)
                 .contentShape(Rectangle())
-                .simultaneousGesture(
+                .highPriorityGesture(
                     DragGesture(minimumDistance: 5, coordinateSpace: .local)
+                        .updating($isTouching) { _, touching, _ in
+                            touching = true
+                        }
                         .onChanged { value in
-                            let x = min(max(0, value.location.x), geo.size.width)
-                            if dragX == nil {
-                                lastDragX = barGeometry.centerX(for: navigation.section)
+                            if drag == nil {
+                                drag = TabBarDrag(
+                                    geometry: barGeometry,
+                                    section: navigation.section,
+                                    startX: value.startLocation.x
+                                )
                             }
-                            if x > lastDragX {
-                                isMovingRight = true
-                            } else if x < lastDragX {
-                                isMovingRight = false
+                            drag?.move(to: value.location.x)
+                            if let hovered = drag?.hovered {
+                                navigation.hoverTab(hovered)
                             }
-                            lastDragX = x
-                            dragX = x
                         }
                         .onEnded { value in
-                            let x = min(max(0, value.location.x), geo.size.width)
-                            let target = barGeometry.nearestSection(to: x)
+                            var finished = drag ?? TabBarDrag(
+                                geometry: barGeometry,
+                                section: navigation.section,
+                                startX: value.startLocation.x
+                            )
+                            finished.move(to: value.location.x)
+                            let target = finished.hovered
+                            isMovingRight = barGeometry.centerX(for: target) > finished.center
+                            drag = nil
+                            navigation.hoverTab(nil)
                             if target != navigation.section {
-                                isMovingRight = index(of: target) > index(of: navigation.section)
                                 navigation.select(target)
                             }
-                            dragX = nil
                         }
                 )
             }
             .frame(height: Metrics.tabPillHeight)
-            if let shown = navigation.shownTabLabel {
+            if let shown = navigation.visibleTabLabel {
                 GeometryReader { geo in
                     let barGeometry = TabBarGeometry(width: geo.size.width)
+                    let labelX = drag?.center ?? barGeometry.centerX(for: shown)
                     TabLabel(title: shown.title)
-                        .position(x: barGeometry.centerX(for: shown), y: -18)
+                        .position(x: labelX, y: -18)
                 }
                 .frame(height: Metrics.tabPillHeight)
                 .allowsHitTesting(false)
@@ -86,17 +102,37 @@ struct TabBar: View {
         .frame(height: Metrics.tabPillHeight)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sections")
+        .onChange(of: isTouching) { _, touching in
+            if !touching, drag != nil {
+                drag = nil
+                navigation.hoverTab(nil)
+            }
+        }
+        .onDisappear {
+            drag = nil
+            navigation.hoverTab(nil)
+        }
+        .sensoryFeedback(trigger: drag?.hovered) { old, new in
+            guard let new, (old ?? currentSection) != new else {
+                return nil
+            }
+            return .selection
+        }
     }
 
-    private func tabButton(_ section: AppSection, barGeometry: TabBarGeometry) -> some View {
+    private func tabButton(
+        _ section: AppSection,
+        barGeometry: TabBarGeometry,
+        highlighted: Bool
+    ) -> some View {
         let selected = navigation.section == section
         let showsDot = section == .tasks && hasPendingDecision
         return Button {
             select(section)
         } label: {
-            Image(systemName: sectionSymbolName(for: section, selected: selected))
+            Image(systemName: sectionSymbolName(for: section, selected: highlighted))
                 .font(.system(size: 20, weight: .regular))
-                .foregroundStyle((selected ? Palette.textPrimary : Palette.textSecondary).color)
+                .foregroundStyle((highlighted ? Palette.textPrimary : Palette.textSecondary).color)
                 .frame(width: Metrics.tabPillWidth, height: Metrics.tabPillHeight)
                 .overlay(alignment: .topTrailing) {
                     if showsDot {

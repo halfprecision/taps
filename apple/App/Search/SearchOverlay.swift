@@ -90,6 +90,7 @@ struct SearchOverlay: View {
                         }
                     }
                 }
+                .dismissesKeyboardOnScroll()
                 .frame(maxHeight: 320)
             }
         }
@@ -133,5 +134,17 @@ struct SearchOverlay: View {
         } else {
             app.navigation.openSideChat(id: item.id)
         }
+    }
+}
+
+private extension View {
+    @MainActor
+    @ViewBuilder
+    func dismissesKeyboardOnScroll() -> some View {
+        #if os(iOS)
+        self.scrollDismissesKeyboard(.interactively)
+        #else
+        self
+        #endif
     }
 }

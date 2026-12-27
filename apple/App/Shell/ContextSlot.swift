@@ -56,8 +56,8 @@ struct ContextSlot: View {
                     .padding(.horizontal, Metrics.controlMargin)
             }
         }
-        .opacity(app.navigation.shownTabLabel != nil ? 0 : 1)
+        .opacity(app.navigation.visibleTabLabel != nil ? 0 : 1)
         .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: app.navigation.section)
-        .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: app.navigation.shownTabLabel)
+        .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: app.navigation.visibleTabLabel)
     }
 }

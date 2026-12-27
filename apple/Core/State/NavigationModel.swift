@@ -24,6 +24,11 @@ public final class NavigationModel {
     public var openTaskId: String?
     public var openPageId: String?
     public private(set) var shownTabLabel: AppSection?
+    public private(set) var hoveredTab: AppSection?
+
+    public var visibleTabLabel: AppSection? {
+        hoveredTab ?? shownTabLabel
+    }
 
     private let pause: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var labelTask: Task<Void, Never>?
@@ -89,6 +94,12 @@ public final class NavigationModel {
         openPageId = nil
     }
 
+    public func hoverTab(_ section: AppSection?) {
+        if hoveredTab != section {
+            hoveredTab = section
+        }
+    }
+
     public func openSearch() {
         overlay = .search
     }
@@ -134,5 +145,6 @@ public final class NavigationModel {
         labelTask?.cancel()
         labelTask = nil
         shownTabLabel = nil
+        hoveredTab = nil
     }
 }
