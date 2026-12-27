@@ -21,6 +21,35 @@ struct ConnectorDirectoryTests {
         )
     }
 
+    private func connector(
+        url: String,
+        name: String = "My server"
+    ) -> Connector {
+        Connector(
+            id: "custom",
+            name: name,
+            transport: .streamableHTTP,
+            enabled: true,
+            source: .managed,
+            status: .connected,
+            url: url
+        )
+    }
+
+    @Test func matchesPresetHosts() {
+        #expect(ConnectorDirectory.match(connector(url: "https://api.githubcopilot.com/mcp/"))?.id == "github")
+        #expect(ConnectorDirectory.match(connector(url: "https://API.GITHUBCOPILOT.COM/other"))?.id == "github")
+        #expect(ConnectorDirectory.match(connector(url: "https://mcp.linear.app/mcp"))?.id == "linear")
+        #expect(ConnectorDirectory.match(connector(url: "https://mcp.notion.com/mcp"))?.id == "notion")
+        #expect(ConnectorDirectory.match(connector(url: "https://example.com/mcp")) == nil)
+        #expect(ConnectorDirectory.match(connector(url: "not a url")) == nil)
+        #expect(ConnectorDirectory.match(connector(url: "http://homeassistant.local:8123/api/mcp")) == nil)
+        #expect(ConnectorDirectory.match(connector(
+            url: "https://example.com/mcp",
+            name: "GitHub"
+        ))?.id == "github")
+    }
+
     @Test func matchesNamesAndIDs() {
         #expect(ConnectorDirectory.match(connector(name: "GitHub"))?.id == "github")
         #expect(ConnectorDirectory.match(connector(name: "github-2"))?.id == "github")
@@ -49,9 +78,11 @@ struct ConnectorDirectoryTests {
         let entryNone = ConnectorDirectory.entry(for: connectedNone)
         #expect(entryNone.id == "server:none")
         #expect(entryNone.name == "Custom")
-        #expect(entryNone.summary == "Connected · no tools")
+        #expect(entryNone.summary == "No tools")
         #expect(entryNone.note == "Added on your server.")
         #expect(entryNone.imageName == nil)
+        #expect(!entryNone.isAttention)
+        #expect(!entryNone.isDimmed)
 
         let tool = ConnectorTool(name: "one", offeredAs: "mcp__one__one")
         let connectedOne = connector(
@@ -62,7 +93,7 @@ struct ConnectorDirectoryTests {
             tools: [tool]
         )
         let entryOne = ConnectorDirectory.entry(for: connectedOne)
-        #expect(entryOne.summary == "Connected · 1 tool")
+        #expect(entryOne.summary == "1 tool")
         #expect(entryOne.imageName == "Connectors/github")
 
         let connectedMany = connector(
@@ -73,12 +104,26 @@ struct ConnectorDirectoryTests {
             tools: [tool, tool, tool]
         )
         let entryMany = ConnectorDirectory.entry(for: connectedMany)
-        #expect(entryMany.summary == "Connected · 3 tools")
+        #expect(entryMany.summary == "3 tools")
         #expect(entryMany.note == "Set in the server's configuration.")
 
         let errored = ConnectorDirectory.entry(for: connector(status: .error))
         #expect(errored.summary == "Couldn't connect")
         #expect(errored.note == "Added on your server.")
+        #expect(errored.isAttention)
+
+        let authError = Connector(
+            id: "auth",
+            name: "Auth",
+            transport: .streamableHTTP,
+            enabled: true,
+            source: .managed,
+            status: .error,
+            lastError: "The connector refused the credentials."
+        )
+        let authEntry = ConnectorDirectory.entry(for: authError)
+        #expect(authEntry.summary == "Key no longer works")
+        #expect(authEntry.isAttention)
 
         let disabled = ConnectorDirectory.entry(for: connector(status: .disabled))
         #expect(disabled.summary == "Turned off")
@@ -173,6 +218,34 @@ struct ConnectorDirectoryTests {
         let work = ConnectorDirectory.planned([github], search: "", category: .work)
         #expect(!work.contains { $0.id == "planned:github" })
         #expect(work.contains { $0.id == "planned:slack" })
+    }
+
+    @Test func connectableAndSignInEntriesSplitTheCatalogue() throws {
+        let github = connector(name: "GitHub")
+        let connectable = ConnectorDirectory.connectable([], search: "", category: nil)
+        #expect(connectable.map(\.id) == [
+            "planned:home-assistant",
+            "planned:notion",
+            "planned:github",
+            "planned:linear",
+        ])
+        #expect(connectable.allSatisfy { !$0.isAttention && !$0.isDimmed })
+        #expect(ConnectorDirectory.connectable([github], search: "git", category: nil).isEmpty)
+
+        let signIn = ConnectorDirectory.needsSignIn([github], search: "", category: nil)
+        #expect(signIn.count == 8)
+        #expect(!signIn.contains { $0.id == "planned:github" })
+        #expect(signIn.contains { $0.id == "planned:gmail" })
+        #expect(signIn.allSatisfy {
+            $0.summary == "Needs a sign-in page" && $0.isDimmed && !$0.isAttention
+        })
+        #expect(ConnectorDirectory.needsSignIn([], search: "mail", category: .mail).map(\.id) == [
+            "planned:gmail",
+            "planned:outlook",
+        ])
+        #expect(ConnectorDirectory.needsSignIn([], search: "", category: .calendar).map(\.id) == [
+            "planned:google-calendar",
+        ])
     }
 
     @Test func lookupResolvesPrefixedIDsIgnoringSearchAndCategory() throws {

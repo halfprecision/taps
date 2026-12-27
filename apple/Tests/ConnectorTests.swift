@@ -17,6 +17,7 @@ struct ConnectorTests {
             name: " GitHub ",
             transport: .streamableHTTP,
             enabled: true,
+            supportsApproval: false,
             source: .managed,
             status: .connected,
             lastError: nil,
@@ -55,6 +56,7 @@ struct ConnectorTests {
             name: "Notes",
             transport: .streamableHTTP,
             enabled: false,
+            supportsApproval: false,
             source: .config,
             status: .disabled,
             lastError: "Local command connectors are turned off on this server."
@@ -82,6 +84,7 @@ struct ConnectorTests {
             name: "Files",
             transport: .stdio,
             enabled: true,
+            supportsApproval: false,
             source: .managed,
             status: .disconnected,
             lastError: nil,
@@ -177,6 +180,96 @@ struct ConnectorTests {
                 // A missing required key is expected.
             }
         }
+    }
+
+    @Test func encodesAndDecodesApprovalModes() throws {
+        let cases: [(String, ConnectorApprovalMode, String, String)] = [
+            ("changes", .changes, "Changes", "Before it changes something"),
+            ("always", .always, "Always", "Before everything it does"),
+            ("never", .never, "Never", "It never asks"),
+        ]
+        for (text, mode, title, detail) in cases {
+            #expect(ConnectorApprovalMode(text) == mode)
+            #expect(mode.text == text)
+            #expect(mode.title == title)
+            #expect(mode.detail == detail)
+            #expect(!mode.isUnknown)
+            let decoded = try decodeModel(ConnectorApprovalMode.self, from: "\"\(text)\"")
+            #expect(decoded == mode)
+        }
+        let unknown = ConnectorApprovalMode("sometimes")
+        #expect(unknown == .unknown("sometimes"))
+        #expect(unknown.text == "sometimes")
+        #expect(unknown.title == "sometimes")
+        #expect(unknown.detail == "")
+        #expect(unknown.isUnknown)
+        let decodedUnknown = try decodeModel(ConnectorApprovalMode.self, from: "\"sometimes\"")
+        #expect(decodedUnknown == .unknown("sometimes"))
+    }
+
+    @Test func decodesConnectorApprovalMissingWrongTypeAndUnknown() throws {
+        let base = """
+        {"id":"github","name":"GitHub","transport":"streamable-http","enabled":true,"source":"managed","status":"connected"}
+        """
+        let old = try decodeModel(Connector.self, from: base)
+        #expect(old.approval == .changes)
+        #expect(!old.supportsApproval)
+
+        let withApproval = """
+        {"id":"github","name":"GitHub","transport":"streamable-http","enabled":true,"source":"managed","status":"connected","approval":"always"}
+        """
+        let approved = try decodeModel(Connector.self, from: withApproval)
+        #expect(approved.approval == .always)
+        #expect(approved.supportsApproval)
+
+        let wrongType = """
+        {"id":"github","name":"GitHub","transport":"streamable-http","enabled":true,"source":"managed","status":"connected","approval":5}
+        """
+        let survivedNumber = try decodeModel(Connector.self, from: wrongType)
+        #expect(survivedNumber.approval == .changes)
+        #expect(!survivedNumber.supportsApproval)
+
+        let wrongObject = """
+        {"id":"github","name":"GitHub","transport":"streamable-http","enabled":true,"source":"managed","status":"connected","approval":{"mode":"always"}}
+        """
+        let survivedObject = try decodeModel(Connector.self, from: wrongObject)
+        #expect(survivedObject.approval == .changes)
+        #expect(!survivedObject.supportsApproval)
+
+        let unknownApproval = """
+        {"id":"github","name":"GitHub","transport":"streamable-http","enabled":true,"source":"managed","status":"connected","approval":"sometimes"}
+        """
+        let future = try decodeModel(Connector.self, from: unknownApproval)
+        #expect(future.approval == .unknown("sometimes"))
+        #expect(future.supportsApproval)
+    }
+
+    @Test func encodesConnectorPatchApprovalOnlyWhenSet() throws {
+        let plain = ConnectorPatch(name: "GitHub")
+        let plainBody = try decodeJSONObject(JSONEncoder().encode(plain))
+        #expect(plainBody == ["name": .string("GitHub")])
+        #expect(!plainBody.keys.contains("approval"))
+
+        let emptyApproval = ConnectorPatch()
+        #expect(emptyApproval.isEmpty)
+
+        let approval = ConnectorPatch(approval: .always)
+        #expect(!approval.isEmpty)
+        #expect(approval.isApprovalOnly)
+        let approvalBody = try decodeJSONObject(JSONEncoder().encode(approval))
+        #expect(approvalBody == ["approval": .string("always")])
+
+        let never = ConnectorPatch(approval: .never)
+        let neverBody = try decodeJSONObject(JSONEncoder().encode(never))
+        #expect(neverBody == ["approval": .string("never")])
+
+        let mixed = ConnectorPatch(name: "GitHub", approval: .changes)
+        let mixedBody = try decodeJSONObject(JSONEncoder().encode(mixed))
+        #expect(mixedBody == [
+            "name": .string("GitHub"),
+            "approval": .string("changes"),
+        ])
+        #expect(!mixed.isApprovalOnly)
     }
 
     @Test func encodesConnectorCreateForBothTransports() throws {

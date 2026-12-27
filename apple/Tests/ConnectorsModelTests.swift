@@ -13,13 +13,16 @@ struct ConnectorsModelTests {
         name: String = "One",
         source: ConnectorSource = .managed,
         status: ConnectorStatus = .connected,
-        tools: [ConnectorTool] = []
+        tools: [ConnectorTool] = [],
+        approval: ConnectorApprovalMode? = nil
     ) -> Connector {
         Connector(
             id: id,
             name: name,
             transport: .streamableHTTP,
             enabled: true,
+            approval: approval ?? .changes,
+            supportsApproval: approval != nil,
             source: source,
             status: status,
             tools: tools
@@ -607,6 +610,99 @@ struct ConnectorsModelTests {
         ])
         #expect(model.problem == nil)
         #expect(service.connectors.listCalls == 2)
+    }
+
+    @Test func setApprovalUpdatesManagedAndConfigConnectors() async throws {
+        let address = try makeAddress()
+        let service = FakeTapsService()
+        let managed = fixtureConnector(
+            id: "one",
+            name: "One",
+            approval: .changes
+        )
+        let config = fixtureConnector(
+            id: "config",
+            name: "Config",
+            source: .config,
+            approval: .changes
+        )
+        service.connectors.setListing(makeListing(connectors: [managed, config]))
+        let model = ConnectorsModel(
+            address: address,
+            service: service,
+            tokenStore: MemoryAdminTokenStore()
+        )
+        await model.load()
+
+        let updated = await model.setApproval(id: "one", mode: .always)
+        #expect(updated?.approval == .always)
+        #expect(model.connectors.first { $0.id == "one" }?.approval == .always)
+        #expect(service.connectors.updateCalls == [
+            ConnectorUpdateCall(
+                id: "one",
+                patch: ConnectorPatch(approval: .always),
+                adminToken: nil
+            ),
+        ])
+
+        let configUpdated = await model.setApproval(id: "config", mode: .never)
+        #expect(configUpdated?.approval == .never)
+        #expect(service.connectors.updateCalls.last == ConnectorUpdateCall(
+            id: "config",
+            patch: ConnectorPatch(approval: .never),
+            adminToken: nil
+        ))
+        #expect(model.problem == nil)
+    }
+
+    @Test func setApprovalShowsWhatTheServerReturned() async throws {
+        let address = try makeAddress()
+        let service = FakeTapsService()
+        let one = fixtureConnector(id: "one", name: "One", approval: .changes)
+        service.connectors.setListing(makeListing(connectors: [one]))
+        let serverAnswer = fixtureConnector(id: "one", name: "One", approval: .never)
+        service.connectors.setUpdateResult(serverAnswer)
+        let model = ConnectorsModel(
+            address: address,
+            service: service,
+            tokenStore: MemoryAdminTokenStore()
+        )
+        await model.load()
+
+        let result = await model.setApproval(id: "one", mode: .always)
+        #expect(service.connectors.updateCalls.first?.patch == ConnectorPatch(approval: .always))
+        #expect(result?.approval == .never)
+        #expect(model.connectors.first?.approval == .never)
+    }
+
+    @Test func setApprovalRefusesUnsupportedAndUnknownWithoutRequest() async throws {
+        let address = try makeAddress()
+        let service = FakeTapsService()
+        let oldServer = fixtureConnector(id: "old", name: "Old", approval: nil)
+        let known = fixtureConnector(id: "new", name: "New", approval: .changes)
+        service.connectors.setListing(makeListing(connectors: [oldServer, known]))
+        let model = ConnectorsModel(
+            address: address,
+            service: service,
+            tokenStore: MemoryAdminTokenStore()
+        )
+        await model.load()
+
+        let refused = await model.setApproval(id: "old", mode: .always)
+        #expect(refused == nil)
+        #expect(model.problem == "This server can't ask before using a connector yet.")
+        #expect(service.connectors.updateCalls.isEmpty)
+
+        model.clearProblem()
+        let unknown = await model.setApproval(id: "new", mode: .unknown("sometimes"))
+        #expect(unknown == nil)
+        #expect(model.problem == nil)
+        #expect(service.connectors.updateCalls.isEmpty)
+
+        let missing = await model.setApproval(id: "missing", mode: .always)
+        #expect(missing == nil)
+        #expect(model.problem == "That connector no longer exists.")
+        #expect(service.connectors.updateCalls.isEmpty)
     }
 
     @Test func missingTokenStopsWritesWithoutRequest() async throws {

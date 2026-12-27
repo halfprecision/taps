@@ -23,6 +23,7 @@ public final class NavigationModel {
     public var overlay: Overlay?
     public var openTaskId: String?
     public var openPageId: String?
+    public var isAddingConnector: Bool = false
     public private(set) var shownTabLabel: AppSection?
     public private(set) var hoveredTab: AppSection?
     public private(set) var isConfirmingLeave = false
@@ -124,6 +125,7 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        isAddingConnector = false
         shownTabLabel = nil
     }
 
@@ -138,6 +140,7 @@ public final class NavigationModel {
 
     private func selectNow(_ section: AppSection) {
         let changed = self.section != section
+        isAddingConnector = false
         isSidebarOpen = false
         openTaskId = nil
         openPageId = nil
@@ -163,6 +166,7 @@ public final class NavigationModel {
 
     private func openMainChatNow() {
         cancelTabLabel()
+        isAddingConnector = false
         section = .chat
         chatPlace = .main
         isSidebarOpen = false
@@ -173,6 +177,7 @@ public final class NavigationModel {
 
     private func openSideChatNow(id: String) {
         cancelTabLabel()
+        isAddingConnector = false
         section = .chat
         chatPlace = .side(id)
         isSidebarOpen = false
@@ -183,6 +188,7 @@ public final class NavigationModel {
 
     private func openDraftNow() {
         cancelTabLabel()
+        isAddingConnector = false
         section = .chat
         chatPlace = .draft
         isSidebarOpen = false
@@ -193,6 +199,7 @@ public final class NavigationModel {
 
     private func openPageNow(id: String) {
         cancelTabLabel()
+        isAddingConnector = false
         section = .pages
         isSidebarOpen = false
         overlay = nil

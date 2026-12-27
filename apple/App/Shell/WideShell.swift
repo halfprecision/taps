@@ -200,8 +200,11 @@ struct WideShell: View {
                 searchText: $connectorSearch,
                 maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
                 twoColumns: twoColumns,
-                fromBottomCard: false,
-                showsSearchField: true
+                showsSearchField: true,
+                isAddingConnector: Binding(
+                    get: { app.navigation.isAddingConnector },
+                    set: { app.navigation.isAddingConnector = $0 }
+                )
             )
         }
     }
@@ -224,12 +227,27 @@ private struct WideHeader: View {
                 ShellHeader(title: title) {
                     sidebarButton
                 } trailing: {
-                    Color.clear
-                        .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+                    if showsAddConnector {
+                        RoundButton(
+                            systemName: "plus",
+                            label: "Add a connector",
+                            fill: Palette.surface.color,
+                            action: {
+                                app.navigation.isAddingConnector = true
+                            }
+                        )
+                    } else {
+                        Color.clear
+                            .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+                    }
                 }
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private var showsAddConnector: Bool {
+        app.navigation.section == .connectors && app.connectorManager?.canManage == true
     }
 
     private var sidebarButton: some View {

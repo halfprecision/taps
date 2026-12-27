@@ -467,11 +467,24 @@ with an Undo banner. Unsaved edits make `NavigationModel` ask before leaving
 the page, and every restore or save creates a new version in the history.
 
 `ConnectorsModel` reads `GET /v1/connectors` when the Connectors tab appears
-and lists those connectors above the planned catalogue, with a catalogue logo
-when the name or id matches. It never refreshes connections by itself, since a
-refresh counts as a write. Adding, changing, deleting and refreshing are in the
-model with the same admin token as providers, without controls in the screen
-yet.
+and lists those connectors in a Connected card above the cards for services that
+are not connected or need a sign-in page, with a catalogue logo when the name,
+id or server host matches. It never refreshes connections by itself, since a refresh counts as a
+write. Adding, changing, deleting and refreshing are in the model with the same
+admin token as providers, and connector approval modes are changed with a PATCH
+that carries only `approval` (config connectors accept that change too). The
+Connectors screen has a `+` in both shell headers; tapping a connected
+connector opens a sheet with its status, error, enable switch, approval menu,
+tools, check, edit and remove pages, while unconnected presets open the add
+flow directly at its details page. The add flow validates the address and key,
+sends presets over streamable HTTP with `Authorization: Bearer`, handles a
+created connector with an error status without creating it twice, and adopts a
+lost-but-created connector when the reload shows one new matching address.
+`ConnectorEditDraft` builds only the changed fields of a PATCH, keeps other
+headers, and asks for the key again when the address moves to another origin.
+Connector keys are never stored on the device; only the admin token is, in the
+keychain. An older server that does not send `approval` never asks first: the app
+says so (`Connector.supportsApproval`), hides the setting and never sends it.
 
 `TasksModel` reads `/v1/tasks` for the assistant's bot. It follows
 `/v1/tasks/events` while the Tasks tab is open and one task's own stream while
@@ -480,9 +493,11 @@ after a reconnect. Leaving a screen closes only the connection, not the task.
 The model can create, cancel and filter; the screens have no controls for that
 yet.
 
-The connector catalogue is in the app; it shows no sample data as real. The
-connector logos belong to their owners and are used only to identify the listed
-services; connecting from the app is not available yet.
+The connector catalogue is in the app; it shows no sample data as real. Known
+servers show their logo tile, while other servers show the first letter of
+their name. Sign-in services show a small sheet explaining that Taps cannot
+open such a sign-in page yet. The connector logos belong to their owners and
+are used only to identify the listed services.
 
 `ApprovalsModel` lists pending approvals for the assistant, follows approval
 events on the task stream while the shell is on screen and answers cards

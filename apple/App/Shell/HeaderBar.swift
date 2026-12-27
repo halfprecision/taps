@@ -26,8 +26,19 @@ struct HeaderBar: View {
                         action: onLeft
                     )
                 } trailing: {
-                    Color.clear
-                        .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+                    if showsAddConnector {
+                        RoundButton(
+                            systemName: "plus",
+                            label: "Add a connector",
+                            fill: Palette.surface.color,
+                            action: {
+                                app.navigation.isAddingConnector = true
+                            }
+                        )
+                    } else {
+                        Color.clear
+                            .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+                    }
                 }
             }
         }
@@ -39,6 +50,10 @@ struct HeaderBar: View {
                 .padding(.bottom, -12)
                 .ignoresSafeArea(edges: .top)
         }
+    }
+
+    private var showsAddConnector: Bool {
+        app.navigation.section == .connectors && app.connectorManager?.canManage == true
     }
 
     private var pageHeader: some View {

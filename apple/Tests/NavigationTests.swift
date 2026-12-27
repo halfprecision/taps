@@ -273,6 +273,40 @@ struct NavigationModelTests {
         #expect(navigation.section == .chat)
     }
 
+    @Test func addingConnectorFlagClearsOnRealSectionChangeAndReset() {
+        let navigation = NavigationModel(pause: { _ in })
+        #expect(!navigation.isAddingConnector)
+        navigation.select(.connectors)
+        navigation.isAddingConnector = true
+        navigation.select(.tasks)
+        #expect(!navigation.isAddingConnector)
+
+        navigation.select(.connectors)
+        navigation.isAddingConnector = true
+        navigation.select(.connectors)
+        #expect(!navigation.isAddingConnector)
+
+        navigation.isAddingConnector = true
+        navigation.reset()
+        #expect(!navigation.isAddingConnector)
+    }
+
+    @Test func addingConnectorFlagWaitsForTheLeaveGuard() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.section = .pages
+        navigation.isAddingConnector = true
+        navigation.hasUnsavedEdits = { true }
+        navigation.select(.tasks)
+        #expect(navigation.isConfirmingLeave)
+        #expect(navigation.isAddingConnector)
+        navigation.cancelLeave()
+        #expect(navigation.isAddingConnector)
+        navigation.select(.tasks)
+        navigation.confirmLeave()
+        #expect(navigation.section == .tasks)
+        #expect(!navigation.isAddingConnector)
+    }
+
     @Test func openPageAndClosePageGoThroughTheGuard() {
         let navigation = NavigationModel(pause: { _ in })
         navigation.openPage(id: "p1")

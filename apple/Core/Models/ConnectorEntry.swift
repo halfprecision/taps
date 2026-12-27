@@ -6,23 +6,31 @@ public struct ConnectorEntry: Identifiable, Equatable, Sendable {
     public let summary: String
     public let note: String
     public let imageName: String?
+    public let isAttention: Bool
+    public let isDimmed: Bool
 
     public init(
         id: String,
         name: String,
         summary: String,
         note: String,
-        imageName: String?
+        imageName: String?,
+        isAttention: Bool = false,
+        isDimmed: Bool = false
     ) {
         self.id = id
         self.name = name
         self.summary = summary
         self.note = note
         self.imageName = imageName
+        self.isAttention = isAttention
+        self.isDimmed = isDimmed
     }
 }
 
 public enum ConnectorDirectory {
+    public static let authErrorMessage = "The connector refused the credentials."
+
     public static func match(_ connector: Connector) -> ConnectorInfo? {
         match(candidates: [connector.name, connector.id])
     }
@@ -43,6 +51,13 @@ public enum ConnectorDirectory {
                 return info
             }
         }
+        if let urlText = connector.url,
+           let host = URLComponents(string: urlText)?.host,
+           !host.isEmpty,
+           let preset = ConnectorService.match(host: host),
+           let info = ConnectorCatalog.all.first(where: { $0.id == preset.id }) {
+            return info
+        }
         return nil
     }
 
@@ -52,7 +67,9 @@ public enum ConnectorDirectory {
             name: connector.displayName,
             summary: summary(for: connector),
             note: note(for: connector.source),
-            imageName: match(connector)?.imageName
+            imageName: match(connector)?.imageName,
+            isAttention: connector.status == .error,
+            isDimmed: false
         )
     }
 
@@ -62,7 +79,21 @@ public enum ConnectorDirectory {
             name: info.name,
             summary: info.summary,
             note: "You can't connect this from the app yet.",
-            imageName: info.imageName
+            imageName: info.imageName,
+            isAttention: false,
+            isDimmed: false
+        )
+    }
+
+    public static func signInEntry(for info: ConnectorInfo) -> ConnectorEntry {
+        ConnectorEntry(
+            id: "planned:" + info.id,
+            name: info.name,
+            summary: "Needs a sign-in page",
+            note: info.reason,
+            imageName: info.imageName,
+            isAttention: false,
+            isDimmed: true
         )
     }
 
@@ -108,6 +139,28 @@ public enum ConnectorDirectory {
         return ConnectorCatalog.search(search, category: category)
             .filter { !matchedIDs.contains($0.id) }
             .map { entry(for: $0) }
+    }
+
+    public static func connectable(
+        _ connectors: [Connector],
+        search: String,
+        category: ConnectorInfo.Category?
+    ) -> [ConnectorEntry] {
+        let matchedIDs = Set(connectors.compactMap { match($0)?.id })
+        return ConnectorCatalog.search(search, category: category)
+            .filter { !matchedIDs.contains($0.id) && ConnectorService.preset(id: $0.id) != nil }
+            .map { entry(for: $0) }
+    }
+
+    public static func needsSignIn(
+        _ connectors: [Connector],
+        search: String,
+        category: ConnectorInfo.Category?
+    ) -> [ConnectorEntry] {
+        let matchedIDs = Set(connectors.compactMap { match($0)?.id })
+        return ConnectorCatalog.search(search, category: category)
+            .filter { !matchedIDs.contains($0.id) && $0.needsSignIn }
+            .map { signInEntry(for: $0) }
     }
 
     public static func entry(id: String, connectors: [Connector]) -> ConnectorEntry? {
@@ -165,13 +218,16 @@ public enum ConnectorDirectory {
         case .connected:
             let count = connector.tools.count
             if count == 0 {
-                return "Connected · no tools"
+                return "No tools"
             }
             if count == 1 {
-                return "Connected · 1 tool"
+                return "1 tool"
             }
-            return "Connected · \(count) tools"
+            return "\(count) tools"
         case .error:
+            if connector.lastError == authErrorMessage {
+                return "Key no longer works"
+            }
             return "Couldn't connect"
         case .disabled:
             return "Turned off"

@@ -308,8 +308,11 @@ struct PhoneShell: View {
                 searchText: $connectorSearch,
                 maxColumnWidth: Metrics.columnWidthPad,
                 twoColumns: false,
-                fromBottomCard: true,
-                showsSearchField: false
+                showsSearchField: false,
+                isAddingConnector: Binding(
+                    get: { app.navigation.isAddingConnector },
+                    set: { app.navigation.isAddingConnector = $0 }
+                )
             )
         }
     }
