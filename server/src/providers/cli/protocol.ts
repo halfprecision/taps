@@ -1,6 +1,20 @@
+import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { isRecord, type JsonObject, type JsonValue } from "../../domain/blocks.ts";
-import type { ProviderEvent, ProviderRequest, ToolDefinition } from "../types.ts";
+import type { ProviderEvent, ProviderRequest, ProviderMessage, ToolDefinition } from "../types.ts";
+
+export interface CliImage {
+  readonly mimeType: string;
+  readonly data: string; // base64
+  readonly bytes: Uint8Array;
+}
+
+export interface BuiltCliPrompt {
+  readonly prompt: string;
+  readonly images: readonly CliImage[];
+}
+
+type UserMessage = Extract<ProviderMessage, { readonly role: "user" }>;
 
 const PROTOCOL_SECTION = [
   "You are answering inside a chat assistant, not working on code.",
@@ -22,12 +36,16 @@ export function buildSystem(request: ProviderRequest): string {
   return request.system === "" ? section : `${request.system}\n\n${section}`;
 }
 
-/** The prompt sent on stdin: the conversation as JSON lines, then the instruction line. */
-export function buildPrompt(request: ProviderRequest): string {
+function buildConversationPrompt(
+  request: ProviderRequest,
+  userText: (message: UserMessage, messageIndex: number) => string,
+): string {
   const lines: string[] = ["Conversation so far, oldest first, one JSON object per line:"];
-  for (const message of request.messages) {
+  for (let index = 0; index < request.messages.length; index += 1) {
+    const message = request.messages[index];
+    if (message === undefined) continue;
     if (message.role === "user") {
-      lines.push(JSON.stringify({ role: "user", text: message.text }));
+      lines.push(JSON.stringify({ role: "user", text: userText(message, index) }));
     } else if (message.role === "assistant") {
       lines.push(
         JSON.stringify({
@@ -49,6 +67,102 @@ export function buildPrompt(request: ProviderRequest): string {
       ? "Continue the conversation."
       : "Continue the conversation. Reply with the JSON object only.";
   return `${lines.join("\n")}\n\n${last}`;
+}
+
+/** The prompt sent on stdin: the conversation as JSON lines, then the instruction line. */
+export function buildPrompt(request: ProviderRequest): string {
+  return buildConversationPrompt(request, (message) => message.text);
+}
+
+/**
+ * Builds the prompt and the image list for a driver that can pass images.
+ * The image byte budget is spent newest message first, and inside a message
+ * in block order. Included images get 1-based indices in chronological order.
+ */
+export function buildPromptWithImages(request: ProviderRequest, maxImageBytes: number): BuiltCliPrompt {
+  const included = new Map<string, CliImage>();
+  let usedBytes = 0;
+  for (let messageIndex = request.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const message = request.messages[messageIndex];
+    if (message === undefined || message.role !== "user" || message.parts === undefined) continue;
+    for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
+      const part = message.parts[partIndex];
+      if (part === undefined || part.type !== "image") continue;
+      const bytes = Buffer.from(part.data, "base64");
+      if (bytes.byteLength > 0 && usedBytes + bytes.byteLength <= maxImageBytes) {
+        usedBytes += bytes.byteLength;
+        included.set(`${messageIndex}:${partIndex}`, {
+          mimeType: part.mimeType,
+          data: part.data,
+          bytes: new Uint8Array(bytes),
+        });
+      }
+    }
+  }
+  if (included.size === 0) return { prompt: buildPrompt(request), images: [] };
+
+  const indices = new Map<string, number>();
+  const images: CliImage[] = [];
+  for (let messageIndex = 0; messageIndex < request.messages.length; messageIndex += 1) {
+    const message = request.messages[messageIndex];
+    if (message === undefined || message.role !== "user" || message.parts === undefined) continue;
+    for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
+      const key = `${messageIndex}:${partIndex}`;
+      const image = included.get(key);
+      if (image === undefined) continue;
+      images.push(image);
+      indices.set(key, images.length);
+    }
+  }
+
+  const prompt = buildConversationPrompt(request, (message, messageIndex) => {
+    if (message.parts === undefined) return message.text;
+    const pieces: string[] = [];
+    for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
+      const part = message.parts[partIndex];
+      if (part === undefined) continue;
+      let piece: string;
+      if (part.type === "text") {
+        piece = part.text;
+      } else {
+        const index = indices.get(`${messageIndex}:${partIndex}`);
+        piece =
+          index === undefined
+            ? `[Image (${part.mimeType}); the picture itself is not included]`
+            : `[Attached image ${index} (${part.mimeType})]`;
+      }
+      if (piece !== "") pieces.push(piece);
+    }
+    return pieces.join("\n\n");
+  });
+  return { prompt, images };
+}
+
+export function extensionForImageMime(mimeType: string): string {
+  switch (mimeType) {
+    case "image/jpeg":
+      return ".jpg";
+    case "image/png":
+      return ".png";
+    case "image/gif":
+      return ".gif";
+    case "image/webp":
+      return ".webp";
+    default:
+      return ".bin";
+  }
+}
+
+/** One NDJSON user message for stream-json input, with text and base64 images. */
+export function buildClaudeStreamJsonInput(prompt: string, images: readonly CliImage[]): string {
+  const content: Array<Record<string, unknown>> = [{ type: "text", text: prompt }];
+  for (const image of images) {
+    content.push({
+      type: "image",
+      source: { type: "base64", media_type: image.mimeType, data: image.data },
+    });
+  }
+  return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
 }
 
 /** Strict JSON schema for the JSON reply object, with `name` limited to the tool names. */

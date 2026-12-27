@@ -23,8 +23,8 @@ export type ProviderMessage =
   | {
       readonly role: "user";
       // Always a complete plain-text form, including file previews and a note per image,
-      // so a driver that ignores `parts` still works. Command-line drivers read only this
-      // text, so the model sees file previews and notes but not image pixels.
+      // so a driver that ignores `parts` (such as a text-only command-line driver) still
+      // works. Drivers that support images read `parts` for the image pixels.
       readonly text: string;
       // Present only for messages with attachments; holds image data as base64.
       readonly parts?: readonly UserContentPart[];

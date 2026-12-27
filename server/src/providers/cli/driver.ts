@@ -1,8 +1,18 @@
 import { isRecord, type JsonObject } from "../../domain/blocks.ts";
+import { MAX_IMAGE_TOTAL_BYTES } from "../../turns/attachments.ts";
 import type { ProviderCapabilities, ProviderDriver, ProviderErrorCode, ProviderEvent, ProviderInfo, ProviderRequest } from "../types.ts";
 import { ProviderError } from "../types.ts";
 import { buildChildEnv, createScratch, findCommand, PROMPT_LIMIT_BYTES, startCommand, type CommandHandle, type Scratch } from "./process.ts";
-import { buildPrompt, buildSystem, replyEvents, replySchema } from "./protocol.ts";
+import {
+  buildClaudeStreamJsonInput,
+  buildPrompt,
+  buildPromptWithImages,
+  buildSystem,
+  extensionForImageMime,
+  replyEvents,
+  replySchema,
+  type CliImage,
+} from "./protocol.ts";
 import { ReplyDraft } from "./draft.ts";
 
 export interface ParserFailure {
@@ -37,6 +47,8 @@ export interface CliBuildContext {
   readonly schemaPath: string;
   readonly schema: JsonObject | null;
   readonly hasTools: boolean;
+  readonly imagePaths: readonly string[];
+  readonly hasImages: boolean;
 }
 
 export interface CliAdapter {
@@ -45,6 +57,7 @@ export interface CliAdapter {
   readonly defaultCommand: string;
   readonly configHomeEnv: string;
   readonly fixedEnv: Readonly<Record<string, string>>;
+  readonly imageInput: "none" | "files" | "stream-json";
   readonly capabilities: ProviderCapabilities;
   readonly requiresSuccessEvent: boolean;
   readonly schemaFile: boolean;
@@ -317,7 +330,15 @@ async function runDriver(
   let owned = false;
   try {
     const systemText = buildSystem(request);
-    const prompt = buildPrompt(request);
+    let prompt: string;
+    let images: readonly CliImage[] = [];
+    if (adapter.imageInput === "none") {
+      prompt = buildPrompt(request);
+    } else {
+      const built = buildPromptWithImages(request, MAX_IMAGE_TOTAL_BYTES);
+      prompt = built.prompt;
+      images = built.images;
+    }
     if (
       Buffer.byteLength(systemText, "utf8") > PROMPT_LIMIT_BYTES ||
       Buffer.byteLength(prompt, "utf8") > PROMPT_LIMIT_BYTES
@@ -329,17 +350,25 @@ async function runDriver(
       throw new ProviderError("provider_unreachable", COMMAND_NOT_INSTALLED);
     }
 
-    scratch = createScratch();
+    const activeScratch = createScratch();
+    scratch = activeScratch;
     const hasTools = request.tools.length > 0;
     const hasSystem = systemText.trim() !== "";
-    const systemPath = hasSystem ? scratch.writeIoFile("system.txt", systemText) : "";
+    const systemPath = hasSystem ? activeScratch.writeIoFile("system.txt", systemText) : "";
     const schema = hasTools ? replySchema(request.tools) : null;
     let schemaPath = "";
     if (adapter.schemaFile && schema !== null) {
-      schemaPath = scratch.writeIoFile("schema.json", JSON.stringify(schema));
+      schemaPath = activeScratch.writeIoFile("schema.json", JSON.stringify(schema));
     }
+    let imagePaths: string[] = [];
+    if (adapter.imageInput === "files" && images.length > 0) {
+      imagePaths = images.map((image, index) =>
+        activeScratch.writeIoBytes(`image-${index + 1}${extensionForImageMime(image.mimeType)}`, image.bytes),
+      );
+    }
+    const hasImages = images.length > 0;
     const args = adapter.buildArgs({
-      scratch,
+      scratch: activeScratch,
       model: request.model,
       extraArgs: internals.extraArgs,
       systemPath,
@@ -347,7 +376,11 @@ async function runDriver(
       schemaPath,
       schema,
       hasTools,
+      imagePaths,
+      hasImages,
     });
+    const stdinText =
+      adapter.imageInput === "stream-json" && hasImages ? buildClaudeStreamJsonInput(prompt, images) : prompt;
     const env = buildChildEnv(adapter, internals.passEnv, process.env);
     const parser = adapter.createParser();
     const draft = hasTools ? new ReplyDraft() : null;
@@ -360,12 +393,12 @@ async function runDriver(
     const handle = startCommand({
       file,
       args,
-      cwd: scratch.workDir,
+      cwd: activeScratch.workDir,
       env,
-      stdinText: prompt,
+      stdinText,
       timeoutMs: internals.timeoutSeconds * 1000,
       signal,
-      scratch,
+      scratch: activeScratch,
       onLine: (line) => {
         if (pendingError !== null) return { stop: true };
         let parsed: unknown;

@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
 import type { Database } from "bun:sqlite";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
+import { Agent, request as httpRequest } from "node:http";
 import { createConnection } from "node:net";
 import { existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, type App } from "../src/app.ts";
+import { createTurnStream } from "../src/api/sse.ts";
 import { DEFAULT_CONFIG } from "../src/config/config.ts";
 import { openDatabase } from "../src/db/database.ts";
 import type { Bot, Chat } from "../src/domain/types.ts";
@@ -150,6 +153,59 @@ function rawHttpHead(base: string, path: string): Promise<string> {
 
 function multipartBody(boundary: string, parts: readonly string[]): string {
   return parts.map((part) => `--${boundary}\r\n${part}\r\n`).join("") + `--${boundary}--\r\n`;
+}
+
+interface AgentResponse {
+  readonly status: number;
+  readonly body: string;
+  readonly reusedSocket: boolean;
+}
+
+function agentRequest(
+  agent: Agent,
+  urlString: string,
+  options: {
+    readonly method?: string;
+    readonly headers?: Record<string, string>;
+    readonly body?: Uint8Array | string;
+  } = {},
+): Promise<AgentResponse> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(urlString);
+    const body =
+      options.body === undefined
+        ? undefined
+        : typeof options.body === "string"
+          ? Buffer.from(options.body)
+          : Buffer.from(options.body);
+    const headers: Record<string, string> = { ...options.headers };
+    if (body !== undefined) headers["Content-Length"] = String(body.length);
+    const request = httpRequest(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        path: `${url.pathname}${url.search}`,
+        method: options.method ?? "GET",
+        headers,
+        agent,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("error", reject);
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+            reusedSocket: request.reusedSocket === true,
+          });
+        });
+      },
+    );
+    request.on("error", reject);
+    if (body !== undefined) request.write(body);
+    request.end();
+  });
 }
 
 function listMessages(h: Harness, chatId = h.chat.id): Promise<Response> {
@@ -739,5 +795,98 @@ describe("sending messages with attachments", () => {
     const response = await sendMessage(h, { attachmentIds: ["some-id"] });
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: "not_found", message: 'Unknown attachment "some-id".' });
+  });
+});
+
+describe("post-media SSE stream hardening", () => {
+  test("a large JPEG upload followed on the same keep-alive socket by an SSE message completes", async () => {
+    const gate = new Promise<void>((resolve) => setTimeout(resolve, 300));
+    const h = await harness([{ gate, events: sendMessageCall("Done with the photo.") }], {
+      maxBytes: 3 * 1024 * 1024,
+    });
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      const jpeg = new Uint8Array(2 * 1024 * 1024 + 128).fill(0x61);
+      jpeg.set([0xff, 0xd8, 0xff, 0xe0], 0);
+      const boundary = "tapskeepaliveboundary";
+      const prefix = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="Photo.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`,
+      );
+      const suffix = Buffer.from(`\r\n--${boundary}--\r\n`);
+      const multipart = Buffer.concat([prefix, Buffer.from(jpeg), suffix]);
+
+      const uploaded = await agentRequest(agent, `${h.base}/v1/attachments?chatId=${h.chat.id}`, {
+        method: "POST",
+        headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+        body: multipart,
+      });
+      expect(uploaded.status).toBe(201);
+      const uploadedBody = JSON.parse(uploaded.body) as {
+        attachment: { id: string; filename: string; mimeType: string; sizeBytes: number };
+      };
+      expect(uploadedBody.attachment.filename).toBe("Photo.jpg");
+      expect(uploadedBody.attachment.mimeType).toBe("image/jpeg");
+      expect(uploadedBody.attachment.sizeBytes).toBe(jpeg.length);
+
+      const message = await agentRequest(agent, `${h.base}/v1/chats/${h.chat.id}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify({ text: "look", attachmentIds: [uploadedBody.attachment.id] }),
+      });
+      expect(message.reusedSocket).toBe(true);
+      expect(message.status).toBe(200);
+      expect(message.body).toContain("event: turn.completed");
+      expect(message.body).not.toContain("event: turn.failed");
+      expect(message.body).not.toContain('"status":"aborted"');
+      const turn = h.db.query<{ status: string }, []>("SELECT status FROM turns").get();
+      expect(turn?.status).toBe("completed");
+    } finally {
+      agent.destroy();
+    }
+  });
+
+  test("createTurnStream calls onClose once on completion and on cancellation", async () => {
+    let completedCloses = 0;
+    const completed = createTurnStream({
+      onClose: () => {
+        completedCloses += 1;
+      },
+    });
+    completed.emit({ type: "turn.completed", turnId: "turn-1" });
+    expect(completedCloses).toBe(1);
+    completed.dispose();
+    expect(completedCloses).toBe(1);
+
+    let failedCloses = 0;
+    const failed = createTurnStream({
+      onClose: () => {
+        failedCloses += 1;
+      },
+    });
+    failed.emit({
+      type: "turn.failed",
+      turnId: "turn-2",
+      error: { code: "provider_rejected", message: "The provider's command failed." },
+    });
+    expect(failedCloses).toBe(1);
+    failed.dispose();
+    expect(failedCloses).toBe(1);
+
+    let cancelCloses = 0;
+    let cancels = 0;
+    const canceled = createTurnStream({
+      onCancel: () => {
+        cancels += 1;
+      },
+      onClose: () => {
+        cancelCloses += 1;
+      },
+    });
+    expect(canceled.response.body).not.toBeNull();
+    await canceled.response.body?.cancel();
+    expect(cancels).toBe(1);
+    expect(cancelCloses).toBe(1);
+    canceled.dispose();
+    expect(cancelCloses).toBe(1);
   });
 });

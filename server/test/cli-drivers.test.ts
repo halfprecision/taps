@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Buffer } from "node:buffer";
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildPrompt, buildSystem, replySchema } from "../src/providers/cli/protocol.ts";
@@ -389,6 +390,363 @@ describe("cli adapter arguments and environment", () => {
       expect(captured.args, item.name).toContain(`--model=${hostile}`);
       expect(captured.args, item.name).not.toContain(hostile);
     }
+  });
+});
+
+describe("cli image input", () => {
+  test("codex passes image files before the model, keeps its flags and cleans up", async () => {
+    const dir = temp();
+    const capturePath = join(dir.dir, "capture.json");
+    const imageCapturePath = join(dir.dir, "images.json");
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7]);
+    const pngData = Buffer.from(pngBytes).toString("base64");
+    const jpegData = Buffer.from(jpegBytes).toString("base64");
+    const request = makeRequest({
+      messages: [
+        {
+          role: "user",
+          text: "fallback one",
+          parts: [
+            { type: "text", text: "first" },
+            { type: "image", mimeType: "image/png", data: pngData },
+          ],
+        },
+        {
+          role: "user",
+          text: "fallback two",
+          parts: [
+            { type: "text", text: "second" },
+            { type: "image", mimeType: "image/jpeg", data: jpegData },
+          ],
+        },
+      ],
+    });
+    const inspectImages = `{
+      const info = [];
+      for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === "--image" && i + 1 < args.length) {
+          const imagePath = args[i + 1];
+          info.push({
+            path: imagePath,
+            mode: statSync(imagePath).mode & 0o777,
+            base64: readFileSync(imagePath).toString("base64"),
+          });
+        }
+      }
+      writeFileSync(${JSON.stringify(imageCapturePath)}, JSON.stringify(info));
+    }`;
+    const reply = JSON.stringify({ calls: [{ name: "send_message", arguments: '{"text":"hi"}' }] });
+    const script = scriptWith(dir, "codex-images", {
+      capturePath,
+      beforeLines: inspectImages,
+      lines: ADAPTERS[0]!.output(reply),
+    });
+    const driver = new CliDriver(codexAdapter, { id: "codex", command: script, timeoutSeconds: 5 });
+    const events = await collect(driver, request);
+    expect(events[events.length - 1]).toEqual({ type: "finish", reason: "tool_calls" });
+
+    const captured = readCapture(capturePath);
+    const scratch = captured.scratchDir;
+    const firstImagePath = join(scratch, "io", "image-1.png");
+    const secondImagePath = join(scratch, "io", "image-2.jpg");
+    expect(captured.args).toEqual([
+      "exec",
+      "--json",
+      "--ephemeral",
+      "--ignore-user-config",
+      "--ignore-rules",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "--color",
+      "never",
+      "--cd",
+      join(scratch, "work"),
+      "--disable",
+      "shell_tool",
+      "--disable",
+      "unified_exec",
+      "-c",
+      'approval_policy="never"',
+      "-c",
+      'web_search="disabled"',
+      "-c",
+      "project_doc_max_bytes=0",
+      "-c",
+      `model_instructions_file=${JSON.stringify(join(scratch, "io", "system.txt"))}`,
+      ...CODEX_FEATURES.flatMap((feature) => ["-c", `features.${feature}=false`]),
+      "--output-schema",
+      join(scratch, "io", "schema.json"),
+      "--image",
+      firstImagePath,
+      "--image",
+      secondImagePath,
+      "--model=test-model",
+      "-",
+    ]);
+    expect(captured.args.indexOf("--image")).toBeLessThan(captured.args.indexOf("--model=test-model"));
+    expect(captured.args.indexOf("--model=test-model")).toBeLessThan(captured.args.indexOf("-"));
+    expect(captured.cwdFiles).toEqual([]);
+
+    const images = JSON.parse(readFileSync(imageCapturePath, "utf8")) as Array<{
+      path: string;
+      mode: number;
+      base64: string;
+    }>;
+    expect(images).toEqual([
+      { path: firstImagePath, mode: 0o600, base64: pngData },
+      { path: secondImagePath, mode: 0o600, base64: jpegData },
+    ]);
+    for (const image of images) {
+      expect(image.path.startsWith(`${join(scratch, "io")}/`)).toBe(true);
+      expect(image.path.startsWith(`${join(scratch, "work")}/`)).toBe(false);
+    }
+    expect(captured.stdin).toContain("[Attached image 1 (image/png)]");
+    expect(captured.stdin).toContain("[Attached image 2 (image/jpeg)]");
+    expect(captured.stdin).not.toContain(pngData);
+    expect(captured.stdin).not.toContain(jpegData);
+    await waitFor(() => !existsSync(scratch));
+  });
+
+  test("codex removes image files and scratch after child failure and abort", async () => {
+    const dir = temp();
+
+    const failCapturePath = join(dir.dir, "fail.json");
+    const failImageCapturePath = join(dir.dir, "fail-images.json");
+    const failScript = scriptWith(dir, "codex-fail", {
+      capturePath: failCapturePath,
+      beforeLines: `writeFileSync(${JSON.stringify(failImageCapturePath)}, JSON.stringify(args.filter((a) => a === "--image")));`,
+      stderr: "provider failed",
+      exitCode: 1,
+    });
+    const failRequest = makeRequest({
+      messages: [
+        {
+          role: "user",
+          text: "fallback",
+          parts: [
+            { type: "text", text: "look" },
+            { type: "image", mimeType: "image/png", data: Buffer.from([1, 2, 3]).toString("base64") },
+          ],
+        },
+      ],
+    });
+    const failError = await collectError(
+      new CliDriver(codexAdapter, { id: "codex", command: failScript, timeoutSeconds: 5 }),
+      failRequest,
+    );
+    expect(failError).toBeInstanceOf(ProviderError);
+    expect((failError as ProviderError).code).toBe("provider_rejected");
+    const failCaptured = readCapture(failCapturePath);
+    expect(JSON.parse(readFileSync(failImageCapturePath, "utf8"))).toEqual(["--image"]);
+    await waitFor(() => !existsSync(failCaptured.scratchDir));
+
+    const abortCapturePath = join(dir.dir, "abort.json");
+    const abortImageCapturePath = join(dir.dir, "abort-images.json");
+    const abortScript = scriptWith(dir, "codex-abort", {
+      capturePath: abortCapturePath,
+      beforeLines: `writeFileSync(${JSON.stringify(abortImageCapturePath)}, JSON.stringify(args.filter((a) => a === "--image")));
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);`,
+    });
+    const controller = new AbortController();
+    const reason = new Error("stop-images");
+    const pending = collect(
+      new CliDriver(codexAdapter, { id: "codex", command: abortScript, timeoutSeconds: 5 }),
+      failRequest,
+      controller.signal,
+    );
+    await waitFor(() => captureExists(abortCapturePath) && existsSync(abortImageCapturePath));
+    controller.abort(reason);
+    const abortError = await pending.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(abortError).toBe(reason);
+    const abortCaptured = readCapture(abortCapturePath);
+    await waitFor(() => !existsSync(abortCaptured.scratchDir));
+  });
+
+  test("claude uses stream-json only when images are present and keeps its flags", async () => {
+    const dir = temp();
+    const textCapturePath = join(dir.dir, "claude-text.json");
+    const textScript = scriptWith(dir, "claude-text", {
+      capturePath: textCapturePath,
+      lines: ADAPTERS[1]!.output('{"calls":[]}'),
+    });
+    await collect(
+      new CliDriver(claudeAdapter, { id: "claude", command: textScript, timeoutSeconds: 5 }),
+      makeRequest(),
+    );
+    const textCaptured = readCapture(textCapturePath);
+    expect(textCaptured.args).not.toContain("--input-format");
+    expect(textCaptured.stdin).toBe(buildPrompt(makeRequest()));
+
+    const imageCapturePath = join(dir.dir, "claude-images.json");
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 5, 6, 7, 8]);
+    const jpegData = Buffer.from(jpegBytes).toString("base64");
+    const request = makeRequest({
+      messages: [
+        {
+          role: "user",
+          text: "fallback note",
+          parts: [
+            { type: "text", text: "look" },
+            { type: "image", mimeType: "image/jpeg", data: jpegData },
+          ],
+        },
+      ],
+    });
+    const reply = JSON.stringify({ calls: [{ name: "send_message", arguments: '{"text":"hi"}' }] });
+    const imageScript = scriptWith(dir, "claude-images", {
+      capturePath: imageCapturePath,
+      lines: ADAPTERS[1]!.output(reply),
+    });
+    const events = await collect(
+      new CliDriver(claudeAdapter, { id: "claude", command: imageScript, timeoutSeconds: 5 }),
+      request,
+    );
+    expect(events[events.length - 1]).toEqual({ type: "finish", reason: "tool_calls" });
+    const captured = readCapture(imageCapturePath);
+    const scratch = captured.scratchDir;
+    expect(captured.args).toEqual([
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--no-session-persistence",
+      "--safe-mode",
+      "--disable-slash-commands",
+      "--strict-mcp-config",
+      "--tools",
+      "",
+      "--disallowedTools",
+      "mcp__*",
+      "--permission-mode",
+      "dontAsk",
+      "--system-prompt-file",
+      join(scratch, "io", "system.txt"),
+      "--include-partial-messages",
+      "--json-schema",
+      JSON.stringify(replySchema(TOOLS)),
+      "--input-format",
+      "stream-json",
+      "--model=test-model",
+    ]);
+    expect(captured.args.indexOf("--input-format")).toBeLessThan(captured.args.indexOf("--model=test-model"));
+    const stdinLines = captured.stdin.endsWith("\n")
+      ? captured.stdin.slice(0, -1).split("\n")
+      : captured.stdin.split("\n");
+    expect(stdinLines).toHaveLength(1);
+    const message = JSON.parse(stdinLines[0] ?? "") as {
+      type: string;
+      message: { role: string; content: Array<Record<string, unknown>> };
+    };
+    expect(message.type).toBe("user");
+    expect(message.message.role).toBe("user");
+    expect(message.message.content).toHaveLength(2);
+    const textBlock = message.message.content[0];
+    expect(textBlock?.["type"]).toBe("text");
+    expect(typeof textBlock?.["text"]).toBe("string");
+    expect(String(textBlock?.["text"])).toContain("[Attached image 1 (image/jpeg)]");
+    expect(String(textBlock?.["text"])).toContain("look");
+    expect(message.message.content[1]).toEqual({
+      type: "image",
+      source: { type: "base64", media_type: "image/jpeg", data: jpegData },
+    });
+    await waitFor(() => !existsSync(scratch));
+  });
+
+  test("claude accepts an image larger than the prompt byte limit", async () => {
+    const dir = temp();
+    const capturePath = join(dir.dir, "capture.json");
+    const bytes = new Uint8Array(1_100_000).fill(0x5a);
+    const data = Buffer.from(bytes).toString("base64");
+    const request = makeRequest({
+      messages: [
+        {
+          role: "user",
+          text: "fallback note",
+          parts: [
+            { type: "text", text: "look" },
+            { type: "image", mimeType: "image/jpeg", data },
+          ],
+        },
+      ],
+    });
+    const script = scriptWith(dir, "claude-large", {
+      capturePath,
+      lines: ADAPTERS[1]!.output('{"calls":[]}'),
+    });
+    const events = await collect(
+      new CliDriver(claudeAdapter, { id: "claude", command: script, timeoutSeconds: 10 }),
+      request,
+    );
+    expect(events[events.length - 1]).toEqual({ type: "finish", reason: "stop" });
+    const captured = readCapture(capturePath);
+    expect(captured.args).toContain("--input-format");
+    expect(captured.stdin.length).toBeGreaterThan(1_000_000);
+    const parsed = JSON.parse(captured.stdin.trim()) as {
+      message: { content: Array<Record<string, unknown>> };
+    };
+    expect(parsed.message.content).toHaveLength(2);
+    await waitFor(() => !existsSync(captured.scratchDir));
+  });
+
+  test("vibe keeps the plain-text fallback and does not pass or write images", async () => {
+    const dir = temp();
+    const capturePath = join(dir.dir, "capture.json");
+    const ioCapturePath = join(dir.dir, "io.json");
+    const pngBytes = new Uint8Array([1, 2, 3, 4]);
+    const pngData = Buffer.from(pngBytes).toString("base64");
+    const fallback = '[Image "cat.png" (image/png, 4 bytes); the picture itself is not included]';
+    const request = makeRequest({
+      messages: [
+        {
+          role: "user",
+          text: `see\n\n${fallback}`,
+          parts: [
+            { type: "text", text: "see" },
+            { type: "image", mimeType: "image/png", data: pngData },
+          ],
+        },
+      ],
+    });
+    const script = scriptWith(dir, "vibe-images", {
+      capturePath,
+      beforeLines: `writeFileSync(${JSON.stringify(ioCapturePath)}, JSON.stringify(readdirSync(dirname(cwd) + "/io")));`,
+      lines: ADAPTERS[2]!.output('{"calls":[]}'),
+    });
+    await collect(
+      new CliDriver(vibeAdapter, { id: "vibe", command: script, timeoutSeconds: 5 }),
+      request,
+    );
+    const captured = readCapture(capturePath);
+    const scratch = captured.scratchDir;
+    expect(captured.args).toEqual([
+      "--output",
+      "streaming",
+      "--approval-policy",
+      "ask",
+      "--disabled-tools",
+      "*",
+      "--system-prompt-file",
+      join(scratch, "io", "system.txt"),
+      "--model=test-model",
+      "-p",
+    ]);
+    expect(captured.args).not.toContain("--image");
+    expect(captured.args).not.toContain("--input-format");
+    const ioFiles = JSON.parse(readFileSync(ioCapturePath, "utf8")) as string[];
+    expect(ioFiles.some((name) => name.startsWith("image-"))).toBe(false);
+    expect(captured.cwdFiles).toEqual([]);
+    const stdinLines = captured.stdin.split("\n");
+    expect(JSON.parse(stdinLines[1] ?? "")).toEqual({
+      role: "user",
+      text: `see\n\n${fallback}`,
+    });
+    expect(captured.stdin).not.toContain(pngData);
+    await waitFor(() => !existsSync(scratch));
   });
 });
 

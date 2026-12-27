@@ -723,6 +723,8 @@ export class Router {
   }
 
   private async sendMessage(request: Request, chatId: string, server?: Server<undefined>): Promise<Response> {
+    // Bun's default idle timeout is too short while a client sends the body.
+    server?.timeout(request, 0);
     const chat = chats.getChat(this.db, chatId);
     if (chat === null) throw notFound();
     const body = expectObject(await readJsonBody(request));
@@ -741,6 +743,7 @@ export class Router {
     const stream = createTurnStream({
       pingIntervalMs: this.pingIntervalMs,
       onCancel: () => abortController.abort(),
+      onClose: () => request.signal.removeEventListener("abort", onRequestAbort),
     });
 
     try {
@@ -757,8 +760,6 @@ export class Router {
       request.signal.removeEventListener("abort", onRequestAbort);
       throw error;
     }
-    // Bun's default idle timeout would cut the stream; disable it for SSE requests.
-    server?.timeout(request, 0);
     return stream.response;
   }
 }
