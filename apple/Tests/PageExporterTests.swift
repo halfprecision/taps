@@ -120,6 +120,22 @@ struct PageExporterTests {
         #expect(!html.contains("<b>"))
     }
 
+    @Test func htmlEscapesSpecialCharactersFollowedByCombiningMarks() {
+        let combining = "\u{0301}"
+        let title = "\"\(combining) <\(combining)script>"
+        let content = "Quote \"\(combining) and <\(combining)img> and &\(combining) and '\(combining) and >\(combining) [link](https://example.com/?q=\"\(combining))"
+        let html = PageExporter.html(title: title, content: content)
+        #expect(html.contains("&quot;\(combining)"))
+        #expect(html.contains("&lt;\(combining)script&gt;"))
+        #expect(html.contains("&lt;\(combining)img&gt;"))
+        #expect(html.contains("&amp;\(combining)"))
+        #expect(html.contains("&#39;\(combining)"))
+        #expect(html.contains("&gt;\(combining)"))
+        #expect(html.contains("href=\"https://example.com/?q=&quot;\(combining)\""))
+        #expect(!html.contains("<\(combining)script"))
+        #expect(!html.contains("<\(combining)img"))
+    }
+
     @Test func htmlNeutralizesUnsafeLinksAndKeepsSafeOnes() {
         let content = """
         [js](javascript:alert(1))

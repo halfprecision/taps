@@ -302,25 +302,25 @@ public enum PageExporter: Sendable {
     }
 
     private static func escapeHTML(_ text: String) -> String {
-        var result = ""
-        result.reserveCapacity(text.count)
-        for character in text {
-            switch character {
-            case "&":
-                result += "&amp;"
-            case "<":
-                result += "&lt;"
-            case ">":
-                result += "&gt;"
-            case "\"":
-                result += "&quot;"
-            case "'":
-                result += "&#39;"
+        var result = String.UnicodeScalarView()
+        result.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x26: // &
+                result.append(contentsOf: "&amp;".unicodeScalars)
+            case 0x3C: // <
+                result.append(contentsOf: "&lt;".unicodeScalars)
+            case 0x3E: // >
+                result.append(contentsOf: "&gt;".unicodeScalars)
+            case 0x22: // "
+                result.append(contentsOf: "&quot;".unicodeScalars)
+            case 0x27: // '
+                result.append(contentsOf: "&#39;".unicodeScalars)
             default:
-                result.append(character)
+                result.append(scalar)
             }
         }
-        return result
+        return String(result)
     }
 
     // MARK: - HTML document

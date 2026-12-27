@@ -30,13 +30,11 @@ struct ChatExportMenuButton: View {
                 }
                 #if os(macOS)
                 Divider()
-                ShareLink(
-                    item: ChatExporter.markdown(
-                        title: model.title,
-                        messages: model.transcript.messages
-                    ),
-                    subject: Text(model.title)
-                ) {
+                Button {
+                    Task { @MainActor in
+                        await shareTranscript(model)
+                    }
+                } label: {
                     Label("Share Transcript", systemImage: "square.and.arrow.up")
                 }
                 #endif
@@ -106,4 +104,23 @@ struct ChatExportMenuButton: View {
             exportError = error.localizedDescription
         }
     }
+
+    #if os(macOS)
+    private func shareTranscript(_ model: ChatModel) async {
+        guard !isExporting else {
+            return
+        }
+        isExporting = true
+        defer { isExporting = false }
+        do {
+            let messages = try await model.loadAllMessagesForExport()
+            let markdown = ChatExporter.markdown(title: model.title, messages: messages)
+            try ExportPresenter.shareText(markdown)
+        } catch is CancellationError {
+            return
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+    #endif
 }

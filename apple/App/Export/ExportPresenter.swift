@@ -113,6 +113,23 @@ enum ExportPresenter {
         #endif
     }
 
+    #if os(macOS)
+    static func shareText(_ text: String) throws {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first,
+              let contentView = window.contentView else {
+            throw ExportError.unavailable
+        }
+        let picker = NSSharingServicePicker(items: [text])
+        let anchor = NSRect(
+            x: max(16, contentView.bounds.maxX - 44),
+            y: max(16, contentView.bounds.maxY - 44),
+            width: 1,
+            height: 1
+        )
+        picker.show(relativeTo: anchor, of: contentView, preferredEdge: .minY)
+    }
+    #endif
+
     #if os(iOS)
     private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap {
