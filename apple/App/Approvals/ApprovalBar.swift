@@ -1,6 +1,7 @@
 import SwiftUI
 import TapsCore
 
+@MainActor
 func approvalBarItems(session: SessionModel, openTaskId: String?) -> [Approval] {
     if let openTaskId {
         return session.approvals.pending(taskId: openTaskId)
