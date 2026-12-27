@@ -213,6 +213,20 @@ def fetch_live_tree(app_substring: str, max_depth: int, max_nodes: int) -> tuple
         raise SystemExit(2) from exc
 
     state_name_by_value: dict[int, str] = {}
+    value_to_name = getattr(pyatspi, "STATE_VALUE_TO_NAME", None)
+    if isinstance(value_to_name, dict):
+        for key, label in value_to_name.items():
+            if isinstance(key, int) and isinstance(label, str):
+                cleaned = label.strip().lower()
+                if cleaned.startswith("state_"):
+                    cleaned = cleaned[6:]
+                state_name_by_value[int(key)] = cleaned
+    for attr in dir(pyatspi):
+        if not attr.startswith("STATE_") or attr == "STATE_VALUE_TO_NAME":
+            continue
+        value = getattr(pyatspi, attr)
+        if isinstance(value, int):
+            state_name_by_value.setdefault(int(value), attr[6:].lower())
     state_type = getattr(pyatspi, "StateType", None)
     if state_type is not None:
         for attr in dir(state_type):
@@ -220,7 +234,10 @@ def fetch_live_tree(app_substring: str, max_depth: int, max_nodes: int) -> tuple
                 continue
             value = getattr(state_type, attr)
             if isinstance(value, int):
-                state_name_by_value[value] = attr.lower()
+                cleaned = attr.lower()
+                if cleaned.startswith("state_"):
+                    cleaned = cleaned[6:]
+                state_name_by_value.setdefault(int(value), cleaned)
 
     desktop = pyatspi.Registry.getDesktop(0)
     target = None
@@ -248,7 +265,14 @@ def fetch_live_tree(app_substring: str, max_depth: int, max_nodes: int) -> tuple
         try:
             state_set = accessible.getState()
             for state in state_set.getStates():
-                name = state_name_by_value.get(state)
+                nick = getattr(state, "value_nick", None)
+                if isinstance(nick, str) and nick.strip():
+                    cleaned = nick.strip().lower().replace("-", "_")
+                    if cleaned.startswith("state_"):
+                        cleaned = cleaned[6:]
+                    names.append(cleaned)
+                    continue
+                name = state_name_by_value.get(int(state))
                 if name is not None:
                     names.append(name)
         except Exception:

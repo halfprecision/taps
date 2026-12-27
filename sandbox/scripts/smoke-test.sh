@@ -308,6 +308,50 @@ done
 if [[ "$ATSPI_OK" -ne 1 ]]; then
   echo "smoke-test: last AT-SPI2 snapshot/error:" >&2
   printf '%s\n' "$ATSPI_LAST" >&2
+  echo "smoke-test: raw AT-SPI2 diagnostic:" >&2
+  docker exec -i \
+    -e DISPLAY=:99 \
+    -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/taps-runtime/bus \
+    "$CONTAINER_NAME" python3 - <<'PY' >&2 || true
+import pyatspi
+desktop = pyatspi.Registry.getDesktop(0)
+print(f"desktop children={desktop.childCount}")
+def dump(node, depth=0, count=[0]):
+    if count[0] >= 40 or depth > 12:
+        return
+    count[0] += 1
+    try:
+        role = node.getRoleName()
+    except Exception:
+        role = "?"
+    try:
+        name = node.name
+    except Exception:
+        name = ""
+    try:
+        states = [getattr(s, "value_nick", str(s)) for s in node.getState().getStates()]
+    except Exception:
+        states = []
+    try:
+        ext = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        bounds = f"{ext.x},{ext.y},{ext.width}x{ext.height}"
+    except Exception:
+        bounds = "none"
+    print(f"{'  '*depth}{role} name={name!r} bounds={bounds} states={states[:6]}")
+    try:
+        n = node.childCount
+    except Exception:
+        n = 0
+    for i in range(min(n, 20)):
+        try:
+            c = node.getChildAtIndex(i)
+        except Exception:
+            continue
+        if c is not None:
+            dump(c, depth + 1, count)
+for i in range(desktop.childCount):
+    dump(desktop.getChildAtIndex(i))
+PY
   fail "AT-SPI2 did not expose all expected fixture nodes within 30s"
 fi
 echo "smoke-test: [4/7] AT-SPI2 fixture nodes ok"
