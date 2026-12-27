@@ -8,11 +8,14 @@ import { ProviderError, type ProviderMessage } from "../src/providers/types.ts";
 import { insertBot } from "../src/store/bots.ts";
 import { insertChat } from "../src/store/chats.ts";
 import {
+  archiveMemoryNode,
   getMemoryNode,
+  hasManuallyArchivedFact,
   insertMemoryNode,
   isFactForgotten,
   listMemoryNodes,
   permanentlyForgetMemoryNode,
+  restoreMemoryNode,
 } from "../src/store/memory.ts";
 import {
   getEffectiveMemorySettings,
@@ -719,6 +722,213 @@ describe("MemoryLearningService", () => {
     );
     expect(recalled.ok).toBe(true);
     expect(recalled.output).toContain(inferred.id);
+    await cleanupLearning(h);
+  });
+
+  test("learning treats the same body on different paths as distinct inferred notes", async () => {
+    const h = setup([
+      jsonReply([
+        addOp({
+          path: "workstreams/alpha",
+          title: "Alpha",
+          body: "In progress",
+          sourceQuote: "Alpha is in progress.",
+        }),
+        addOp({
+          path: "workstreams/beta",
+          title: "Beta",
+          body: "In progress",
+          sourceQuote: "Beta is in progress.",
+        }),
+      ]),
+    ]);
+    const { messageId } = addMessage(h.db, h.bot, h.chat, "Alpha is in progress. Beta is in progress.");
+    expect(await h.learning.extractMessage(messageId)).toEqual({
+      status: "processed",
+      applied: 2,
+      rejected: 0,
+    });
+    const nodes = listMemoryNodes(h.db, { botId: h.bot.id, status: "active", limit: 10 });
+    expect(nodes.map((node) => `${node.path}:${node.title}`).sort()).toEqual([
+      "workstreams/alpha:Alpha",
+      "workstreams/beta:Beta",
+    ]);
+    await cleanupLearning(h);
+  });
+
+  test("permanent forget during in-flight extraction discards reworded ops and marks the message skipped", async () => {
+    const gate = makeGate();
+    let markStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const h = setup([
+      {
+        gate: gate.promise,
+        onStart: markStarted,
+        events: textThenFinish(
+          JSON.stringify({
+            ops: [
+              addOp({
+                path: "profile",
+                title: "Coffee",
+                body: "Enjoys dark roast coffee.",
+                sourceQuote: "I prefer dark roast coffee.",
+              }),
+            ],
+          }),
+        ),
+      },
+    ]);
+    const forgotten = insertMemoryNode(h.db, {
+      botId: h.bot.id,
+      path: "profile",
+      title: "Coffee",
+      body: "Likes dark roast coffee.",
+    });
+    const { messageId } = addMessage(h.db, h.bot, h.chat, "I prefer dark roast coffee.");
+    const promise = h.learning.extractMessage(messageId);
+    await started;
+    expect(permanentlyForgetMemoryNode(h.db, forgotten.id)).toBe(true);
+    expect(getEffectiveMemorySettings(h.db, h.bot.id).botForgetGeneration).toBe(1);
+    gate.open();
+    expect(await promise).toEqual({ status: "skipped", applied: 0 });
+    expect(listMemoryNodes(h.db, { botId: h.bot.id, status: "all", limit: 10 })).toEqual([]);
+    expect(getProcessedMessage(h.db, messageId)?.status).toBe("skipped");
+    const requestsBefore = h.driver.requests.length;
+    expect(await h.learning.sweep()).toEqual({ processed: 0, applied: 0 });
+    expect(h.driver.requests).toHaveLength(requestsBefore);
+    await cleanupLearning(h);
+  });
+
+  test("forgetting a shared note invalidates in-flight extraction while another bot's forget does not", async () => {
+    const sharedGate = makeGate();
+    let markSharedStarted: () => void = () => {};
+    const sharedStarted = new Promise<void>((resolve) => {
+      markSharedStarted = resolve;
+    });
+    const h = setup([
+      {
+        gate: sharedGate.promise,
+        onStart: markSharedStarted,
+        events: textThenFinish(
+          JSON.stringify({
+            ops: [
+              addOp({
+                path: "profile",
+                title: "Hobby",
+                body: "Enjoys painting.",
+                sourceQuote: "I enjoy painting.",
+              }),
+            ],
+          }),
+        ),
+      },
+    ]);
+    const sharedNote = insertMemoryNode(h.db, {
+      botId: null,
+      path: "rules",
+      title: "Shared rule",
+      body: "Be kind always.",
+    });
+    const sharedMessage = addMessage(h.db, h.bot, h.chat, "I enjoy painting.");
+    const sharedPromise = h.learning.extractMessage(sharedMessage.messageId);
+    await sharedStarted;
+    expect(permanentlyForgetMemoryNode(h.db, sharedNote.id)).toBe(true);
+    expect(getEffectiveMemorySettings(h.db, h.bot.id).globalForgetGeneration).toBe(1);
+    sharedGate.open();
+    expect(await sharedPromise).toEqual({ status: "skipped", applied: 0 });
+    expect(getProcessedMessage(h.db, sharedMessage.messageId)?.status).toBe("skipped");
+    expect(listMemoryNodes(h.db, { botId: h.bot.id, status: "all", limit: 10 })).toEqual([]);
+    await cleanupLearning(h);
+
+    const otherGate = makeGate();
+    let markOtherStarted: () => void = () => {};
+    const otherStarted = new Promise<void>((resolve) => {
+      markOtherStarted = resolve;
+    });
+    const h2 = setup([
+      {
+        gate: otherGate.promise,
+        onStart: markOtherStarted,
+        events: textThenFinish(
+          JSON.stringify({
+            ops: [
+              addOp({
+                path: "profile",
+                title: "Hobby",
+                body: "Enjoys painting.",
+                sourceQuote: "I enjoy painting.",
+              }),
+            ],
+          }),
+        ),
+      },
+    ]);
+    const botB = insertBot(h2.db, { name: "Other bot", instructions: "", provider: "mock", model: "chat-model" });
+    const otherNote = insertMemoryNode(h2.db, {
+      botId: botB.id,
+      path: "profile",
+      title: "Other note",
+      body: "Another bot fact.",
+    });
+    const otherMessage = addMessage(h2.db, h2.bot, h2.chat, "I enjoy painting.");
+    const otherPromise = h2.learning.extractMessage(otherMessage.messageId);
+    await otherStarted;
+    expect(permanentlyForgetMemoryNode(h2.db, otherNote.id)).toBe(true);
+    expect(getEffectiveMemorySettings(h2.db, h2.bot.id).botForgetGeneration).toBe(0);
+    expect(getEffectiveMemorySettings(h2.db, h2.bot.id).globalForgetGeneration).toBe(0);
+    expect(getEffectiveMemorySettings(h2.db, botB.id).botForgetGeneration).toBe(1);
+    otherGate.open();
+    expect(await otherPromise).toEqual({ status: "processed", applied: 1, rejected: 0 });
+    const learned = listMemoryNodes(h2.db, { botId: h2.bot.id, status: "active", limit: 10 });
+    expect(learned).toHaveLength(1);
+    expect(learned[0]).toMatchObject({ title: "Hobby", body: "Enjoys painting." });
+    await cleanupLearning(h2);
+  });
+
+  test("manually archived facts are not recreated by learning and can be restored", async () => {
+    const h = setup([
+      jsonReply([
+        addOp({
+          path: "profile",
+          title: "Tea",
+          body: "Likes green tea.",
+          sourceQuote: "I like green tea.",
+        }),
+      ]),
+    ]);
+    const archived = insertMemoryNode(h.db, {
+      botId: h.bot.id,
+      path: "profile",
+      title: "Tea",
+      body: "Likes green tea.",
+    });
+    archiveMemoryNode(h.db, archived.id, "manual", { now: NOW });
+    expect(hasManuallyArchivedFact(h.db, h.bot.id, "likes GREEN tea!")).toBe(true);
+    const { messageId } = addMessage(h.db, h.bot, h.chat, "I like green tea.");
+    expect(await h.learning.extractMessage(messageId)).toEqual({
+      status: "processed",
+      applied: 0,
+      rejected: 1,
+    });
+    expect(getMemoryNode(h.db, archived.id)?.status).toBe("archived");
+    expect(listMemoryNodes(h.db, { botId: h.bot.id, status: "active", limit: 10 })).toEqual([]);
+
+    const restored = restoreMemoryNode(h.db, archived.id, NOW);
+    expect(restored.kind).toBe("restored");
+    if (restored.kind === "restored") {
+      expect(restored.node).toMatchObject({ id: archived.id, status: "active", confidence: "confirmed" });
+    }
+    expect(hasManuallyArchivedFact(h.db, h.bot.id, "Likes green tea.")).toBe(false);
+    const second = addMessage(h.db, h.bot, h.chat, "I like green tea.");
+    expect(await h.learning.extractMessage(second.messageId)).toEqual({
+      status: "processed",
+      applied: 0,
+      rejected: 0,
+    });
+    const active = listMemoryNodes(h.db, { botId: h.bot.id, status: "active", limit: 10 });
+    expect(active.map((node) => node.id)).toEqual([archived.id]);
     await cleanupLearning(h);
   });
 

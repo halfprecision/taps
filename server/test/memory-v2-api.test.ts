@@ -4,17 +4,21 @@ import type { Database } from "bun:sqlite";
 import { createApp, type App } from "../src/app.ts";
 import { DEFAULT_CONFIG } from "../src/config/config.ts";
 import { openDatabase } from "../src/db/database.ts";
+import { MemoryCleanupService } from "../src/memory/cleanup.ts";
 import type { Bot } from "../src/domain/types.ts";
 import type { ProviderDriver } from "../src/providers/types.ts";
 import { ProviderRegistry } from "../src/providers/registry.ts";
 import { startServer } from "../src/server.ts";
 import { insertBot } from "../src/store/bots.ts";
+import { insertChat } from "../src/store/chats.ts";
 import {
   getMemoryNode,
   insertMemoryNode,
   isFactForgotten,
   listMemoryNodes,
 } from "../src/store/memory.ts";
+import { insertMessage } from "../src/store/messages.ts";
+import { insertTurn } from "../src/store/turns.ts";
 import { MockDriver } from "./support/mock-driver.ts";
 
 interface Harness {
@@ -224,7 +228,7 @@ describe("v2 memory CRUD and history", () => {
     const duplicate = await sendJson(h.base, "POST", "/v1/memory", {
       botId: h.bot.id,
       path: "profile",
-      title: "Duplicate",
+      title: "likes TEA!",
       body: "prefers green TEA!",
     });
     expect(duplicate.status).toBe(409);
@@ -283,11 +287,24 @@ describe("v2 memory CRUD and history", () => {
 
     const otherActive = await createMemory(h.base, {
       botId: h.bot.id,
-      path: "notes",
-      title: "Separate note",
+      path: "profile",
+      title: "Different profile title",
       body: "Distinct body text.",
     });
-    const patchDuplicate = await sendJson(h.base, "PATCH", `/v1/memory/${otherActive.id}`, {
+    const distinctPatch = await sendJson(h.base, "PATCH", `/v1/memory/${otherActive.id}`, {
+      body: "drinks green tea DAILY!",
+    });
+    expect(distinctPatch.status).toBe(200);
+    expect(((await distinctPatch.json()) as { memory: MemoryV2 }).memory.id).toBe(otherActive.id);
+    const another = await createMemory(h.base, {
+      botId: h.bot.id,
+      path: "notes",
+      title: "Another note",
+      body: "Another distinct body.",
+    });
+    const patchDuplicate = await sendJson(h.base, "PATCH", `/v1/memory/${another.id}`, {
+      path: "profile",
+      title: "Likes green tea",
       body: "drinks green tea DAILY!",
     });
     expect(patchDuplicate.status).toBe(409);
@@ -346,7 +363,7 @@ describe("v2 memory CRUD and history", () => {
     insertMemoryNode(h.db, {
       botId: h.bot.id,
       path: "notes",
-      title: "Conflict active",
+      title: "Conflict old",
       body: "conflict FACT!",
     });
     const conflict = await fetch(`${h.base}/v1/memory/${archivedConflict.id}/restore`, { method: "POST" });
@@ -354,7 +371,7 @@ describe("v2 memory CRUD and history", () => {
     expect(await conflict.json()).toMatchObject({ error: "duplicate_memory" });
     expect(getMemoryNode(h.db, archivedConflict.id)?.status).toBe("archived");
 
-    // Restoring a superseded snapshot archives the active node that replaced it.
+    // A snapshot that differs in title is restored as a distinct confirmed note.
     const replaced = await createMemory(h.base, {
       botId: h.bot.id,
       path: "notes",
@@ -373,13 +390,39 @@ describe("v2 memory CRUD and history", () => {
     expect(restored.status).toBe(200);
     expect(((await restored.json()) as { memory: MemoryV2 }).memory).toMatchObject({
       id: restoredSnapshot?.id,
+      title: "Restorable title",
       status: "active",
       confidence: "confirmed",
     });
     expect(getMemoryNode(h.db, replaced.id)).toMatchObject({
+      status: "active",
+      title: "Restorable newer title",
+    });
+
+    // Restoring an exact superseded duplicate archives the active node it replaces.
+    const supersededActive = insertMemoryNode(h.db, {
+      botId: h.bot.id,
+      path: "notes",
+      title: "Exact loop",
+      body: "Exact loop body.",
+    });
+    const supersededSnapshot = insertMemoryNode(h.db, {
+      botId: h.bot.id,
+      path: "notes",
+      title: "Exact loop",
+      body: "Exact loop body.",
+      status: "archived",
+      archivedAt: "2026-01-01T00:00:00.000Z",
+      archiveReason: "superseded",
+      supersededBy: supersededActive.id,
+    });
+    const restoredExact = await fetch(`${h.base}/v1/memory/${supersededSnapshot.id}/restore`, { method: "POST" });
+    expect(restoredExact.status).toBe(200);
+    expect(getMemoryNode(h.db, supersededSnapshot.id)).toMatchObject({ status: "active", confidence: "confirmed" });
+    expect(getMemoryNode(h.db, supersededActive.id)).toMatchObject({
       status: "archived",
       archiveReason: "superseded",
-      supersededBy: restoredSnapshot?.id,
+      supersededBy: supersededSnapshot.id,
     });
 
     // Permanent forget removes active and archived versions and blocks re-learning.
@@ -471,6 +514,77 @@ describe("v2 memory CRUD and history", () => {
     const badJson = await sendJson(h.base, "POST", "/v1/memory", "{nope");
     expect(badJson.status).toBe(400);
     expect(await badJson.json()).toMatchObject({ error: "invalid_json" });
+  });
+  test("preserves distinct confirmed notes that differ in path or title across create, patch, restore and cleanup", async () => {
+    const h = harness();
+    const alpha = await createMemory(h.base, {
+      botId: h.bot.id,
+      path: "workstreams/alpha",
+      title: "Alpha",
+      body: "In progress",
+    });
+    const beta = await createMemory(h.base, {
+      botId: h.bot.id,
+      path: "workstreams/beta",
+      title: "Beta",
+      body: "In progress",
+    });
+    const ruleA = await createMemory(h.base, { botId: h.bot.id, path: "rules", title: "Rule A", body: "Be brief" });
+    const ruleB = await createMemory(h.base, { botId: h.bot.id, path: "rules", title: "Rule B", body: "Be brief" });
+
+    const duplicateCreate = await sendJson(h.base, "POST", "/v1/memory", {
+      botId: h.bot.id,
+      path: "workstreams/alpha",
+      title: "alpha!",
+      body: "IN PROGRESS!",
+    });
+    expect(duplicateCreate.status).toBe(409);
+    expect(await duplicateCreate.json()).toMatchObject({ error: "duplicate_memory" });
+
+    const duplicatePatch = await sendJson(h.base, "PATCH", `/v1/memory/${beta.id}`, {
+      path: "workstreams/alpha",
+      title: "Alpha",
+      body: "In progress",
+    });
+    expect(duplicatePatch.status).toBe(409);
+    expect(await duplicatePatch.json()).toMatchObject({ error: "duplicate_memory" });
+    expect(getMemoryNode(h.db, beta.id)?.path).toBe("workstreams/beta");
+
+    const archivedDistinct = await createMemory(h.base, {
+      botId: h.bot.id,
+      path: "notes",
+      title: "Archived workstream",
+      body: "Shared body",
+    });
+    await fetch(`${h.base}/v1/memory/${archivedDistinct.id}/archive`, { method: "POST" });
+    const activeDistinct = await createMemory(h.base, {
+      botId: h.bot.id,
+      path: "notes",
+      title: "Active workstream",
+      body: "Shared body",
+    });
+    const restoredDistinct = await fetch(`${h.base}/v1/memory/${archivedDistinct.id}/restore`, { method: "POST" });
+    expect(restoredDistinct.status).toBe(200);
+
+    const redundant = insertMemoryNode(h.db, {
+      botId: h.bot.id,
+      path: "workstreams/alpha",
+      title: "Alpha auto",
+      body: "in progress",
+      confidence: "inferred",
+      origin: "auto",
+    });
+    const cleanup = new MemoryCleanupService({ db: h.db, now: () => "2030-01-01T00:00:00.000Z" });
+    const result = cleanup.runOnce("2030-01-01T00:00:00.000Z");
+    expect(result.duplicatesArchived).toBe(1);
+    for (const keep of [alpha, beta, ruleA, ruleB, archivedDistinct, activeDistinct]) {
+      expect(getMemoryNode(h.db, keep.id)?.status, keep.title).toBe("active");
+    }
+    expect(getMemoryNode(h.db, redundant.id)).toMatchObject({
+      status: "archived",
+      archiveReason: "duplicate",
+      supersededBy: alpha.id,
+    });
   });
 });
 
@@ -769,7 +883,7 @@ describe("v2 memory settings", () => {
 });
 
 describe("v2 memory export and import", () => {
-  test("exports with strict bot isolation and imports transactionally with dedupe and upgrades", async () => {
+  test("exports with strict bot isolation", async () => {
     const h = harness();
     const own = await createMemory(h.base, {
       botId: h.bot.id,
@@ -830,9 +944,15 @@ describe("v2 memory export and import", () => {
     expect(withShared.memories.map((item) => item.id).sort()).toEqual([own.id, archived.id, shared.id].sort());
     expect((await fetch(`${h.base}/v1/memory/export?botId=missing`)).status).toBe(404);
     expect((await fetch(`${h.base}/v1/memory/export?includeArchived=maybe`)).status).toBe(400);
+  });
 
+  test("imports simple format with exact dedupe, inferred protection, validation and zero-write rejection", async () => {
+    const h = harness();
     const target = insertBot(h.db, { name: "C", instructions: "", provider: "mock", model: "m" });
-    const imported = await sendJson(h.base, "POST", "/v1/memory/import", {
+    const base = "/v1/memory/import";
+    const count = (): number => listMemoryNodes(h.db, { status: "all", limit: 1000 }).length;
+
+    const imported = await sendJson(h.base, "POST", base, {
       botId: target.id,
       memories: [
         { path: "profile", title: "Imported one", body: "Imported fact one.", expiresAt: "2031-01-02" },
@@ -857,20 +977,46 @@ describe("v2 memory export and import", () => {
     }
     expect(importedBody.memories[0]?.expiresAt).toBe("2031-01-02T23:59:59.999Z");
 
-    const duplicateImport = await sendJson(h.base, "POST", "/v1/memory/import", {
+    const duplicateAndDistinct = await sendJson(h.base, "POST", base, {
       botId: target.id,
       memories: [
-        { path: "profile", title: "Different title", body: "imported FACT one!" },
-        { path: "notes", title: "Imported two", body: "Imported fact two." },
+        { path: "profile", title: "imported ONE!", body: "imported FACT one!" },
+        { path: "notes", title: "Different title", body: "Imported fact two." },
       ],
     });
-    expect(duplicateImport.status).toBe(200);
-    expect(((await duplicateImport.json()) as { imported: unknown }).imported).toEqual({
+    expect(duplicateAndDistinct.status).toBe(200);
+    expect(((await duplicateAndDistinct.json()) as { imported: unknown }).imported).toEqual({
+      added: 1,
+      confirmed: 0,
+      existing: 1,
+    });
+    expect(count()).toBe(3);
+    expect(
+      listMemoryNodes(h.db, { botId: target.id, botScope: "bot_only", status: "active", limit: 20 }).some(
+        (node) => node.title === "Different title",
+      ),
+    ).toBe(true);
+
+    const inferredAgainstConfirmed = await sendJson(h.base, "POST", base, {
+      botId: target.id,
+      memories: [
+        {
+          path: "notes",
+          title: "Inferred duplicate",
+          body: "imported FACT two!",
+          status: "active",
+          confidence: "inferred",
+          provenance: { origin: "auto" },
+        },
+      ],
+    });
+    expect(inferredAgainstConfirmed.status).toBe(200);
+    expect(((await inferredAgainstConfirmed.json()) as { imported: unknown }).imported).toEqual({
       added: 0,
       confirmed: 0,
-      existing: 2,
+      existing: 1,
     });
-    expect(listMemoryNodes(h.db, { botId: target.id, botScope: "bot_only", status: "all", limit: 20 })).toHaveLength(2);
+    expect(count()).toBe(3);
 
     const inferred = insertMemoryNode(h.db, {
       botId: target.id,
@@ -880,7 +1026,28 @@ describe("v2 memory export and import", () => {
       confidence: "inferred",
       origin: "auto",
     });
-    const upgrade = await sendJson(h.base, "POST", "/v1/memory/import", {
+    const inferredAgainstInferred = await sendJson(h.base, "POST", base, {
+      botId: target.id,
+      memories: [
+        {
+          path: "profile",
+          title: "Another inferred title",
+          body: "likes IMPORTED tea!",
+          confidence: "inferred",
+          provenance: { origin: "auto" },
+        },
+      ],
+    });
+    expect(inferredAgainstInferred.status).toBe(200);
+    expect(((await inferredAgainstInferred.json()) as { imported: unknown }).imported).toEqual({
+      added: 0,
+      confirmed: 0,
+      existing: 1,
+    });
+    expect(getMemoryNode(h.db, inferred.id)).toMatchObject({ confidence: "inferred", title: "Auto learned" });
+    expect(count()).toBe(4);
+
+    const upgrade = await sendJson(h.base, "POST", base, {
       botId: target.id,
       memories: [{ path: "profile", title: "Tea", body: "likes IMPORTED tea!" }],
     });
@@ -891,10 +1058,31 @@ describe("v2 memory export and import", () => {
       existing: 0,
     });
     expect(getMemoryNode(h.db, inferred.id)).toMatchObject({ confidence: "confirmed", origin: "auto" });
-    expect(listMemoryNodes(h.db, { botId: target.id, botScope: "bot_only", status: "all", limit: 20 })).toHaveLength(3);
+    expect(count()).toBe(4);
 
-    const beforeReject = listMemoryNodes(h.db, { status: "all", limit: 100 }).length;
-    const rejectedSecret = await sendJson(h.base, "POST", "/v1/memory/import", {
+    const neverDowngrade = await sendJson(h.base, "POST", base, {
+      botId: target.id,
+      memories: [
+        {
+          path: "profile",
+          title: "Downgrade attempt",
+          body: "likes IMPORTED tea!",
+          confidence: "inferred",
+          provenance: { origin: "auto" },
+        },
+      ],
+    });
+    expect(neverDowngrade.status).toBe(200);
+    expect(((await neverDowngrade.json()) as { imported: unknown }).imported).toEqual({
+      added: 0,
+      confirmed: 0,
+      existing: 1,
+    });
+    expect(getMemoryNode(h.db, inferred.id)).toMatchObject({ confidence: "confirmed", origin: "auto" });
+    expect(count()).toBe(4);
+
+    const beforeReject = count();
+    const rejectedSecret = await sendJson(h.base, "POST", base, {
       botId: target.id,
       memories: [
         { path: "notes", title: "Valid first", body: "Should not be saved at all." },
@@ -902,75 +1090,99 @@ describe("v2 memory export and import", () => {
       ],
     });
     expect(rejectedSecret.status).toBe(400);
-    expect(listMemoryNodes(h.db, { status: "all", limit: 100 })).toHaveLength(beforeReject);
-    const rejectedInvalid = await sendJson(h.base, "POST", "/v1/memory/import", {
+    expect(count()).toBe(beforeReject);
+    const rejectedQuoteSecret = await sendJson(h.base, "POST", base, {
       botId: target.id,
       memories: [
-        { path: "notes", title: "Valid first", body: "Should not be saved either." },
+        { path: "notes", title: "Valid second", body: "Should not be saved." },
+        {
+          path: "notes",
+          title: "Secret quote",
+          body: "Clean body.",
+          provenance: { sourceQuote: "password=hunter2" },
+        },
+      ],
+    });
+    expect(rejectedQuoteSecret.status).toBe(400);
+    expect(count()).toBe(beforeReject);
+    const rejectedInvalid = await sendJson(h.base, "POST", base, {
+      botId: target.id,
+      memories: [
+        { path: "notes", title: "Valid third", body: "Should not be saved either." },
         { path: "Bad Path", title: "Bad", body: "Bad item." },
       ],
     });
     expect(rejectedInvalid.status).toBe(400);
-    expect(listMemoryNodes(h.db, { status: "all", limit: 100 })).toHaveLength(beforeReject);
-    expect(
-      (await sendJson(h.base, "POST", "/v1/memory/import", { botId: "missing", memories: [] })).status,
-    ).toBe(404);
+    expect(count()).toBe(beforeReject);
+
+    const invalidBodies: unknown[] = [
+      { botId: target.id, memories: [], extra: true },
+      { botId: target.id, memories: [], version: 3 },
+      { botId: target.id, memories: [], version: "2" },
+      { botId: target.id, memories: [], exportedAt: "" },
+      { botId: target.id, memories: [], exportedAt: "   " },
+      { botId: target.id, memories: [], exportedAt: 5 },
+      { botId: target.id, memories: [], settings: [] },
+      { botId: target.id, memories: [], settings: "x" },
+      { botId: target.id, memories: "nope" },
+      { botId: target.id, memories: Array.from({ length: 501 }, (_, i) => ({ path: "notes", title: `T${i}`, body: `B${i}` })) },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", extra: 1 }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: [] }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: null }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: { bad: 1 } }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: { origin: "robot" } }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: { sourceQuote: "\u0000bad" } }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: { sourceQuote: "a".repeat(401) } }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: { sourceChatId: "" } }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", provenance: { sourceMessageId: 5 } }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", status: "bogus" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", confidence: "maybe" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", archivedAt: "2026-01-01T00:00:00.000Z" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", archiveReason: "manual" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", archivedAt: 5 }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", status: "archived", archivedAt: "not-a-date" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", status: "archived", archiveReason: "bogus" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", createdAt: "2026-01-01" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", updatedAt: "nope" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", id: "" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", id: 5 }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", supersededBy: "" }] },
+      { botId: target.id, memories: [{ path: "notes", title: "x", body: "y", supersededBy: 5 }] },
+      { botId: target.id, memories: [{ botId: null, path: "notes", title: "x", body: "y" }] },
+      { memories: [{ path: "notes", title: "x", body: "y" }] },
+    ];
+    for (const body of invalidBodies) {
+      const response = await sendJson(h.base, "POST", base, body);
+      expect(response.status, JSON.stringify(body)).toBe(400);
+      expect(count()).toBe(beforeReject);
+    }
+    expect((await sendJson(h.base, "POST", base, { botId: "missing", memories: [] })).status).toBe(404);
     expect(
       (
-        await sendJson(h.base, "POST", "/v1/memory/import", {
+        await sendJson(h.base, "POST", base, {
           memories: [{ botId: "missing", path: "notes", title: "x", body: "y" }],
         })
       ).status,
     ).toBe(404);
     expect(
       (
-        await sendJson(h.base, "POST", "/v1/memory/import", {
-          memories: [{ path: "notes", title: "x", body: "y" }],
+        await sendJson(h.base, "POST", base, {
+          botId: null,
+          memories: [{ botId: target.id, path: "notes", title: "x", body: "y" }],
         })
       ).status,
     ).toBe(400);
     expect(
       (
-        await sendJson(h.base, "POST", "/v1/memory/import", {
-          botId: target.id,
-          memories: [{ botId: null, path: "notes", title: "x", body: "y" }],
+        await sendJson(h.base, "POST", base, {
+          botId: null,
+          version: 2,
+          memories: [{ botId: "missing", path: "notes", title: "x", body: "y" }],
         })
       ).status,
-    ).toBe(400);
-    expect((await sendJson(h.base, "POST", "/v1/memory/import", { botId: target.id, memories: "nope" })).status).toBe(
-      400,
-    );
-    expect(
-      (
-        await sendJson(h.base, "POST", "/v1/memory/import", {
-          botId: target.id,
-          memories: [{ path: "notes", title: "x", body: "y", extra: 1 }],
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await sendJson(h.base, "POST", "/v1/memory/import", {
-          botId: target.id,
-          memories: [{ path: "notes", title: "x", body: "y", expiresAt: "nope" }],
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await sendJson(h.base, "POST", "/v1/memory/import", {
-          botId: target.id,
-          memories: Array.from({ length: 501 }, (_, index) => ({
-            path: "notes",
-            title: `Item ${index}`,
-            body: `Body ${index}`,
-          })),
-        })
-      ).status,
-    ).toBe(400);
+    ).toBe(404);
 
-    // Import with mixed item bot ids when no top-level botId is set.
-    const mixed = await sendJson(h.base, "POST", "/v1/memory/import", {
+    const mixed = await sendJson(h.base, "POST", base, {
       memories: [
         { botId: target.id, path: "notes", title: "Mixed bot", body: "Mixed bot fact." },
         { botId: null, path: "notes", title: "Mixed shared", body: "Mixed shared fact." },
@@ -982,8 +1194,14 @@ describe("v2 memory export and import", () => {
       confirmed: 0,
       existing: 0,
     });
+    const sharedFull = await sendJson(h.base, "POST", base, {
+      botId: null,
+      version: 2,
+      memories: [{ path: "notes", title: "Omitted shared", body: "Omitted shared fact." }],
+    });
+    expect(sharedFull.status).toBe(200);
+    expect(getMemoryNode(h.db, ((await sharedFull.json()) as { memories: MemoryV2[] }).memories[0]?.id ?? "")?.botId).toBeNull();
 
-    // Import clears a forgotten tombstone and recreates the fact.
     const forgotten = await createMemory(h.base, {
       botId: target.id,
       path: "notes",
@@ -992,7 +1210,7 @@ describe("v2 memory export and import", () => {
     });
     await fetch(`${h.base}/v1/memory/${forgotten.id}`, { method: "DELETE" });
     expect(isFactForgotten(h.db, target.id, "Forget import", "Forgotten import fact.")).toBe(true);
-    const reimport = await sendJson(h.base, "POST", "/v1/memory/import", {
+    const reimport = await sendJson(h.base, "POST", base, {
       botId: target.id,
       memories: [{ path: "notes", title: "Forget import", body: "Forgotten import fact." }],
     });
@@ -1003,6 +1221,320 @@ describe("v2 memory export and import", () => {
       existing: 0,
     });
     expect(isFactForgotten(h.db, target.id, "Forget import", "Forgotten import fact.")).toBe(false);
+  });
+
+  test("import resolves provenance foreign keys safely", async () => {
+    const h = harness();
+    const target = insertBot(h.db, { name: "C", instructions: "", provider: "mock", model: "m" });
+    const chat = insertChat(h.db, { botId: target.id, title: "target chat" });
+    const turn = insertTurn(h.db, { chatId: chat.id, provider: "mock", model: "m" });
+    const message = insertMessage(h.db, {
+      chatId: chat.id,
+      turnId: turn.id,
+      role: "user",
+      visibility: "visible",
+      status: "complete",
+      blocks: [{ type: "text", text: "source" }],
+    });
+    const otherChat = insertChat(h.db, { botId: h.other.id, title: "other chat" });
+    const otherTurn = insertTurn(h.db, { chatId: otherChat.id, provider: "mock", model: "m" });
+    const otherMessage = insertMessage(h.db, {
+      chatId: otherChat.id,
+      turnId: otherTurn.id,
+      role: "user",
+      visibility: "visible",
+      status: "complete",
+      blocks: [{ type: "text", text: "other" }],
+    });
+
+    const response = await sendJson(h.base, "POST", "/v1/memory/import", {
+      botId: target.id,
+      memories: [
+        {
+          path: "notes",
+          title: "Valid refs",
+          body: "Valid refs body.",
+          provenance: {
+            origin: "tool",
+            sourceChatId: chat.id,
+            sourceMessageId: message.id,
+            sourceQuote: "source quote",
+          },
+        },
+        {
+          path: "notes",
+          title: "Wrong bot chat",
+          body: "Wrong bot chat body.",
+          provenance: {
+            origin: "auto",
+            sourceChatId: otherChat.id,
+            sourceMessageId: otherMessage.id,
+            sourceQuote: "other quote",
+          },
+        },
+        {
+          path: "notes",
+          title: "Wrong message chat",
+          body: "Wrong message chat body.",
+          provenance: {
+            origin: "auto",
+            sourceChatId: chat.id,
+            sourceMessageId: otherMessage.id,
+          },
+        },
+      ],
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { memories: MemoryV2[] };
+    expect(body.memories[0]?.provenance).toEqual({
+      origin: "tool",
+      sourceChatId: chat.id,
+      sourceMessageId: message.id,
+      sourceQuote: "source quote",
+    });
+    expect(body.memories[1]?.provenance).toEqual({
+      origin: "auto",
+      sourceChatId: null,
+      sourceMessageId: null,
+      sourceQuote: "other quote",
+    });
+    expect(body.memories[2]?.provenance).toEqual({
+      origin: "auto",
+      sourceChatId: chat.id,
+      sourceMessageId: null,
+      sourceQuote: null,
+    });
+
+    const shared = await sendJson(h.base, "POST", "/v1/memory/import", {
+      botId: null,
+      memories: [
+        {
+          path: "notes",
+          title: "Shared refs",
+          body: "Shared refs body.",
+          provenance: {
+            origin: "user",
+            sourceChatId: otherChat.id,
+            sourceMessageId: otherMessage.id,
+          },
+        },
+      ],
+    });
+    expect(shared.status).toBe(200);
+    const sharedBody = (await shared.json()) as { memories: MemoryV2[] };
+    expect(sharedBody.memories[0]?.botId).toBeNull();
+    expect(sharedBody.memories[0]?.provenance).toMatchObject({
+      sourceChatId: otherChat.id,
+      sourceMessageId: otherMessage.id,
+    });
+  });
+
+  test("round-trips an exact export body preserving metadata, remapping supersededBy and dropping stale foreign keys", async () => {
+    const source = harness();
+    const sourceChat = insertChat(source.db, { botId: source.bot.id, title: "source chat" });
+    const sourceTurn = insertTurn(source.db, { chatId: sourceChat.id, provider: "mock", model: "m" });
+    const sourceMessage = insertMessage(source.db, {
+      chatId: sourceChat.id,
+      turnId: sourceTurn.id,
+      role: "user",
+      visibility: "visible",
+      status: "complete",
+      blocks: [{ type: "text", text: "I drink tea." }],
+    });
+
+    const initial = await createMemory(source.base, {
+      botId: source.bot.id,
+      path: "profile",
+      title: "Roundtrip active",
+      body: "Active roundtrip body.",
+      expiresAt: "2032-03-04",
+    });
+    const edited = await sendJson(source.base, "PATCH", `/v1/memory/${initial.id}`, {
+      title: "Roundtrip active new",
+      body: "New active roundtrip body.",
+    });
+    expect(edited.status).toBe(200);
+
+    const manual = await createMemory(source.base, {
+      botId: source.bot.id,
+      path: "workstreams/alpha",
+      title: "Manual archived",
+      body: "Manual archive body.",
+    });
+    await fetch(`${source.base}/v1/memory/${manual.id}/archive`, { method: "POST" });
+
+    const inferredActive = insertMemoryNode(source.db, {
+      botId: source.bot.id,
+      path: "notes",
+      title: "Auto inferred",
+      body: "Auto inferred body.",
+      confidence: "inferred",
+      origin: "auto",
+      sourceChatId: sourceChat.id,
+      sourceMessageId: sourceMessage.id,
+      sourceQuote: "Auto source quote.",
+      expiresAt: "2033-01-01T00:00:00.000Z",
+      now: "2026-02-03T04:05:06.000Z",
+    });
+    const inferredArchived = insertMemoryNode(source.db, {
+      botId: source.bot.id,
+      path: "notes",
+      title: "Archived inferred",
+      body: "Archived inferred body.",
+      status: "archived",
+      confidence: "inferred",
+      origin: "auto",
+      sourceQuote: "Archived auto quote.",
+      archivedAt: "2026-02-04T05:06:07.000Z",
+      archiveReason: "obsolete",
+      now: "2026-02-03T04:05:06.000Z",
+    });
+    const shared = await createMemory(source.base, {
+      botId: null,
+      path: "rules",
+      title: "Shared export",
+      body: "Shared export body.",
+    });
+    const other = await createMemory(source.base, {
+      botId: source.other.id,
+      path: "profile",
+      title: "Other source",
+      body: "Other source body.",
+    });
+
+    const exportedResponse = await fetch(`${source.base}/v1/memory/export`);
+    expect(exportedResponse.status).toBe(200);
+    const exported = (await exportedResponse.json()) as {
+      version: number;
+      exportedAt: string;
+      botId: string | null;
+      settings: Record<string, unknown>;
+      memories: MemoryV2[];
+    };
+    expect(exported.version).toBe(2);
+    expect(exported.botId).toBeNull();
+    expect(exported.memories).toHaveLength(7);
+    const exportedActive = exported.memories.find((item) => item.title === "Roundtrip active new");
+    const exportedSnapshot = exported.memories.find((item) => item.title === "Roundtrip active");
+    const exportedManual = exported.memories.find((item) => item.title === "Manual archived");
+    expect(exportedActive).toBeDefined();
+    expect(exportedSnapshot).toBeDefined();
+    expect(exportedManual).toBeDefined();
+
+    const target = harness();
+    for (const bot of [source.bot, source.other]) {
+      target.db.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [bot.id, bot.name, bot.instructions, bot.provider, bot.model, bot.createdAt, bot.updatedAt],
+      );
+    }
+    const importedResponse = await sendJson(target.base, "POST", "/v1/memory/import", exported);
+    expect(importedResponse.status).toBe(200);
+    const imported = (await importedResponse.json()) as {
+      imported: { added: number; confirmed: number; existing: number };
+      memories: MemoryV2[];
+    };
+    expect(imported.imported).toEqual({ added: 7, confirmed: 0, existing: 0 });
+    expect(imported.memories).toHaveLength(7);
+
+    const targetMemories = await listMemories(target.base, {
+      botId: source.bot.id,
+      status: "all",
+      includeExpired: "true",
+      limit: "200",
+    });
+    const targetActive = targetMemories.find((item) => item.title === "Roundtrip active new");
+    const targetSnapshot = targetMemories.find((item) => item.title === "Roundtrip active");
+    const targetManual = targetMemories.find((item) => item.title === "Manual archived");
+    const targetInferred = targetMemories.find((item) => item.title === "Auto inferred");
+    const targetInferredArchived = targetMemories.find((item) => item.title === "Archived inferred");
+    expect(targetActive).toMatchObject({
+      botId: source.bot.id,
+      path: "profile",
+      title: "Roundtrip active new",
+      body: "New active roundtrip body.",
+      status: "active",
+      confidence: "confirmed",
+      expiresAt: "2032-03-04T23:59:59.999Z",
+      archivedAt: null,
+      archiveReason: null,
+      supersededBy: null,
+      provenance: { origin: "user", sourceChatId: null, sourceMessageId: null, sourceQuote: null },
+      createdAt: exportedActive?.createdAt,
+      updatedAt: exportedActive?.updatedAt,
+    });
+    expect(targetActive?.id).not.toBe(exportedActive?.id);
+    expect(targetSnapshot).toMatchObject({
+      status: "archived",
+      confidence: "confirmed",
+      archiveReason: "superseded",
+      supersededBy: targetActive?.id,
+      provenance: { origin: "user" },
+    });
+    expect(targetSnapshot?.id).not.toBe(exportedSnapshot?.id);
+    expect(targetSnapshot?.archivedAt).toBe(exportedSnapshot?.archivedAt);
+    expect(targetManual).toMatchObject({
+      status: "archived",
+      archiveReason: "manual",
+      archivedAt: exportedManual?.archivedAt,
+    });
+    expect(targetInferred).toMatchObject({
+      path: "notes",
+      title: "Auto inferred",
+      body: "Auto inferred body.",
+      status: "active",
+      confidence: "inferred",
+      expiresAt: "2033-01-01T00:00:00.000Z",
+      provenance: {
+        origin: "auto",
+        sourceChatId: null,
+        sourceMessageId: null,
+        sourceQuote: "Auto source quote.",
+      },
+      createdAt: "2026-02-03T04:05:06.000Z",
+      updatedAt: "2026-02-03T04:05:06.000Z",
+    });
+    expect(targetInferred?.id).not.toBe(inferredActive.id);
+    expect(targetInferredArchived).toMatchObject({
+      status: "archived",
+      confidence: "inferred",
+      archiveReason: "obsolete",
+      archivedAt: "2026-02-04T05:06:07.000Z",
+      provenance: { origin: "auto", sourceQuote: "Archived auto quote." },
+    });
+    expect(targetInferredArchived?.id).not.toBe(inferredArchived.id);
+    expect(
+      await listMemories(target.base, { botId: source.other.id, scope: "bot", status: "all", includeExpired: "true" }),
+    ).toEqual([expect.objectContaining({ id: expect.any(String), title: "Other source", botId: source.other.id })]);
+    const targetShared = await listMemories(target.base, { botId: source.other.id, scope: "shared", status: "all" });
+    expect(targetShared).toEqual([
+      expect.objectContaining({ title: "Shared export", botId: null }),
+    ]);
+    expect(other.id).toBeString();
+    expect(shared.id).toBeString();
+
+    const secondResponse = await sendJson(target.base, "POST", "/v1/memory/import", exported);
+    expect(secondResponse.status).toBe(200);
+    expect(((await secondResponse.json()) as { imported: unknown }).imported).toEqual({
+      added: 0,
+      confirmed: 0,
+      existing: 7,
+    });
+    expect(
+      target.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_nodes").get()?.n,
+    ).toBe(7);
+
+    const scopedExport = (await (
+      await fetch(`${source.base}/v1/memory/export?botId=${source.bot.id}`)
+    ).json()) as { botId: string | null; memories: MemoryV2[] };
+    expect(scopedExport.botId).toBe(source.bot.id);
+    const scopedImport = await sendJson(target.base, "POST", "/v1/memory/import", scopedExport);
+    expect(scopedImport.status).toBe(200);
+    expect(((await scopedImport.json()) as { imported: unknown }).imported).toEqual({
+      added: 0,
+      confirmed: 0,
+      existing: 5,
+    });
   });
 });
 

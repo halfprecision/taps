@@ -1,19 +1,23 @@
 import type { Database } from "bun:sqlite";
 import {
+  MEMORY_ARCHIVE_REASONS,
+  MEMORY_ORIGINS,
   parseMemoryBody,
   parseMemoryConfidence,
   parseMemoryExpiresAt,
   parseMemoryPath,
   parseMemoryPathFilter,
   parseMemoryQuery,
+  parseMemoryStatus,
   parseMemoryTitle,
+  parseSourceQuote,
   type MemoryArchiveReason,
   type MemoryConfidence,
   type MemoryOrigin,
   type MemoryStatus,
 } from "../domain/memory.ts";
 import { isRecord } from "../domain/blocks.ts";
-import { containsSecret } from "../domain/memory-safety.ts";
+import { containsSecret, sameFact } from "../domain/memory-safety.ts";
 import { nowIso } from "../domain/types.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
 import * as bots from "../store/bots.ts";
@@ -22,7 +26,7 @@ import {
   clearForgottenFact,
   confirmMemoryNode,
   editMemoryNodeWithHistory,
-  findActiveDuplicates,
+  findActiveExactDuplicates,
   getMemoryNode,
   insertMemoryNode,
   listMemoryNodes,
@@ -119,6 +123,57 @@ export function toV1Memory(node: MemoryNode): ApiMemoryV1 {
 function parseOrInvalid<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string }): T {
   if (!result.ok) throw invalidRequest(result.reason);
   return result.value;
+}
+
+const ISO_DATE_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function parseIsoDateTimeValue(
+  value: unknown,
+  field: string,
+): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string } {
+  if (typeof value !== "string") {
+    return { ok: false, reason: `Field "${field}" must be an ISO 8601 datetime string.` };
+  }
+  const trimmed = value.trim();
+  const match = ISO_DATE_TIME.exec(trimmed);
+  if (match === null) {
+    return { ok: false, reason: `Field "${field}" must be an ISO 8601 datetime string.` };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return { ok: false, reason: `Field "${field}" must be a valid ISO 8601 datetime.` };
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, reason: `Field "${field}" must be a valid ISO 8601 datetime.` };
+  }
+  return { ok: true, value: new Date(parsed).toISOString() };
+}
+
+function parseNullableIdField(value: unknown, field: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    throw invalidRequest(`Field "${field}" must be a non-empty string or null.`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw invalidRequest(`Field "${field}" must be a non-empty string or null.`);
+  }
+  return trimmed;
 }
 
 function parseMemoryBotId(value: unknown, field = "botId"): string | null {
@@ -305,8 +360,8 @@ export class MemoryRoutes {
       throw invalidRequest("Passwords, keys, tokens, and payment card numbers cannot be stored in memory.");
     }
     requireBotExists(this.db, botId);
-    if (findActiveDuplicates(this.db, botId, text).length > 0) {
-      throw new ApiError(409, "duplicate_memory", "A memory with this body already exists.");
+    if (findActiveExactDuplicates(this.db, botId, path, title, text).length > 0) {
+      throw new ApiError(409, "duplicate_memory", "A memory with this path and title already has this body.");
     }
     clearForgottenFact(this.db, botId, title, text);
     const node = insertMemoryNode(this.db, {
@@ -420,9 +475,22 @@ export class MemoryRoutes {
 
   private async importMemories(request: Request): Promise<Response> {
     const body = expectObject(await readJsonBody(request));
-    rejectUnknownFields(body, ["botId", "memories"]);
+    rejectUnknownFields(body, ["version", "exportedAt", "botId", "settings", "memories"]);
+    if (body["version"] !== undefined && body["version"] !== 2) {
+      throw invalidRequest('Field "version" must be 2.');
+    }
+    const version = body["version"] === 2 ? 2 : undefined;
+    if (body["exportedAt"] !== undefined) {
+      const raw = body["exportedAt"];
+      if (typeof raw !== "string" || raw.trim().length === 0) {
+        throw invalidRequest('Field "exportedAt" must be a non-empty string.');
+      }
+    }
+    if (body["settings"] !== undefined && !isRecord(body["settings"])) {
+      throw invalidRequest('Field "settings" must be an object.');
+    }
     const hasTopBot = body["botId"] !== undefined;
-    let topBot: string | null | undefined;
+    let topBot: string | null = null;
     if (hasTopBot) {
       topBot = parseMemoryBotId(body["botId"]);
       requireBotExists(this.db, topBot);
@@ -430,31 +498,73 @@ export class MemoryRoutes {
     const rawMemories = body["memories"];
     if (!Array.isArray(rawMemories)) throw invalidRequest('Field "memories" must be an array.');
     if (rawMemories.length > 500) throw invalidRequest('Field "memories" must have at most 500 items.');
+
+    const ITEM_FIELDS = [
+      "id",
+      "botId",
+      "path",
+      "title",
+      "body",
+      "status",
+      "confidence",
+      "provenance",
+      "expiresAt",
+      "archivedAt",
+      "archiveReason",
+      "supersededBy",
+      "createdAt",
+      "updatedAt",
+    ];
     interface ImportItem {
       readonly botId: string | null;
       readonly path: string;
       readonly title: string;
       readonly body: string;
+      readonly status: MemoryStatus;
+      readonly confidence: MemoryConfidence;
       readonly expiresAt: string | null;
+      readonly origin: MemoryOrigin;
+      readonly sourceChatId: string | null;
+      readonly sourceMessageId: string | null;
+      readonly sourceQuote: string | null;
+      readonly archivedAt: string | null;
+      readonly archiveReason: MemoryArchiveReason | null;
+      readonly oldId: string | null;
+      readonly supersededByOldId: string | null;
+      readonly createdAt: string | null;
+      readonly updatedAt: string | null;
     }
     const items: ImportItem[] = [];
     for (let index = 0; index < rawMemories.length; index += 1) {
       const raw = rawMemories[index];
       if (!isRecord(raw)) throw invalidRequest(`Memory item ${index} must be an object.`);
       for (const key of Object.keys(raw)) {
-        if (!["botId", "path", "title", "body", "expiresAt"].includes(key)) {
+        if (!ITEM_FIELDS.includes(key)) {
           throw invalidRequest(`Memory item ${index} has unknown field "${key}".`);
         }
       }
       let itemBotId: string | null;
       if (hasTopBot) {
-        if (raw["botId"] !== undefined) {
-          const itemBot = parseMemoryBotId(raw["botId"], `memories[${index}].botId`);
-          if (itemBot !== topBot) {
-            throw invalidRequest("An imported memory belongs to another bot.");
+        if (topBot !== null) {
+          if (raw["botId"] !== undefined) {
+            const itemBot = parseMemoryBotId(raw["botId"], `memories[${index}].botId`);
+            if (itemBot !== topBot) throw invalidRequest("An imported memory belongs to another bot.");
           }
+          itemBotId = topBot;
+        } else if (version === 2) {
+          if (raw["botId"] !== undefined) {
+            itemBotId = parseMemoryBotId(raw["botId"], `memories[${index}].botId`);
+            requireBotExists(this.db, itemBotId);
+          } else {
+            itemBotId = null;
+          }
+        } else {
+          if (raw["botId"] !== undefined) {
+            const itemBot = parseMemoryBotId(raw["botId"], `memories[${index}].botId`);
+            if (itemBot !== null) throw invalidRequest("An imported memory belongs to another bot.");
+          }
+          itemBotId = null;
         }
-        itemBotId = topBot ?? null;
       } else {
         if (raw["botId"] === undefined) {
           throw invalidRequest(`Memory item ${index} must provide "botId".`);
@@ -468,14 +578,131 @@ export class MemoryRoutes {
       const path = parseOrInvalid(parseMemoryPath(raw["path"]));
       const title = parseOrInvalid(parseMemoryTitle(raw["title"]));
       const text = parseOrInvalid(parseMemoryBody(raw["body"]));
+      const status =
+        raw["status"] === undefined
+          ? "active"
+          : parseOrInvalid(parseMemoryStatus(raw["status"], `memories[${index}].status`));
+      const confidence =
+        raw["confidence"] === undefined
+          ? "confirmed"
+          : parseOrInvalid(parseMemoryConfidence(raw["confidence"], `memories[${index}].confidence`));
       const expiresAt = parseOrInvalid(
-        parseMemoryExpiresAt(raw["expiresAt"] === undefined ? null : raw["expiresAt"]),
+        parseMemoryExpiresAt(
+          raw["expiresAt"] === undefined ? null : raw["expiresAt"],
+          `memories[${index}].expiresAt`,
+        ),
       );
-      if (containsSecret(title, text)) {
+
+      let origin: MemoryOrigin = "import";
+      let sourceChatId: string | null = null;
+      let sourceMessageId: string | null = null;
+      let sourceQuote: string | null = null;
+      if (raw["provenance"] !== undefined) {
+        const rawProvenance = raw["provenance"];
+        if (!isRecord(rawProvenance)) {
+          throw invalidRequest(`Memory item ${index} provenance must be an object.`);
+        }
+        for (const key of Object.keys(rawProvenance)) {
+          if (!["origin", "sourceChatId", "sourceMessageId", "sourceQuote"].includes(key)) {
+            throw invalidRequest(`Memory item ${index} provenance has unknown field "${key}".`);
+          }
+        }
+        if (rawProvenance["origin"] !== undefined) {
+          const rawOrigin = rawProvenance["origin"];
+          if (typeof rawOrigin !== "string" || !(MEMORY_ORIGINS as readonly string[]).includes(rawOrigin)) {
+            throw invalidRequest(`Memory item ${index} provenance origin is invalid.`);
+          }
+          origin = rawOrigin as MemoryOrigin;
+        }
+        if (rawProvenance["sourceQuote"] !== undefined && rawProvenance["sourceQuote"] !== null) {
+          sourceQuote = parseOrInvalid(
+            parseSourceQuote(rawProvenance["sourceQuote"], `memories[${index}].provenance.sourceQuote`),
+          );
+        }
+        if (rawProvenance["sourceChatId"] !== undefined) {
+          sourceChatId = parseNullableIdField(
+            rawProvenance["sourceChatId"],
+            `memories[${index}].provenance.sourceChatId`,
+          );
+        }
+        if (rawProvenance["sourceMessageId"] !== undefined) {
+          sourceMessageId = parseNullableIdField(
+            rawProvenance["sourceMessageId"],
+            `memories[${index}].provenance.sourceMessageId`,
+          );
+        }
+      }
+
+      let archivedAt: string | null = null;
+      if (raw["archivedAt"] !== undefined && raw["archivedAt"] !== null) {
+        if (status === "active") {
+          throw invalidRequest(`Memory item ${index} archivedAt is only allowed for archived memories.`);
+        }
+        archivedAt = parseOrInvalid(
+          parseIsoDateTimeValue(raw["archivedAt"], `memories[${index}].archivedAt`),
+        );
+      }
+      let archiveReason: MemoryArchiveReason | null = null;
+      if (raw["archiveReason"] !== undefined && raw["archiveReason"] !== null) {
+        if (status === "active") {
+          throw invalidRequest(`Memory item ${index} archiveReason is only allowed for archived memories.`);
+        }
+        const rawReason = raw["archiveReason"];
+        if (typeof rawReason !== "string" || !(MEMORY_ARCHIVE_REASONS as readonly string[]).includes(rawReason)) {
+          throw invalidRequest(`Memory item ${index} archiveReason is invalid.`);
+        }
+        archiveReason = rawReason as MemoryArchiveReason;
+      }
+      let oldId: string | null = null;
+      if (raw["id"] !== undefined) {
+        if (typeof raw["id"] !== "string" || raw["id"].trim().length === 0) {
+          throw invalidRequest(`Memory item ${index} id must be a non-empty string.`);
+        }
+        oldId = raw["id"].trim();
+      }
+      let supersededByOldId: string | null = null;
+      if (raw["supersededBy"] !== undefined && raw["supersededBy"] !== null) {
+        if (typeof raw["supersededBy"] !== "string" || raw["supersededBy"].trim().length === 0) {
+          throw invalidRequest(`Memory item ${index} supersededBy must be a non-empty string or null.`);
+        }
+        supersededByOldId = raw["supersededBy"].trim();
+      }
+      let createdAt: string | null = null;
+      if (raw["createdAt"] !== undefined) {
+        createdAt = parseOrInvalid(
+          parseIsoDateTimeValue(raw["createdAt"], `memories[${index}].createdAt`),
+        );
+      }
+      let updatedAt: string | null = null;
+      if (raw["updatedAt"] !== undefined) {
+        updatedAt = parseOrInvalid(
+          parseIsoDateTimeValue(raw["updatedAt"], `memories[${index}].updatedAt`),
+        );
+      }
+      if (containsSecret(title, text, sourceQuote)) {
         throw invalidRequest("Passwords, keys, tokens, and payment card numbers cannot be stored in memory.");
       }
-      items.push({ botId: itemBotId, path, title, body: text, expiresAt });
+      items.push({
+        botId: itemBotId,
+        path,
+        title,
+        body: text,
+        status,
+        confidence,
+        expiresAt,
+        origin,
+        sourceChatId,
+        sourceMessageId,
+        sourceQuote,
+        archivedAt,
+        archiveReason,
+        oldId,
+        supersededByOldId,
+        createdAt,
+        updatedAt,
+      });
     }
+
     const apply = this.db.transaction(() => {
       let added = 0;
       let confirmed = 0;
@@ -487,21 +714,133 @@ export class MemoryRoutes {
         seenMemoryIds.add(node.id);
         memories.push(node);
       };
+      const batchIds = new Map<string, string>();
+      const pendingSupersede: Array<{
+        readonly newId: string;
+        readonly botId: string | null;
+        readonly ref: string;
+      }> = [];
       const at = nowIso();
+      const resolveSourceRefs = (
+        itemBotId: string | null,
+        rawChatId: string | null,
+        rawMessageId: string | null,
+      ): { readonly sourceChatId: string | null; readonly sourceMessageId: string | null } => {
+        let chatId: string | null = null;
+        if (rawChatId !== null) {
+          const chatRow = this.db
+            .query<{ bot_id: string }, [string]>("SELECT bot_id FROM chats WHERE id = ?")
+            .get(rawChatId);
+          if (chatRow !== null && (itemBotId === null || chatRow.bot_id === itemBotId)) {
+            chatId = rawChatId;
+          }
+        }
+        let messageId: string | null = null;
+        if (chatId !== null && rawMessageId !== null) {
+          const messageRow = this.db
+            .query<{ chat_id: string }, [string]>("SELECT chat_id FROM messages WHERE id = ?")
+            .get(rawMessageId);
+          if (messageRow !== null && messageRow.chat_id === chatId) {
+            messageId = rawMessageId;
+          }
+        }
+        return { sourceChatId: chatId, sourceMessageId: messageId };
+      };
+      const recordResult = (item: ImportItem, node: MemoryNode): void => {
+        remember(node);
+        if (item.oldId !== null) batchIds.set(item.oldId, node.id);
+      };
+      const activeInScope = (botId: string | null): MemoryNode[] =>
+        listMemoryNodes(this.db, {
+          ...(botId === null ? {} : { botId }),
+          botScope: botId === null ? "shared_only" : "bot_only",
+          status: "active",
+          limit: 1_000_000,
+        });
+      const archivedInScope = (botId: string | null, path: string): MemoryNode[] =>
+        listMemoryNodes(this.db, {
+          ...(botId === null ? {} : { botId }),
+          botScope: botId === null ? "shared_only" : "bot_only",
+          status: "archived",
+          path: { kind: "exact", path },
+          limit: 1_000_000,
+        });
+
       for (const item of items) {
-        clearForgottenFact(this.db, item.botId, item.title, item.body);
-        const duplicates = findActiveDuplicates(this.db, item.botId, item.body);
-        const confirmedNode = duplicates.find((node) => node.confidence === "confirmed");
-        if (confirmedNode !== undefined) {
-          existing += 1;
-          remember(confirmedNode);
+        const safe = resolveSourceRefs(item.botId, item.sourceChatId, item.sourceMessageId);
+        if (item.status === "active") {
+          const scopeActive = activeInScope(item.botId);
+          const exactConfirmed = scopeActive.find(
+            (node) =>
+              node.confidence === "confirmed" &&
+              node.path === item.path &&
+              sameFact(node.title, item.title) &&
+              sameFact(node.body, item.body),
+          );
+          if (exactConfirmed !== undefined) {
+            existing += 1;
+            recordResult(item, exactConfirmed);
+            continue;
+          }
+          const samePathBody = scopeActive.filter(
+            (node) => node.path === item.path && sameFact(node.body, item.body),
+          );
+          if (item.confidence === "inferred") {
+            const confirmedSameBody = samePathBody.find((node) => node.confidence === "confirmed");
+            const existingNode =
+              confirmedSameBody ?? samePathBody.find((node) => node.confidence === "inferred");
+            if (existingNode !== undefined) {
+              existing += 1;
+              recordResult(item, existingNode);
+              continue;
+            }
+          } else {
+            const inferredSameBody = samePathBody.find((node) => node.confidence === "inferred");
+            if (inferredSameBody !== undefined) {
+              const upgraded = confirmMemoryNode(this.db, inferredSameBody.id, at) ?? inferredSameBody;
+              clearForgottenFact(this.db, item.botId, item.title, item.body);
+              confirmed += 1;
+              recordResult(item, upgraded);
+              continue;
+            }
+          }
+          if (item.confidence === "confirmed") {
+            clearForgottenFact(this.db, item.botId, item.title, item.body);
+          }
+          const created = insertMemoryNode(this.db, {
+            botId: item.botId,
+            path: item.path,
+            title: item.title,
+            body: item.body,
+            status: "active",
+            confidence: item.confidence,
+            origin: item.origin,
+            sourceChatId: safe.sourceChatId,
+            sourceMessageId: safe.sourceMessageId,
+            sourceQuote: item.sourceQuote,
+            expiresAt: item.expiresAt,
+            now: at,
+            createdAt: item.createdAt ?? at,
+            updatedAt: item.updatedAt ?? at,
+          });
+          added += 1;
+          recordResult(item, created);
+          if (item.supersededByOldId !== null) {
+            pendingSupersede.push({ newId: created.id, botId: item.botId, ref: item.supersededByOldId });
+          }
           continue;
         }
-        const inferredNode = duplicates.find((node) => node.confidence === "inferred");
-        if (inferredNode !== undefined) {
-          const updated = confirmMemoryNode(this.db, inferredNode.id, at) ?? inferredNode;
-          confirmed += 1;
-          remember(updated);
+
+        const reason = item.archiveReason ?? "manual";
+        const existingArchived = archivedInScope(item.botId, item.path).find(
+          (node) =>
+            sameFact(node.title, item.title) &&
+            sameFact(node.body, item.body) &&
+            node.archiveReason === reason,
+        );
+        if (existingArchived !== undefined) {
+          existing += 1;
+          recordResult(item, existingArchived);
           continue;
         }
         const created = insertMemoryNode(this.db, {
@@ -509,16 +848,41 @@ export class MemoryRoutes {
           path: item.path,
           title: item.title,
           body: item.body,
-          status: "active",
-          confidence: "confirmed",
-          origin: "import",
+          status: "archived",
+          confidence: item.confidence,
+          origin: item.origin,
+          sourceChatId: safe.sourceChatId,
+          sourceMessageId: safe.sourceMessageId,
+          sourceQuote: item.sourceQuote,
           expiresAt: item.expiresAt,
+          archivedAt: item.archivedAt ?? at,
+          archiveReason: reason,
+          supersededBy: null,
           now: at,
+          createdAt: item.createdAt ?? at,
+          updatedAt: item.updatedAt ?? at,
         });
         added += 1;
-        remember(created);
+        recordResult(item, created);
+        if (item.supersededByOldId !== null) {
+          pendingSupersede.push({ newId: created.id, botId: item.botId, ref: item.supersededByOldId });
+        }
       }
-      return { added, confirmed, existing, memories };
+
+      for (const pending of pendingSupersede) {
+        const candidateId = batchIds.get(pending.ref) ?? pending.ref;
+        const target = getMemoryNode(this.db, candidateId);
+        const remapped =
+          target !== null &&
+          target.id !== pending.newId &&
+          (target.botId === pending.botId || target.botId === null)
+            ? target.id
+            : null;
+        this.db.run("UPDATE memory_nodes SET superseded_by = ? WHERE id = ?", [remapped, pending.newId]);
+      }
+
+      const refreshed = memories.map((node) => getMemoryNode(this.db, node.id) ?? node);
+      return { added, confirmed, existing, memories: refreshed };
     });
     const outcome = apply.immediate();
     return Response.json({
@@ -563,16 +927,18 @@ export class MemoryRoutes {
     if (body["expiresAt"] !== undefined) {
       patch.expiresAt = parseOrInvalid(parseMemoryExpiresAt(body["expiresAt"]));
     }
+    const nextPath = patch.path ?? node.path;
     const nextTitle = patch.title ?? node.title;
     const nextBody = patch.body ?? node.body;
     if (containsSecret(nextTitle, nextBody)) {
       throw invalidRequest("Passwords, keys, tokens, and payment card numbers cannot be stored in memory.");
     }
     if (
-      patch.body !== undefined &&
-      findActiveDuplicates(this.db, node.botId, nextBody).some((other) => other.id !== node.id)
+      findActiveExactDuplicates(this.db, node.botId, nextPath, nextTitle, nextBody).some(
+        (candidate) => candidate.id !== node.id,
+      )
     ) {
-      throw new ApiError(409, "duplicate_memory", "A memory with this body already exists.");
+      throw new ApiError(409, "duplicate_memory", "A memory with this path and title already has this body.");
     }
     const updated = editMemoryNodeWithHistory(this.db, id, patch);
     if (updated === null) throw notFound();

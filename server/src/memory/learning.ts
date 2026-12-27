@@ -23,6 +23,7 @@ import * as chatsStore from "../store/chats.ts";
 import {
   archiveMemoryNode,
   getMemoryNode,
+  hasManuallyArchivedFact,
   insertMemoryNode,
   isFactForgotten,
   listMemoryNodes,
@@ -223,6 +224,8 @@ export class MemoryLearningService {
     const snapshot = {
       globalGeneration: settings.globalGeneration,
       botGeneration: settings.botGeneration,
+      globalForgetGeneration: settings.globalForgetGeneration,
+      botForgetGeneration: settings.botForgetGeneration,
     };
 
     const useOverride = settings.memoryProvider !== null && settings.memoryModel !== null;
@@ -310,6 +313,19 @@ export class MemoryLearningService {
         return { status: "skipped", applied: 0 };
       }
       const latest = getEffectiveMemorySettings(this.db, bot.id);
+      if (
+        latest.globalForgetGeneration !== snapshot.globalForgetGeneration ||
+        latest.botForgetGeneration !== snapshot.botForgetGeneration
+      ) {
+        markMessageProcessed(this.db, {
+          messageId,
+          botId: bot.id,
+          chatId: chat.id,
+          status: "skipped",
+          now: this.nowIsoString(),
+        });
+        return { status: "skipped", applied: 0 };
+      }
       if (
         latest.learningPaused ||
         latest.globalGeneration !== snapshot.globalGeneration ||
@@ -402,6 +418,10 @@ export class MemoryLearningService {
           rejected += 1;
           continue;
         }
+        if (hasManuallyArchivedFact(this.db, bot.id, body)) {
+          rejected += 1;
+          continue;
+        }
         const replaces: string[] = Array.isArray(rawOp["replaces"])
           ? rawOp["replaces"].filter((item): item is string => typeof item === "string").slice(0, MAX_REPLACES)
           : [];
@@ -419,12 +439,12 @@ export class MemoryLearningService {
           rejected += 1;
           continue;
         }
-        const sameBody = visible.filter((node) => sameFact(node.body, body));
-        const confirmed = sameBody.find((node) => node.confidence === "confirmed");
+        const samePathBody = visible.filter((node) => node.path === path && sameFact(node.body, body));
+        const confirmed = samePathBody.find((node) => node.confidence === "confirmed");
         if (confirmed !== undefined) {
           continue;
         }
-        const ownInferred = sameBody.find(
+        const ownInferred = samePathBody.find(
           (node) => node.confidence === "inferred" && node.botId === bot.id,
         );
         if (ownInferred !== undefined) {
@@ -435,7 +455,7 @@ export class MemoryLearningService {
           applied += 1;
           continue;
         }
-        const sharedInferred = sameBody.find((node) => node.confidence === "inferred" && node.botId === null);
+        const sharedInferred = samePathBody.find((node) => node.confidence === "inferred" && node.botId === null);
         if (sharedInferred !== undefined) {
           continue;
         }

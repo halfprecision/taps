@@ -497,6 +497,7 @@ const VERSION_11: Migration = {
       memory_model TEXT,
       learning_watermark TEXT,
       generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
+      forget_generation INTEGER NOT NULL DEFAULT 0 CHECK (forget_generation >= 0),
       updated_at TEXT NOT NULL,
       CHECK ((scope_key = 'global' AND bot_id IS NULL) OR (bot_id IS NOT NULL AND scope_key = bot_id)),
       CHECK ((memory_provider IS NULL) = (memory_model IS NULL))
@@ -510,6 +511,12 @@ const VERSION_11: Migration = {
       processed_at TEXT NOT NULL
     ) STRICT`);
     db.run("CREATE INDEX memory_processed_bot_status ON memory_processed_messages (bot_id, status)");
+    // Pre-upgrade history must not be swept by background learning.
+    db.run(`INSERT OR IGNORE INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at)
+      SELECT m.id, c.bot_id, m.chat_id, 'skipped', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      FROM messages m
+      JOIN chats c ON c.id = m.chat_id
+      WHERE m.role = 'user' AND m.visibility = 'visible'`);
     db.run(`CREATE TABLE memory_forgotten (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       bot_id TEXT REFERENCES bots(id) ON DELETE CASCADE,

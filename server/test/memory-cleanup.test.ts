@@ -79,6 +79,93 @@ describe("MemoryCleanupService", () => {
     db.close();
   });
 
+  test("preserves confirmed notes that differ by path or title while archiving true duplicates and redundant inferred notes", () => {
+    const db = openDatabase(":memory:");
+    const bot = insertBot(db, { name: "A", instructions: "", provider: "mock", model: "m" });
+    const alpha = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "workstreams/alpha",
+      title: "Alpha",
+      body: "In progress",
+    });
+    const beta = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "workstreams/beta",
+      title: "Beta",
+      body: "In progress",
+    });
+    const ruleA = insertMemoryNode(db, { botId: bot.id, path: "rules", title: "Rule A", body: "Be brief" });
+    const ruleB = insertMemoryNode(db, { botId: bot.id, path: "rules", title: "Rule B", body: "Be brief" });
+    const duplicateKeep = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "workstreams/delta",
+      title: "Delta",
+      body: "Done soon",
+      now: "2026-05-01T00:00:00.000Z",
+    });
+    const duplicateDrop = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "workstreams/delta",
+      title: "Delta",
+      body: "Done soon",
+      now: "2026-04-01T00:00:00.000Z",
+    });
+    const alphaInferred = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "workstreams/alpha",
+      title: "Alpha auto",
+      body: "in progress",
+      confidence: "inferred",
+      origin: "auto",
+    });
+    const gammaInferred = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "workstreams/gamma",
+      title: "Gamma auto",
+      body: "In progress",
+      confidence: "inferred",
+      origin: "auto",
+    });
+    const inferredKeep = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "notes",
+      title: "One",
+      body: "Only inferred fact",
+      confidence: "inferred",
+      origin: "user",
+    });
+    const inferredDrop = insertMemoryNode(db, {
+      botId: bot.id,
+      path: "notes",
+      title: "Two",
+      body: "only inferred fact!",
+      confidence: "inferred",
+      origin: "auto",
+    });
+    const service = new MemoryCleanupService({ db, now: () => "2026-06-01T12:00:00.000Z" });
+    const result = service.runOnce("2026-06-01T12:00:00.000Z");
+    expect(result.duplicatesArchived).toBe(3);
+    for (const keep of [alpha, beta, ruleA, ruleB, duplicateKeep, gammaInferred, inferredKeep]) {
+      expect(getMemoryNode(db, keep.id)?.status, keep.title).toBe("active");
+    }
+    expect(getMemoryNode(db, duplicateDrop.id)).toMatchObject({
+      status: "archived",
+      archiveReason: "duplicate",
+      supersededBy: duplicateKeep.id,
+    });
+    expect(getMemoryNode(db, alphaInferred.id)).toMatchObject({
+      status: "archived",
+      archiveReason: "duplicate",
+      supersededBy: alpha.id,
+    });
+    expect(getMemoryNode(db, inferredDrop.id)).toMatchObject({
+      status: "archived",
+      archiveReason: "duplicate",
+      supersededBy: inferredKeep.id,
+    });
+    db.close();
+  });
+
   test("start and stop are safe to call", () => {
     const db = openDatabase(":memory:");
     const service = new MemoryCleanupService({ db, intervalMs: 10 });

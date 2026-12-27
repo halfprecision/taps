@@ -47,7 +47,7 @@ All shapes are camelCase. Errors are always:
 | 409 | `approval_answered` | This approval was already answered. |
 | 409 | `approval_expired` | This approval has expired. |
 | 409 | `approval_canceled` | This approval was canceled. |
-| 409 | `duplicate_memory` | An active memory with the same fact already exists in that scope. |
+| 409 | `duplicate_memory` | An active memory with the same path, normalized title and body already exists in that scope. |
 | 409 | `invalid_state` | The memory is archived when it must be active, or active when it must be archived. |
 | 409 | `version_conflict` | The page is not at `expectedVersion`; see Pages. |
 | 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
@@ -95,7 +95,7 @@ All shapes are camelCase. Errors are always:
 | `GET /v1/memory/settings?botId=` | `{settings}` — effective global or bot memory settings. |
 | `PATCH /v1/memory/settings?botId=` | `{settings}` — change settings; `botId` may also be in the body. |
 | `GET /v1/memory/export?botId=&includeArchived=&includeShared=` | `{version, exportedAt, botId, settings, memories}` — JSON export. |
-| `POST /v1/memory/import` `{botId?, memories}` | `{imported, memories}` — transactional import. |
+| `POST /v1/memory/import` `{botId?, memories}` | `{imported, memories}` — transactional import; accepts export JSON directly. |
 | `GET /v1/memory/:id?botId=` | `{memory}` — v2 shape; bot isolation enforced when `botId` is given. |
 | `PATCH /v1/memory/:id?botId=` | `{memory}` — any of `path`, `title`, `body`, `expiresAt`; archives the old version as superseded. |
 | `POST /v1/memory/:id/confirm?botId=` | `{memory}` — mark confirmed. |
@@ -253,7 +253,7 @@ MemorySettings = {
   learningPaused: boolean, allowSensitive: boolean,
   memoryProvider: string | null, memoryModel: string | null,
   learningWatermark: string | null, generation: number,
-  updatedAt: string | null
+  forgetGeneration: number, updatedAt: string | null
 }
 Attachment = {
   id, chatId: string | null, messageId: string | null,
@@ -819,9 +819,11 @@ bot only, `scope=shared` to shared only, and `scope=all` to everything.
 `scope=bot` without `botId` is 400.
 
 `POST /v1/memory` takes `{botId, path, title, body, expiresAt?}` with `botId`
-explicit as a string or `null`; unknown bots are 404, active duplicates in the
-same scope are 409 `duplicate_memory`, and successes return 201 `{memory}` with
-`origin: "user"`, `confidence: "confirmed"` and `status: "active"`.
+explicit as a string or `null`; unknown bots are 404, and an active duplicate in
+the same scope with the same path, normalized title and normalized body is 409
+`duplicate_memory` (distinct notes may share a body when their path or title
+differs). Successes return 201 `{memory}` with `origin: "user"`,
+`confidence: "confirmed"` and `status: "active"`.
 
 `GET /v1/memory/:id` returns one memory. Optional `?botId=` enforces isolation:
 another bot's node is 404, while a shared node remains visible. `PATCH` accepts
@@ -831,8 +833,9 @@ version as an archived `superseded` snapshot pointing `supersededBy` at the
 active node and marks the active node `confirmed`. `POST .../confirm` marks an
 active node confirmed, `POST .../archive` archives with reason `manual`,
 `POST .../restore` restores an archived node as active and confirmed (409
-`duplicate_memory` if an unrelated active node has the same fact; a duplicate
-that itself superseded the restored snapshot is archived as superseded), and
+`duplicate_memory` if an unrelated active node has the same path, normalized
+title and normalized body; an exact duplicate that itself superseded the
+restored snapshot is archived as superseded), and
 `DELETE .../:id` permanently forgets the node, its archived versions and
 tombstones, returning 204. Lifecycle calls on the wrong state get 409
 `invalid_state`.
@@ -848,18 +851,54 @@ overridden. Changing pause flags or `allowSensitive` bumps `generation`, and
 unpausing records a watermark so earlier messages are not learned later.
 
 `GET /v1/memory/export` returns
-`{version: 2, exportedAt, botId, settings, memories}`. With `?botId=` it exports
-only that bot's memories (404 for unknown bot); `includeShared=true` adds
-shared nodes and `includeArchived=false` omits archived ones (default includes
-archived). `POST /v1/memory/import` takes optional top-level `botId` plus
-`memories` (0–500 items of `{botId?, path, title, body, expiresAt?}`). If a
-top-level `botId` is given (including `null`), every item must omit it or
-match it; otherwise each item must name its own `botId`. Every item is
-validated first and any invalid field, secret, or unknown bot rejects the
-whole request with zero writes. Inside one transaction each item is added with
-`origin: "import"` and `confidence: "confirmed"` (clearing a matching
-tombstone), upgrades an existing matching inferred note to confirmed, or is
-skipped when a confirmed note already exists, returning
+`{version: 2, exportedAt, botId, settings, memories}` using the full
+`MemoryV2` shape. With `?botId=` it exports only that bot's memories (404 for
+unknown bot); `includeShared=true` adds shared nodes and
+`includeArchived=false` omits archived ones (default includes archived). The
+full export output is accepted directly by `POST /v1/memory/import`, so a full
+export followed by an import round-trips every memory.
+
+`POST /v1/memory/import` accepts optional top-level keys `version` (must be
+`2` when present), `exportedAt` (non-empty string), `botId`, `settings`
+(ignored JSON object) and required `memories` (0–500 items). A simple import
+may use `{botId?, memories}` with item fields `{path, title, body, expiresAt?}`;
+a full-export import also carries `id`, `status`, `confidence`, `provenance`
+(`origin`, `sourceChatId`, `sourceMessageId`, `sourceQuote`), `archivedAt`,
+`archiveReason`, `supersededBy`, `createdAt` and `updatedAt`; unknown keys are
+rejected. Top-level isolation: a non-null `botId` requires every item to omit
+it or match it; `botId: null` with `version: 2` keeps each item's own `botId`
+(verifying non-null bots exist, else 404) and defaults omitted item botIds to
+shared `null`; `botId: null` without `version` is an explicit shared import
+requiring items to omit `botId` or use `null`; with top-level `botId` omitted
+every item must name its own `botId` (non-null must exist, else 404). Every
+item is validated first and any unknown bot, invalid field or secret in title,
+body or `sourceQuote` rejects the whole request with zero writes.
+
+Metadata is preserved on import: `status`, `confidence`, `expiresAt`,
+`origin`, `sourceQuote`, `archivedAt`, `archiveReason`, `createdAt` and
+`updatedAt`. Archived items default `archivedAt` to the import time and
+`archiveReason` to `manual` when omitted/null; active items reject non-null
+archive metadata. Old source chat/message IDs are never required to exist:
+inside the transaction `sourceChatId` is kept only when that chat exists and
+belongs to the item's bot (or the item is shared), and `sourceMessageId` only
+when that message exists in that verified chat; otherwise they become `null`.
+`id` is used only to remap `supersededBy` references within the batch; new
+rows get fresh IDs, and `supersededBy` resolves to a batch-mapped ID or an
+existing `memory_nodes` ID, else `null`.
+
+Import dedupe preserves distinct notes: for active confirmed items an exact
+existing confirmed note (same bot, path, normalized title and normalized body)
+counts as `existing` and stays untouched. Importing an inferred item never
+overrides a confirmed note: an exact confirmed match or any confirmed note with
+the same path and body counts as `existing`. A confirmed item matching an
+active inferred note with the same path and body upgrades that note to
+confirmed (counts as `confirmed`, clearing a forgotten tombstone); an incoming
+inferred item matching an active inferred note with the same path and body
+counts as `existing`. Otherwise the active item is inserted preserving its
+confidence and provenance (clearing a forgotten tombstone when confirmed).
+An archived item matching an existing archived note with the same scope, path,
+normalized title, normalized body and archive reason counts as `existing`;
+otherwise it is inserted with archived metadata. Responses are
 `{imported: {added, confirmed, existing}, memories}`.
 
 Wrong methods get 405 with an `Allow` header; unknown routes get 404. Bad

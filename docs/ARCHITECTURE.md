@@ -345,17 +345,22 @@ provenance/expiry/archive fields, and `memory_nodes_fts` is left intact.
 `memory_settings` stores global (`scope_key = 'global'`, `bot_id` null) and
 per-bot (`scope_key = bot_id`) settings: nullable `learning_paused`,
 `allow_sensitive`, paired `memory_provider`/`memory_model`, a
-`learning_watermark`, a monotonic `generation` and `updated_at`. Effective
-settings OR global and bot pause flags, inherit `allow_sensitive`,
-provider and model from global unless the bot overrides them, and use the
-later watermark; changing pause or sensitive allowance bumps `generation`,
-and unpausing records `now` as `learning_watermark`. `memory_processed_messages`
-tracks each user message as `processed`, `skipped` or `failed` with an attempt
-count, and `memory_forgotten` stores only SHA-256 fact fingerprints (never
-plaintext) scoped to global or one bot so permanently forgotten facts cannot
-be re-learned. Permanent forget removes the target, its archived versions,
-superseded descendants and same-scope archived duplicates with the same fact,
-scrubs FTS5 through the delete triggers and records their fingerprints.
+`learning_watermark`, monotonic `generation`/`forget_generation` counters and
+`updated_at`. Effective settings OR global and bot pause flags, inherit
+`allow_sensitive`, provider and model from global unless the bot overrides
+them, use the later watermark, and expose both global and bot forget
+generations; changing pause or sensitive allowance bumps `generation`,
+unpausing records `now` as `learning_watermark`, and permanent forget bumps
+the target scope's `forget_generation`. `memory_processed_messages` tracks
+each user message as `processed`, `skipped` or `failed` with an attempt count.
+During the migration every pre-existing visible user message is marked
+`skipped` so an upgraded database never sweeps old history. `memory_forgotten`
+stores only SHA-256 fact fingerprints (never plaintext) scoped to global or one
+bot so permanently forgotten facts cannot be re-learned. Permanent forget
+removes the target, its archived versions, superseded descendants and
+same-scope archived duplicates with the same fact, scrubs FTS5 through the
+delete triggers, records their fingerprints and bumps `forget_generation` in
+the same immediate transaction.
 
 Every provider call rebuilds the system prompt with a bounded memory section:
 a short note plus capped rules, profile and active-workstream lists
@@ -386,30 +391,47 @@ three failed attempts. It redacts secrets and sends a JSON payload with today,
 to the bot's provider or to the configured memory provider/model pair (chat
 turns keep the bot provider). The reply is strict JSON ops: adding requires a
 verbatim `sourceQuote` that appears in the user message (after quote folding),
-valid path/title/body/expiry, no secrets and no forgotten-fact tombstone;
-sensitive adds are skipped while `allowSensitive` is false; confirmed notes
-are never overwritten or archived; duplicates of own inferred notes only
-touch `updated_at` and fill a missing quote, shared duplicates are skipped;
-`replaces` only archives active inferred notes owned by the same bot. Archive
-ops only archive active inferred notes owned by the same bot. All ops apply
-in one immediate transaction that re-checks idempotency and pause/generation
-snapshots: a pause or settings change during the provider call discards every
-op and writes nothing. Provider errors, timeouts or invalid JSON count a
-failed attempt without delaying the user's reply, and shutdown aborts in-flight
-extraction without marking it failed. An unref'd hourly sweep processes up to
-40 missed completed messages sequentially when global learning is not paused.
+valid path/title/body/expiry, no secrets, no forgotten-fact tombstone and no
+manually archived note with that fact; sensitive adds are skipped while
+`allowSensitive` is false; confirmed notes are never overwritten or archived;
+duplicates of own inferred notes are matched by path and normalized body,
+touching `updated_at` and filling a missing quote without a new row, shared
+duplicates are skipped; `replaces` only archives active inferred notes owned by
+the same bot. Archive ops only archive active inferred notes owned by the same
+bot. All ops apply in one immediate transaction that re-checks idempotency,
+pause/settings generation snapshots and global/bot forget-generation snapshots:
+a pause or settings change during the provider call discards every op and
+writes nothing, and a permanent forget during the call discards every op
+(including reworded versions), marks the message `skipped` and returns
+without writing nodes so a later sweep does not re-extract it. Forgetting a
+shared note bumps the global forget generation and invalidates every bot's
+in-flight extraction, while forgetting one bot's note only invalidates that
+bot. Provider errors, timeouts or invalid JSON count a failed attempt without
+delaying the user's reply, and shutdown aborts in-flight extraction without
+marking it failed. An unref'd hourly sweep processes up to 40 missed completed
+messages sequentially when global learning is not paused.
 
 An unref'd hourly cleanup runs in one immediate transaction. It archives active
-notes with `expires_at <= now` (`expired`), then groups remaining active notes
-by bot/shared scope and normalized fact key, keeps one per group by priority
-(confirmed over inferred, non-auto origin over auto, a source quote over none,
-newest `updated_at`, highest row number), archives the rest as `duplicate`
-with `superseded_by`, and archives bot-scoped inferred notes whose fact matches
-an active confirmed shared note. The server exposes this model through the
-authenticated v2 `/v1/memory` API (list, create, settings, export, import,
-edit, confirm, archive, restore and permanent delete) while `/v1/memories` keeps
-its original shape for older clients. Both timers and learning shutdown with
-the server.
+notes with `expires_at <= now` (`expired`), then first groups confirmed notes by
+bot/shared scope, path, normalized title and normalized body, keeping one exact
+duplicate per group by priority (non-auto origin over auto, a source quote over
+none, newest `updated_at`, highest row number) and archiving the rest as
+`duplicate`; distinct confirmed notes that differ in path or title are
+preserved. Next it groups remaining active notes by bot/shared scope, path and
+normalized body: if a group has confirmed notes, all distinct confirmed notes
+are kept and every inferred note in the group is archived as `duplicate` with
+`superseded_by` pointing at the best confirmed note; if a group has only
+inferred notes, the highest-priority inferred note is kept and the rest are
+archived. Finally, bot-scoped inferred notes whose path and normalized body
+match an active confirmed shared note are archived as `duplicate` with
+`superseded_by` pointing at that shared note. The server exposes this model
+through the authenticated v2 `/v1/memory` API (list, create, settings, export,
+import, edit, confirm, archive, restore and permanent delete) while
+`/v1/memories` keeps its original shape for older clients. The JSON export
+body is directly accepted by import (including full-export round trips), with
+metadata preserved and batch `supersededBy` references remapped while stale
+chat/message provenance foreign keys become null. Both timers and learning
+shutdown with the server.
 
 **Pages.** `pages` holds a bot's saved documents with title, summary, content
 type (`markdown`, `json-blocks` or `html-sandbox`), content, version and an

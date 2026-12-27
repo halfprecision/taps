@@ -10,6 +10,7 @@ export interface MemorySettingsRow {
   readonly memoryModel: string | null;
   readonly learningWatermark: string | null;
   readonly generation: number;
+  readonly forgetGeneration: number;
   readonly updatedAt: string;
 }
 
@@ -22,6 +23,7 @@ export interface MemorySettingsView {
   readonly memoryModel: string | null;
   readonly learningWatermark: string | null;
   readonly generation: number;
+  readonly forgetGeneration: number;
   readonly updatedAt: string | null;
 }
 
@@ -34,11 +36,12 @@ interface SettingsRow {
   readonly memory_model: string | null;
   readonly learning_watermark: string | null;
   readonly generation: number;
+  readonly forget_generation: number;
   readonly updated_at: string;
 }
 
 const COLUMNS =
-  "scope_key, bot_id, learning_paused, allow_sensitive, memory_provider, memory_model, learning_watermark, generation, updated_at";
+  "scope_key, bot_id, learning_paused, allow_sensitive, memory_provider, memory_model, learning_watermark, generation, forget_generation, updated_at";
 
 function toRow(row: SettingsRow): MemorySettingsRow {
   return {
@@ -50,6 +53,7 @@ function toRow(row: SettingsRow): MemorySettingsRow {
     memoryModel: row.memory_model,
     learningWatermark: row.learning_watermark,
     generation: row.generation,
+    forgetGeneration: row.forget_generation,
     updatedAt: row.updated_at,
   };
 }
@@ -72,6 +76,8 @@ export interface EffectiveMemorySettings {
   readonly learningWatermark: string | null;
   readonly globalGeneration: number;
   readonly botGeneration: number;
+  readonly globalForgetGeneration: number;
+  readonly botForgetGeneration: number;
   readonly effective: {
     readonly botId: string | null;
     readonly learningPaused: boolean;
@@ -80,6 +86,8 @@ export interface EffectiveMemorySettings {
     readonly memoryModel: string | null;
     readonly effectiveWatermark: string | null;
     readonly learningWatermark: string | null;
+    readonly globalForgetGeneration: number;
+    readonly botForgetGeneration: number;
   };
 }
 
@@ -108,11 +116,19 @@ export function getEffectiveMemorySettings(db: Database, botId: string | null): 
     effectiveWatermark,
     learningWatermark: effectiveWatermark,
   };
+  const globalForgetGeneration = globalRow?.forgetGeneration ?? 0;
+  const botForgetGeneration = botRow?.forgetGeneration ?? 0;
   return {
     ...effective,
     globalGeneration: globalRow?.generation ?? 0,
     botGeneration: botRow?.generation ?? 0,
-    effective,
+    globalForgetGeneration,
+    botForgetGeneration,
+    effective: {
+      ...effective,
+      globalForgetGeneration,
+      botForgetGeneration,
+    },
   };
 }
 
@@ -131,6 +147,7 @@ export function getMemorySettingsView(db: Database, botId: string | null): Memor
     memoryModel: effective.memoryModel,
     learningWatermark: effective.effectiveWatermark,
     generation: own?.generation ?? 0,
+    forgetGeneration: own?.forgetGeneration ?? 0,
     updatedAt,
   };
 }
@@ -219,6 +236,23 @@ export function updateMemorySettings(
     return getMemorySettingsView(db, botId);
   });
   return apply.immediate();
+}
+
+export function bumpMemoryForgetGeneration(
+  db: Database,
+  botId: string | null,
+  now?: string,
+): void {
+  const scopeKey = botId ?? "global";
+  const at = now ?? nowIso();
+  db.run(
+    `INSERT INTO memory_settings (scope_key, bot_id, forget_generation, updated_at)
+     VALUES (?, ?, 1, ?)
+     ON CONFLICT(scope_key) DO UPDATE SET
+       forget_generation = memory_settings.forget_generation + 1,
+       updated_at = excluded.updated_at`,
+    [scopeKey, botId, at],
+  );
 }
 
 export interface ProcessedMessageRow {

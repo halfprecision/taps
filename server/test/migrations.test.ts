@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase, schemaVersion } from "../src/db/database.ts";
 import { MIGRATIONS, migrate } from "../src/db/migrations.ts";
+import { MemoryLearningService } from "../src/memory/learning.ts";
+import { ProviderRegistry } from "../src/providers/registry.ts";
+import { insertMessage } from "../src/store/messages.ts";
+import { MockDriver, textThenFinish } from "./support/mock-driver.ts";
 
 function migrationRows(db: Database): number[] {
   return db
@@ -1363,6 +1367,11 @@ describe("migration version 11", () => {
     ]) {
       expect(columns, column).toContain(column);
     }
+    const settingsColumns = db
+      .query<{ name: string }, []>("PRAGMA table_info(memory_settings)")
+      .all()
+      .map((row) => row.name);
+    expect(settingsColumns).toContain("forget_generation");
     const indexes = db
       .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index'")
       .all()
@@ -1379,7 +1388,7 @@ describe("migration version 11", () => {
     db.close();
   });
 
-  test("upgrades a version 10 file preserving rows and FTS, with memory constraints and cascades", () => {
+  test("upgrades a version 10 file preserving rows and FTS, with memory constraints and cascades", async () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -1427,11 +1436,77 @@ describe("migration version 11", () => {
       expect(migrationRows(db)).toEqual([10, 11]);
       expect(
         db
+          .query<{ message_id: string; bot_id: string; chat_id: string; status: string; attempts: number }, []>(
+            "SELECT message_id, bot_id, chat_id, status, attempts FROM memory_processed_messages WHERE message_id = 'msg_v10'",
+          )
+          .get(),
+      ).toEqual({
+        message_id: "msg_v10",
+        bot_id: "bot_v10",
+        chat_id: "chat_v10",
+        status: "skipped",
+        attempts: 1,
+      });
+      const upgradeDriver = new MockDriver(
+        [
+          {
+            events: textThenFinish(
+              JSON.stringify({
+                ops: [
+                  {
+                    op: "add",
+                    path: "profile",
+                    title: "Pottery",
+                    body: "The user started pottery after the upgrade.",
+                    sourceQuote: "I started pottery.",
+                  },
+                ],
+              }),
+            ),
+          },
+        ],
+        "mock",
+      );
+      const upgradeLearning = new MemoryLearningService({
+        db,
+        providers: new ProviderRegistry([upgradeDriver]),
+        now: () => now,
+      });
+      const postUpgradeMessage = insertMessage(db, {
+        chatId: "chat_v10",
+        turnId: "turn_v10",
+        role: "user",
+        visibility: "visible",
+        status: "complete",
+        blocks: [{ type: "text", text: "After upgrade I started pottery." }],
+      });
+      expect(await upgradeLearning.sweep()).toEqual({ processed: 1, applied: 1 });
+      expect(upgradeDriver.requests).toHaveLength(1);
+      expect(upgradeDriver.requests[0]?.messages[0]).toMatchObject({
+        role: "user",
+        text: expect.stringContaining("After upgrade I started pottery."),
+      });
+      expect(upgradeDriver.requests[0]?.messages[0]).not.toMatchObject({
+        text: expect.stringContaining('"hello"'),
+      });
+      expect(
+        db
+          .query<{ status: string }, [string]>("SELECT status FROM memory_processed_messages WHERE message_id = ?")
+          .get(postUpgradeMessage.id),
+      ).toEqual({ status: "processed" });
+      expect(
+        db
+          .query<{ status: string }, []>("SELECT status FROM memory_processed_messages WHERE message_id = 'msg_v10'")
+          .get(),
+      ).toEqual({ status: "skipped" });
+      await upgradeLearning.stop();
+      expect(
+        db
           .query(
             `SELECT id, bot_id, path, title, body, status, confidence, origin,
                     source_chat_id, source_message_id, source_quote, expires_at,
                     archived_at, archive_reason, superseded_by, created_at, updated_at
-             FROM memory_nodes ORDER BY id`,
+             FROM memory_nodes WHERE id IN ('mem_v10', 'mem_shared_v10') ORDER BY id`,
           )
           .all(),
       ).toEqual([
@@ -1538,6 +1613,7 @@ describe("migration version 11", () => {
       expect(() => db.run("UPDATE memory_settings SET learning_paused = 2 WHERE scope_key = 'global'")).toThrow();
       expect(() => db.run("UPDATE memory_settings SET allow_sensitive = 2 WHERE scope_key = 'global'")).toThrow();
       expect(() => db.run("UPDATE memory_settings SET generation = -1 WHERE scope_key = 'global'")).toThrow();
+      expect(() => db.run("UPDATE memory_settings SET forget_generation = -1 WHERE scope_key = 'global'")).toThrow();
       expect(() =>
         db.run(
           "INSERT INTO memory_settings (scope_key, bot_id, updated_at) VALUES ('ghost', 'ghost', ?)",
@@ -1553,10 +1629,6 @@ describe("migration version 11", () => {
           .get(),
       ).toEqual({ memory_provider: "mock", memory_model: "m" });
 
-      db.run(
-        "INSERT INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at) VALUES (?, ?, ?, ?, ?, ?)",
-        ["msg_v10", "bot_v10", "chat_v10", "processed", 1, now],
-      );
       expect(() =>
         db.run(
           "INSERT INTO memory_processed_messages (message_id, bot_id, chat_id, status, attempts, processed_at) VALUES ('bad_msg', 'bot_v10', 'chat_v10', 'done', 1, ?)",
@@ -1631,7 +1703,11 @@ describe("migration version 11", () => {
         [now, now, now],
       );
       db.run("DELETE FROM messages WHERE id = 'msg_v10'");
-      expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_processed_messages").get()?.n).toBe(0);
+      expect(
+        db
+          .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memory_processed_messages WHERE message_id = 'msg_v10'")
+          .get()?.n,
+      ).toBe(0);
       expect(
         db
           .query<{ source_chat_id: string | null; source_message_id: string | null }, []>(

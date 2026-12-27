@@ -87,42 +87,80 @@ export class MemoryCleanupService {
       for (const row of this.db.query<{ id: string; num: number }, []>("SELECT id, num FROM memory_nodes").all()) {
         nums.set(row.id, row.num);
       }
-      const groups = new Map<string, MemoryNode[]>();
-      for (const node of active) {
-        const key = normalizeFactKey(node.body);
-        if (key.length === 0) continue;
-        const groupKey = `${node.botId ?? "__shared__"}\u0000${key}`;
-        const group = groups.get(groupKey);
-        if (group === undefined) groups.set(groupKey, [node]);
-        else group.push(node);
-      }
       const archivedIds = new Set<string>();
       let duplicatesArchived = 0;
-      for (const group of groups.values()) {
+      const archiveDuplicate = (node: MemoryNode, keep: MemoryNode): void => {
+        if (archivedIds.has(node.id) || node.id === keep.id) return;
+        archiveMemoryNode(this.db, node.id, "duplicate", { now: at, supersededBy: keep.id });
+        archivedIds.add(node.id);
+        duplicatesArchived += 1;
+      };
+
+      const confirmedGroups = new Map<string, MemoryNode[]>();
+      for (const node of active) {
+        if (node.confidence !== "confirmed") continue;
+        const titleKey = normalizeFactKey(node.title);
+        const bodyKey = normalizeFactKey(node.body);
+        if (titleKey.length === 0 || bodyKey.length === 0) continue;
+        const groupKey = `${node.botId ?? "__shared__"}\u0000${node.path}\u0000${titleKey}\u0000${bodyKey}`;
+        const group = confirmedGroups.get(groupKey);
+        if (group === undefined) confirmedGroups.set(groupKey, [node]);
+        else group.push(node);
+      }
+      for (const group of confirmedGroups.values()) {
         if (group.length < 2) continue;
         const sorted = [...group].sort((a, b) => comparePriority(a, b, nums));
         const keep = sorted[0];
         if (keep === undefined) continue;
-        for (const node of sorted.slice(1)) {
-          archiveMemoryNode(this.db, node.id, "duplicate", { now: at, supersededBy: keep.id });
-          archivedIds.add(node.id);
-          duplicatesArchived += 1;
+        for (const node of sorted.slice(1)) archiveDuplicate(node, keep);
+      }
+
+      const remainingAfterExact = active.filter((node) => !archivedIds.has(node.id));
+      const bodyGroups = new Map<string, MemoryNode[]>();
+      for (const node of remainingAfterExact) {
+        const bodyKey = normalizeFactKey(node.body);
+        if (bodyKey.length === 0) continue;
+        const groupKey = `${node.botId ?? "__shared__"}\u0000${node.path}\u0000${bodyKey}`;
+        const group = bodyGroups.get(groupKey);
+        if (group === undefined) bodyGroups.set(groupKey, [node]);
+        else group.push(node);
+      }
+      for (const group of bodyGroups.values()) {
+        const confirmed = group.filter((node) => node.confidence === "confirmed" && !archivedIds.has(node.id));
+        const inferred = group.filter((node) => node.confidence === "inferred" && !archivedIds.has(node.id));
+        if (confirmed.length > 0 && inferred.length > 0) {
+          const sortedConfirmed = [...confirmed].sort((a, b) => comparePriority(a, b, nums));
+          const bestConfirmed = sortedConfirmed[0];
+          if (bestConfirmed === undefined) continue;
+          for (const node of inferred) archiveDuplicate(node, bestConfirmed);
+        } else if (confirmed.length === 0 && inferred.length >= 2) {
+          const sortedInferred = [...inferred].sort((a, b) => comparePriority(a, b, nums));
+          const keep = sortedInferred[0];
+          if (keep === undefined) continue;
+          for (const node of sortedInferred.slice(1)) archiveDuplicate(node, keep);
         }
       }
 
-      const remaining = active.filter((node) => !archivedIds.has(node.id));
-      const sharedConfirmed = remaining.filter(
-        (node) => node.botId === null && node.confidence === "confirmed",
-      );
-      for (const node of remaining) {
+      const remainingAfterInferred = active.filter((node) => !archivedIds.has(node.id));
+      const sharedConfirmedByKey = new Map<string, MemoryNode>();
+      for (const node of remainingAfterInferred) {
+        if (node.botId !== null || node.confidence !== "confirmed") continue;
+        const bodyKey = normalizeFactKey(node.body);
+        if (bodyKey.length === 0) continue;
+        const key = `${node.path}\u0000${bodyKey}`;
+        const existing = sharedConfirmedByKey.get(key);
+        if (existing === undefined || comparePriority(node, existing, nums) < 0) {
+          sharedConfirmedByKey.set(key, node);
+        }
+      }
+      for (const node of remainingAfterInferred) {
         if (node.botId === null || node.confidence !== "inferred") continue;
-        const key = normalizeFactKey(node.body);
-        if (key.length === 0) continue;
-        const sharedKeep = sharedConfirmed.find((item) => normalizeFactKey(item.body) === key);
+        if (archivedIds.has(node.id)) continue;
+        const bodyKey = normalizeFactKey(node.body);
+        if (bodyKey.length === 0) continue;
+        const sharedKeep = sharedConfirmedByKey.get(`${node.path}\u0000${bodyKey}`);
         if (sharedKeep === undefined) continue;
-        archiveMemoryNode(this.db, node.id, "duplicate", { now: at, supersededBy: sharedKeep.id });
-        archivedIds.add(node.id);
-        duplicatesArchived += 1;
+        archiveDuplicate(node, sharedKeep);
       }
       return { expiredArchived: expired.length, duplicatesArchived };
     });

@@ -9,6 +9,7 @@ import {
 } from "../domain/memory.ts";
 import { factFingerprint, sameFact } from "../domain/memory-safety.ts";
 import { newId, nowIso } from "../domain/types.ts";
+import { bumpMemoryForgetGeneration } from "./memory-settings.ts";
 
 export interface MemoryNode {
   readonly id: string;
@@ -94,11 +95,15 @@ export interface InsertMemoryNodeInput {
   readonly archiveReason?: MemoryArchiveReason | null | undefined;
   readonly supersededBy?: string | null | undefined;
   readonly now?: string | undefined;
+  readonly createdAt?: string | undefined;
+  readonly updatedAt?: string | undefined;
 }
 
 /** botId null means the node is shared by all bots. */
 export function insertMemoryNode(db: Database, input: InsertMemoryNodeInput): MemoryNode {
   const now = input.now ?? nowIso();
+  const createdAt = input.createdAt ?? now;
+  const updatedAt = input.updatedAt ?? now;
   const node: MemoryNode = {
     id: newId(),
     botId: input.botId,
@@ -115,8 +120,8 @@ export function insertMemoryNode(db: Database, input: InsertMemoryNodeInput): Me
     archivedAt: input.archivedAt ?? null,
     archiveReason: input.archiveReason ?? null,
     supersededBy: input.supersededBy ?? null,
-    createdAt: now,
-    updatedAt: now,
+    createdAt,
+    updatedAt,
   };
   db.run(
     `INSERT INTO memory_nodes
@@ -288,14 +293,13 @@ export function restoreMemoryNode(db: Database, id: string, now?: string): Resto
     if (existing === null) return { kind: "not_found" };
     if (existing.status !== "archived") return { kind: "invalid_state" };
     const at = now ?? nowIso();
-    const duplicates = db
-      .query<NodeRow, [string | null, string]>(
-        `SELECT ${COLUMNS} FROM memory_nodes
-         WHERE bot_id IS ? AND status = 'active' AND id != ?`,
-      )
-      .all(existing.botId, existing.id)
-      .map((row) => toNode(row))
-      .filter((node) => sameFact(node.body, existing.body));
+    const duplicates = findActiveExactDuplicates(
+      db,
+      existing.botId,
+      existing.path,
+      existing.title,
+      existing.body,
+    ).filter((node) => node.id !== existing.id);
     const superseded = duplicates.find((node) => existing.supersededBy !== null && node.id === existing.supersededBy);
     const unrelated = duplicates.find((node) => node !== superseded);
     if (unrelated !== undefined || (duplicates.length > 0 && superseded === undefined)) {
@@ -370,6 +374,7 @@ export function permanentlyForgetMemoryNode(db: Database, id: string, now?: stri
       }
     }
     db.run(`DELETE FROM memory_nodes WHERE id IN (${placeholders})`, ids);
+    bumpMemoryForgetGeneration(db, target.botId, at);
     return true;
   });
   return apply.immediate();
@@ -417,6 +422,42 @@ export function clearForgottenFact(
     `DELETE FROM memory_forgotten WHERE scope_key = ? AND fingerprint IN (${placeholders})`,
     [botId ?? "global", ...fingerprints],
   );
+}
+
+export function findActiveExactDuplicates(
+  db: Database,
+  botId: string | null,
+  path: string,
+  title: string,
+  body: string,
+): MemoryNode[] {
+  const rows = db
+    .query<NodeRow, [string | null, string]>(
+      `SELECT ${COLUMNS} FROM memory_nodes
+       WHERE bot_id IS ? AND status = 'active' AND path = ?`,
+    )
+    .all(botId, path);
+  return rows
+    .map((row) => toNode(row))
+    .filter((node) => sameFact(node.title, title) && sameFact(node.body, body));
+}
+
+export function hasManuallyArchivedFact(db: Database, botId: string | null, body: string): boolean {
+  const rows =
+    botId === null
+      ? db
+          .query<NodeRow, []>(
+            `SELECT ${COLUMNS} FROM memory_nodes
+             WHERE bot_id IS NULL AND status = 'archived' AND archive_reason = 'manual'`,
+          )
+          .all()
+      : db
+          .query<NodeRow, [string]>(
+            `SELECT ${COLUMNS} FROM memory_nodes
+             WHERE (bot_id = ? OR bot_id IS NULL) AND status = 'archived' AND archive_reason = 'manual'`,
+          )
+          .all(botId);
+  return rows.some((row) => sameFact(row.body, body));
 }
 
 export function findActiveDuplicates(
