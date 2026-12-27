@@ -73,7 +73,11 @@ struct CameraPage: View {
     }
 
     private var preview: some View {
-        CameraPreview(session: model.session.session, position: model.position)
+        CameraPreview(
+            session: model.session.session,
+            position: model.position,
+            isRunning: model.state == .running
+        )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(model.state == .running ? 1 : 0)
             .animation(.easeInOut(duration: 0.2), value: model.state)
@@ -316,6 +320,8 @@ private struct ShutterButtonStyle: ButtonStyle {
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let position: CameraPosition
+    /// The preview has no connection to rotate until the camera runs, so this must cause an update.
+    let isRunning: Bool
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()

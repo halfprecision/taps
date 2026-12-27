@@ -104,7 +104,7 @@ private final class PhotoDataRequest: @unchecked Sendable {
         let alreadyCancelled = cancelled
         lock.unlock()
         if alreadyCancelled {
-            continuation.resume(returning: nil)
+            finish(nil)
         }
     }
 
@@ -170,11 +170,9 @@ final class PhotoGridModel {
         started = true
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if current == .notDetermined {
-            let resolved = await withCheckedContinuation { continuation in
-                PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
-                    continuation.resume(returning: photoAccess(for: status))
-                }
-            }
+            let resolved = photoAccess(
+                for: await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            )
             guard !Task.isCancelled else {
                 started = false
                 return
@@ -210,7 +208,7 @@ final class PhotoGridModel {
             targetSize: targetSize,
             contentMode: .aspectFill,
             options: options
-        ) { image, info in
+        ) { @Sendable image, info in
             if (info?[PHImageCancelledKey] as? Bool) == true {
                 return
             }
@@ -279,7 +277,7 @@ final class PhotoGridModel {
                 let identifier = imageManager.requestImageDataAndOrientation(
                     for: asset,
                     options: options
-                ) { data, _, _, info in
+                ) { @Sendable data, _, _, info in
                     if (info?[PHImageCancelledKey] as? Bool) == true {
                         request.finish(nil)
                         return
@@ -313,6 +311,8 @@ final class PhotoGridModel {
     private func loadAssets() {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        // The grid is for recent pictures; "All photos" reaches the rest.
+        options.fetchLimit = 600
         fetchResult = PHAsset.fetchAssets(with: .image, options: options)
         if observer == nil {
             let observer = PhotoLibraryObserver { [weak self] in

@@ -250,7 +250,6 @@ final class CameraSession: NSObject, AVCapturePhotoCaptureDelegate, @unchecked S
                    device.isFlashModeSupported(flash.avMode) {
                     settings.flashMode = flash.avMode
                 }
-                settings.photoQualityPrioritization = .quality
                 self.pendingCapture = PendingCapture(
                     id: UUID(),
                     continuation: continuation
@@ -444,16 +443,7 @@ final class CameraModel {
     let session = CameraSession()
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored var previewLayer: AVCaptureVideoPreviewLayer?
     @ObservationIgnored private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
-
-    func attachPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
-        if previewLayer === layer {
-            return
-        }
-        previewLayer = layer
-        rebuildRotationCoordinator()
-    }
 
     func start() {
         guard state != .starting && state != .running else {
@@ -479,11 +469,7 @@ final class CameraModel {
             case .authorized:
                 allowed = true
             case .notDetermined:
-                allowed = await withCheckedContinuation { continuation in
-                    AVCaptureDevice.requestAccess(for: .video) { granted in
-                        continuation.resume(returning: granted)
-                    }
-                }
+                allowed = await AVCaptureDevice.requestAccess(for: .video)
             case .denied, .restricted:
                 allowed = false
             @unknown default:
@@ -574,7 +560,6 @@ final class CameraModel {
         let cameraFormat = format
         let mirror = position == .front
         let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
-            ?? previewLayer?.connection?.videoRotationAngle
             ?? 90
         do {
             let raw = try await session.capture(flash: flashMode, rotationAngle: angle)
@@ -612,14 +597,13 @@ final class CameraModel {
     }
 
     private func rebuildRotationCoordinator() {
-        guard let previewLayer,
-              let device = CameraSession.videoDevice(for: position) else {
+        guard let device = CameraSession.videoDevice(for: position) else {
             rotationCoordinator = nil
             return
         }
         rotationCoordinator = AVCaptureDevice.RotationCoordinator(
             device: device,
-            previewLayer: previewLayer
+            previewLayer: nil
         )
     }
 }

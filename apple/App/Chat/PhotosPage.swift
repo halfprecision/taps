@@ -68,7 +68,7 @@ struct PhotosPage: View {
         .photosPicker(
             isPresented: $showsPicker,
             selection: $pickerItems,
-            maxSelectionCount: max(0, selection.limit - selection.ids.count),
+            maxSelectionCount: max(1, selection.limit - selection.ids.count),
             selectionBehavior: .ordered,
             matching: .images,
             preferredItemEncoding: .compatible
@@ -479,6 +479,7 @@ private struct PhotoCell: View {
         .onDisappear {
             model.cancelImageRequest(requestID)
             requestID = nil
+            image = nil
             model.stopCaching(assets: [asset], targetSize: targetSize)
         }
     }

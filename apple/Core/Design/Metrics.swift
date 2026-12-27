@@ -21,7 +21,6 @@ public enum Metrics: Sendable {
     public static let attachMenuRowPitch: CGFloat = 68
     public static let attachMenuRowInset: CGFloat = 24
     public static let attachMenuRowCircle: CGFloat = 44
-    public static let attachMenuTextLeading: CGFloat = 84
     public static let attachPreviewSize: CGFloat = 72
     public static let attachFileWidth: CGFloat = 150
     public static let attachPreviewRadius: CGFloat = 14

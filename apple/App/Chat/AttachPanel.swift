@@ -24,6 +24,7 @@ struct AttachPanel: View {
     @State private var shapeRadius: CGFloat = 20
     @State private var menuVisibility: CGFloat = 0
     @State private var mediaVisibility: CGFloat = 0
+    @State private var panelOpacity: Double = 0
     @State private var showsMediaContent = false
     @State private var panelGlobalFrame: CGRect = .zero
     @State private var containerSize: CGSize = .zero
@@ -96,31 +97,6 @@ struct AttachPanel: View {
         shapeRect == .zero ? 20 : shapeRadius
     }
 
-    private var panelShapeOpacity: Double {
-        if showsMediaContent {
-            return 1
-        }
-        let value = Double(menuVisibility)
-        return min(1, max(0, value / 0.33))
-    }
-
-    private var menuOpacity: Double {
-        let value = Double(menuVisibility)
-        if page == .menu {
-            let fade = showsMediaContent ? 0.4 : 0.33
-            return min(1, max(0, value / fade))
-        }
-        return min(1, max(0, (value - 0.6) / 0.4))
-    }
-
-    private var mediaOpacity: Double {
-        let value = Double(mediaVisibility)
-        if page == .menu {
-            return min(1, max(0, (value - 0.6) / 0.4))
-        }
-        return min(1, max(0, value / 0.4))
-    }
-
     private var menuBlur: CGFloat {
         (1 - menuVisibility) * 12
     }
@@ -138,7 +114,7 @@ struct AttachPanel: View {
             .fill(Palette.surface.color.opacity(0.72))
             .frame(width: rect.width, height: rect.height)
             .tapsGlass(.attachMenu, cornerRadius: radius)
-            .opacity(panelShapeOpacity)
+            .opacity(panelOpacity)
             .position(x: rect.midX, y: rect.midY)
     }
 
@@ -149,18 +125,22 @@ struct AttachPanel: View {
     ) -> some View {
         ZStack(alignment: .topLeading) {
             menuLayer(container: container, rect: rect)
-                .opacity(menuOpacity)
+                .opacity(Double(menuVisibility) * panelOpacity)
                 .blur(radius: menuBlur)
                 .allowsHitTesting(page == .menu && !isClosing)
                 .accessibilityHidden(page != .menu || isClosing)
-            if showsMediaContent {
-                mediaLayer(container: container)
-                    .frame(width: rect.width, height: rect.height, alignment: .topLeading)
-                    .opacity(mediaOpacity)
-                    .blur(radius: mediaBlur)
-                    .allowsHitTesting(page != .menu && !isClosing)
-                    .accessibilityHidden(page == .menu || isClosing)
+            // The container stays, so that its fade and blur animate when the page appears.
+            ZStack(alignment: .topLeading) {
+                if showsMediaContent {
+                    mediaLayer(container: container)
+                        .transition(.identity)
+                }
             }
+            .frame(width: rect.width, height: rect.height, alignment: .topLeading)
+            .opacity(Double(mediaVisibility) * panelOpacity)
+            .blur(radius: mediaBlur)
+            .allowsHitTesting(page != .menu && !isClosing)
+            .accessibilityHidden(page == .menu || isClosing)
         }
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -298,7 +278,8 @@ struct AttachPanel: View {
         if shapeRect == .zero {
             shapeRect = closedRect
             shapeRadius = 20
-            menuVisibility = 0
+            // Opening only scales and fades; the blur belongs to the change between pages.
+            menuVisibility = 1
             mediaVisibility = 0
         }
         let target = AttachPanelLayout.menuRect(
@@ -310,15 +291,15 @@ struct AttachPanel: View {
             page = .menu
             shapeRect = target
             shapeRadius = Metrics.attachMenuRadius
-            menuVisibility = 1
-            mediaVisibility = 0
+            panelOpacity = 1
         } else {
+            withAnimation(.easeOut(duration: 0.15)) {
+                panelOpacity = 1
+            }
             withAnimation(Motion.attachMenu.animation) {
                 page = .menu
                 shapeRect = target
                 shapeRadius = Metrics.attachMenuRadius
-                menuVisibility = 1
-                mediaVisibility = 0
             }
         }
     }
@@ -346,7 +327,11 @@ struct AttachPanel: View {
                 page = newPage
                 shapeRect = target
                 shapeRadius = Metrics.mediaPanelRadius
+            }
+            withAnimation(.easeOut(duration: 0.13)) {
                 menuVisibility = 0
+            }
+            withAnimation(.easeOut(duration: 0.18).delay(0.06)) {
                 mediaVisibility = 1
             }
         }
@@ -367,6 +352,12 @@ struct AttachPanel: View {
             showsMediaContent = false
             return
         }
+        withAnimation(.easeOut(duration: 0.14)) {
+            mediaVisibility = 0
+        }
+        withAnimation(.easeOut(duration: 0.18).delay(0.05)) {
+            menuVisibility = 1
+        }
         withAnimation(
             Motion.menuToCamera.animation,
             completionCriteria: .logicallyComplete
@@ -374,8 +365,6 @@ struct AttachPanel: View {
             page = .menu
             shapeRect = target
             shapeRadius = Metrics.attachMenuRadius
-            menuVisibility = 1
-            mediaVisibility = 0
         } completion: {
             if page == .menu {
                 showsMediaContent = false
@@ -395,14 +384,18 @@ struct AttachPanel: View {
             return
         }
         let target = closedRect
+        withAnimation(.easeOut(duration: 0.13)) {
+            mediaVisibility = 0
+        }
+        withAnimation(.easeIn(duration: 0.18).delay(0.06)) {
+            panelOpacity = 0
+        }
         withAnimation(
             Motion.attachMenu.animation,
             completionCriteria: .logicallyComplete
         ) {
             shapeRect = target
             shapeRadius = 20
-            menuVisibility = 0
-            mediaVisibility = 0
         } completion: {
             showsMediaContent = false
             isPresented = false
