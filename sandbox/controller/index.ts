@@ -27,7 +27,7 @@ async function main(): Promise<void> {
         await controlServer.stop();
         controlServer = null;
       }
-      if (config.supervisorPid !== null) {
+      if (reason !== "signal" && config.supervisorPid !== null) {
         try {
           process.kill(config.supervisorPid, "SIGTERM");
         } catch (error) {

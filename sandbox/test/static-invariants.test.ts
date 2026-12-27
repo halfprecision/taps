@@ -109,11 +109,13 @@ describe("sandbox static invariants", () => {
   test("seccomp profile defaults to errno and allows Chromium sandbox syscalls", () => {
     const parsed = JSON.parse(seccompText) as {
       defaultAction?: unknown;
+      architectures?: unknown;
       archMap?: Array<{ architecture?: string }>;
       syscalls?: Array<{ names?: string[]; action?: string }>;
     };
     expect(parsed.defaultAction).toBe("SCMP_ACT_ERRNO");
     expect(parsed.defaultAction).not.toBe("SCMP_ACT_ALLOW");
+    expect(parsed.architectures).toBeUndefined();
     expect(seccompText).toContain("SCMP_ARCH_X86_64");
     expect(seccompText).toContain("SCMP_ARCH_AARCH64");
     const allowedNames = new Set<string>();
