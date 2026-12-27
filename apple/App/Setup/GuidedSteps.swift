@@ -193,11 +193,8 @@ struct ChooseStepView: View {
             if !rows.isEmpty {
                 CardGroup {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(rows.indices, id: \.self) { index in
-                            if index > 0 {
-                                CardSeparator()
-                            }
-                            rowView(rows[index])
+                        SeparatedRows(rows) { item in
+                            rowView(item)
                         }
                     }
                 }
@@ -434,11 +431,8 @@ struct ChooseStepView: View {
         if !compactRows.isEmpty {
             CardGroup {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(compactRows.indices, id: \.self) { index in
-                        if index > 0 {
-                            CardSeparator()
-                        }
-                        compactRowView(compactRows[index])
+                    SeparatedRows(compactRows) { item in
+                        compactRowView(item)
                     }
                 }
             }
@@ -1024,15 +1018,13 @@ struct ModelStepView: View {
     }
 
     private var modelsCard: some View {
-        CardGroup {
+        let items = visibleModels
+        return CardGroup {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(visibleModels.indices, id: \.self) { index in
-                    if index > 0 {
-                        CardSeparator()
-                    }
-                    modelRow(visibleModels[index])
+                SeparatedRows(items) { item in
+                    modelRow(item)
                 }
-                if !visibleModels.isEmpty {
+                if !items.isEmpty {
                     CardSeparator()
                 }
                 enterModelRow
