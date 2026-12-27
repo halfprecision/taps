@@ -8,6 +8,7 @@ import { MIGRATIONS, migrate } from "../src/db/migrations.ts";
 import { MemoryLearningService } from "../src/memory/learning.ts";
 import { ProviderRegistry } from "../src/providers/registry.ts";
 import { insertMessage } from "../src/store/messages.ts";
+import { globalSearch } from "../src/store/search.ts";
 import { MockDriver, textThenFinish } from "./support/mock-driver.ts";
 
 function migrationRows(db: Database): number[] {
@@ -32,8 +33,8 @@ const MEMORY_COLUMNS_BEFORE_V11 =
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(11);
-    expect(migrationRows(db)).toEqual([11]);
+    expect(schemaVersion(db)).toBe(12);
+    expect(migrationRows(db)).toEqual([12]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
@@ -51,8 +52,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
-      expect(migrationRows(db)).toEqual([1, 11]);
+      expect(schemaVersion(db)).toBe(12);
+      expect(migrationRows(db)).toEqual([1, 12]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -67,7 +68,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([11]);
+      expect(migrationRows(second)).toEqual([12]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -226,7 +227,7 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
+      expect(schemaVersion(db)).toBe(12);
       expect(tableExists(db, "tasks")).toBe(true);
       expect(tableExists(db, "task_events")).toBe(true);
       expect(db.query("SELECT * FROM bots").all()).toEqual([
@@ -367,8 +368,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
-      expect(migrationRows(db)).toEqual([4, 11]);
+      expect(schemaVersion(db)).toBe(12);
+      expect(migrationRows(db)).toEqual([4, 12]);
       expect(tableExists(db, "managed_providers")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -472,8 +473,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
-      expect(migrationRows(db)).toEqual([6, 11]);
+      expect(schemaVersion(db)).toBe(12);
+      expect(migrationRows(db)).toEqual([6, 12]);
       for (const table of tables) {
         expect(db.query(`SELECT ${columnsFor(table)} FROM ${table} ORDER BY rowid`).all(), table).toEqual(before[table] ?? []);
       }
@@ -668,8 +669,8 @@ describe("migration version 6", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
-      expect(migrationRows(db)).toEqual([from, 11]);
+      expect(schemaVersion(db)).toBe(12);
+      expect(migrationRows(db)).toEqual([from, 12]);
       expect(db.query("SELECT * FROM managed_providers ORDER BY id").all()).toEqual(providersBefore);
       expect(db.query(`SELECT ${TASK_COLUMNS_BEFORE_V10} FROM tasks`).all()).toEqual(tasksBefore);
       expect(db.query("SELECT * FROM task_events").all()).toEqual(eventsBefore);
@@ -845,8 +846,8 @@ describe("migration version 8", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
-      expect(migrationRows(db)).toEqual([7, 11]);
+      expect(schemaVersion(db)).toBe(12);
+      expect(migrationRows(db)).toEqual([7, 12]);
       expect(tableExists(db, "mcp_connectors")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -966,8 +967,8 @@ describe("migration version 9", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
-      expect(migrationRows(db)).toEqual([8, 11]);
+      expect(schemaVersion(db)).toBe(12);
+      expect(migrationRows(db)).toEqual([8, 12]);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
         chats: db.query("SELECT * FROM chats").all(),
@@ -1193,8 +1194,8 @@ describe("migration version 10", () => {
 
       const db = openDatabase(path);
       try {
-        expect(schemaVersion(db)).toBe(11);
-        expect(migrationRows(db)).toEqual([9, 11]);
+        expect(schemaVersion(db)).toBe(12);
+        expect(migrationRows(db)).toEqual([9, 12]);
         expect({
           bots: db.query("SELECT * FROM bots ORDER BY id").all(),
           chats: db.query("SELECT * FROM chats ORDER BY id").all(),
@@ -1344,8 +1345,8 @@ describe("migration version 10", () => {
 describe("migration version 11", () => {
   test("fresh database creates schema v11 tables, memory columns and indexes", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(11);
-    expect(migrationRows(db)).toEqual([11]);
+    expect(schemaVersion(db)).toBe(12);
+    expect(migrationRows(db)).toEqual([12]);
     expect(tableExists(db, "memory_settings")).toBe(true);
     expect(tableExists(db, "memory_processed_messages")).toBe(true);
     expect(tableExists(db, "memory_forgotten")).toBe(true);
@@ -1432,8 +1433,8 @@ describe("migration version 11", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(11);
-      expect(migrationRows(db)).toEqual([10, 11]);
+      expect(schemaVersion(db)).toBe(12);
+      expect(migrationRows(db)).toEqual([10, 12]);
       expect(
         db
           .query<{ message_id: string; bot_id: string; chat_id: string; status: string; attempts: number }, []>(
@@ -1769,6 +1770,210 @@ describe("migration version 11", () => {
       expect(db.query<{ ok: number }, []>("PRAGMA foreign_key_check").all()).toEqual([]);
       expect(() => db.run("INSERT INTO memory_nodes_fts (memory_nodes_fts) VALUES ('integrity-check')")).not.toThrow();
       db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("migration version 12", () => {
+  const FTS_TABLES = [
+    "chats_fts",
+    "pages_fts",
+    "tasks_fts",
+    "message_blocks_fts",
+    "memory_nodes_fts",
+  ] as const;
+
+  function expectSecureDeletesAndIntegrity(db: Database): void {
+    for (const table of FTS_TABLES) {
+      expect(tableExists(db, table), table).toBe(true);
+      const config = db
+        .query<{ v: number }, []>(`SELECT v FROM ${table}_config WHERE k = 'secure-delete'`)
+        .get();
+      expect(config, table).toEqual({ v: 1 });
+      expect(() => db.run(`INSERT INTO ${table} (${table}) VALUES ('integrity-check')`), table).not.toThrow();
+    }
+  }
+
+  test("fresh database creates all search indexes with secure-delete and passes integrity checks", () => {
+    const db = openDatabase(":memory:");
+    expect(schemaVersion(db)).toBe(12);
+    expect(migrationRows(db)).toEqual([12]);
+    expectSecureDeletesAndIntegrity(db);
+    db.close();
+  });
+
+  test("upgrades a version 11 file preserving every row and backfilling only searchable content", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run("PRAGMA foreign_keys = ON");
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.filter((item) => item.version <= 11)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (11)");
+      const now = "2025-07-01T00:00:00.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_v11", "Bot", "Be kind.", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_v11", "bot_v11", "Quarterly planning chat", now, now],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn_v11", "chat_v11", "completed", "mock", "m", now, now],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_visible_v11", "chat_v11", "turn_v11", 1, "user", "visible", "complete", now, now],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_internal_v11", "chat_v11", "turn_v11", 2, "assistant", "internal", "complete", now, now],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_tool_v11", "chat_v11", "turn_v11", 3, "assistant", "visible", "complete", now, now],
+      );
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_visible_v11",
+        0,
+        "text",
+        JSON.stringify({ text: "visiblebackfill alpha" }),
+      ]);
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_visible_v11",
+        1,
+        "tool_call",
+        JSON.stringify({ callId: "c1", name: "send_message", arguments: { text: "toolcallbackfill gamma" } }),
+      ]);
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_internal_v11",
+        0,
+        "text",
+        JSON.stringify({ text: "internalbackfill beta" }),
+      ]);
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_tool_v11",
+        0,
+        "tool_result",
+        JSON.stringify({ callId: "c2", name: "tool", ok: true, output: "toolresultbackfill delta" }),
+      ]);
+      hand.run(
+        `INSERT INTO pages (id, bot_id, chat_id, title, summary, content_type, content, version, created_at, updated_at)
+         VALUES ('page_v11', 'bot_v11', 'chat_v11', 'Pagebackfill title', 'pagesummary epsilon', 'markdown', 'pagecontent zeta', 1, ?, ?)`,
+        [now, now],
+      );
+      hand.run(
+        `INSERT INTO page_revisions (page_id, version, title, summary, content_type, content, author, created_at)
+         VALUES ('page_v11', 1, 'Pagebackfill title', 'pagesummary epsilon', 'markdown', 'pagecontent zeta', 'user', ?)`,
+        [now],
+      );
+      hand.run(
+        `INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, summary, result, created_at, updated_at)
+         VALUES ('task_v11', 'bot_v11', 'chat_v11', 'Taskbackfill title', 'taskprompt eta', 'completed', 'tasksummary theta', 'taskresult iota', ?, ?)`,
+        [now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_v11",
+        "created",
+        "",
+        now,
+      ]);
+      hand.run(
+        `INSERT INTO memory_nodes
+           (id, bot_id, path, title, body, status, confidence, origin, archived_at, archive_reason, created_at, updated_at)
+         VALUES ('mem_active_v11', 'bot_v11', 'notes', 'Memorybackfill title', 'memoryactive kappa', 'active', 'confirmed', 'user', NULL, NULL, ?, ?)`,
+        [now, now],
+      );
+      hand.run(
+        `INSERT INTO memory_nodes
+           (id, bot_id, path, title, body, status, confidence, origin, archived_at, archive_reason, created_at, updated_at)
+         VALUES ('mem_archived_v11', 'bot_v11', 'notes', 'Archivedbackfill title', 'memoryarchived lambda', 'archived', 'confirmed', 'user', ?, 'manual', ?, ?)`,
+        [now, now, now],
+      );
+      hand.run(
+        "INSERT INTO vault_items (id, name, ciphertext, nonce, key_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["vault_v11", "Vaultbackfill mu", new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6]), "key1", now, now],
+      );
+      const tables = [
+        "bots",
+        "chats",
+        "turns",
+        "messages",
+        "message_blocks",
+        "tasks",
+        "task_events",
+        "pages",
+        "page_revisions",
+        "memory_nodes",
+        "memory_settings",
+        "memory_processed_messages",
+        "memory_forgotten",
+        "vault_items",
+        "attachments",
+        "approvals",
+        "task_checkpoints",
+        "mcp_connectors",
+        "managed_providers",
+        "config_connector_settings",
+      ];
+      const snapshot = (db: Database): Record<string, unknown[]> =>
+        Object.fromEntries(
+          tables.map((table) => [
+            table,
+            table === "vault_items"
+              ? db
+                  .query(
+                    "SELECT id, name, hex(ciphertext) AS ciphertext, hex(nonce) AS nonce, key_id, created_at, updated_at FROM vault_items ORDER BY id",
+                  )
+                  .all()
+              : db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+          ]),
+        );
+      const before = snapshot(hand);
+      hand.close();
+
+      const db = openDatabase(path);
+      try {
+        expect(schemaVersion(db)).toBe(12);
+        expect(migrationRows(db)).toEqual([11, 12]);
+        expect(snapshot(db)).toEqual(before);
+        expectSecureDeletesAndIntegrity(db);
+
+        const found = (query: string, types?: readonly ("chats" | "messages" | "pages" | "tasks" | "memories")[]) =>
+          globalSearch(db, query, { types, limit: 50, now });
+        expect(found("Quarterly").map((item) => [item.type, item.id])).toEqual([["chat", "chat_v11"]]);
+        expect(found("visiblebackfill").map((item) => [item.type, item.id])).toEqual([
+          ["message", "msg_visible_v11"],
+        ]);
+        expect(found("internalbackfill")).toEqual([]);
+        expect(found("toolcallbackfill")).toEqual([]);
+        expect(found("toolresultbackfill")).toEqual([]);
+        expect(found("Pagebackfill")).toEqual([expect.objectContaining({ type: "page", id: "page_v11" })]);
+        expect(found("pagesummary")).toEqual([expect.objectContaining({ type: "page", id: "page_v11" })]);
+        expect(found("pagecontent")).toEqual([expect.objectContaining({ type: "page", id: "page_v11" })]);
+        expect(found("Taskbackfill")).toEqual([expect.objectContaining({ type: "task", id: "task_v11" })]);
+        expect(found("taskprompt")).toEqual([expect.objectContaining({ type: "task", id: "task_v11" })]);
+        expect(found("tasksummary")).toEqual([expect.objectContaining({ type: "task", id: "task_v11" })]);
+        expect(found("taskresult")).toEqual([expect.objectContaining({ type: "task", id: "task_v11" })]);
+        expect(found("memoryactive")).toEqual([expect.objectContaining({ type: "memory", id: "mem_active_v11" })]);
+        expect(found("memoryarchived")).toEqual([]);
+        expect(found("Vaultbackfill")).toEqual([]);
+        expect(db.query("SELECT * FROM vault_items").all()).toHaveLength(1);
+        expect(db.query("SELECT * FROM message_blocks").all()).toHaveLength(4);
+      } finally {
+        db.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

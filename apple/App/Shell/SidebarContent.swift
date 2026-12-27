@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import TapsCore
 
@@ -12,53 +13,60 @@ struct SidebarContent: View {
     let topPadding: CGFloat
     let onNavigate: () -> Void
 
+    @State private var selectedMemory: SearchResult?
+
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            searchBar
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 4) {
-                    if showsSections {
-                        ForEach(AppSection.allCases) { section in
-                            let selected = app.navigation.section == section
-                            rowButton(
-                                title: section.title,
-                                symbol: sectionSymbolName(for: section, selected: selected),
-                                selected: selected,
-                                showsDot: section == .tasks && session.pendingDecision != nil,
-                                shortcut: shortcutHint(for: section)
-                            ) {
-                                app.navigation.select(section)
-                                onNavigate()
+                    if isSearching {
+                        SearchResultsList(search: session.search, onSelect: handleResult)
+                    } else {
+                        if showsSections {
+                            ForEach(AppSection.allCases) { section in
+                                let selected = app.navigation.section == section
+                                rowButton(
+                                    title: section.title,
+                                    symbol: sectionSymbolName(for: section, selected: selected),
+                                    selected: selected,
+                                    showsDot: section == .tasks && session.pendingDecision != nil,
+                                    shortcut: shortcutHint(for: section)
+                                ) {
+                                    app.navigation.select(section)
+                                    onNavigate()
+                                }
                             }
-                        }
-                    } else if showsMainRows {
-                        rowButton(
-                            title: "Main chat",
-                            symbol: "bubble.left",
-                            selected: app.navigation.section == .chat
-                                && app.navigation.chatPlace == .main,
-                            large: isPhoneLayout
-                        ) {
-                            app.navigation.openMainChat()
-                            onNavigate()
-                        }
-                        if session.pendingDecision != nil {
+                        } else if showsMainRows {
                             rowButton(
-                                title: "Needs you",
-                                symbol: "checkmark.circle",
-                                selected: false,
-                                showsDot: true,
+                                title: "Main chat",
+                                symbol: "bubble.left",
+                                selected: app.navigation.section == .chat
+                                    && app.navigation.chatPlace == .main,
                                 large: isPhoneLayout
                             ) {
-                                app.navigation.select(.tasks)
+                                app.navigation.openMainChat()
                                 onNavigate()
                             }
+                            if session.pendingDecision != nil {
+                                rowButton(
+                                    title: "Needs you",
+                                    symbol: "checkmark.circle",
+                                    selected: false,
+                                    showsDot: true,
+                                    large: isPhoneLayout
+                                ) {
+                                    app.navigation.select(.tasks)
+                                    onNavigate()
+                                }
+                            }
                         }
+                        recentSection
                     }
-                    recentSection
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -68,6 +76,84 @@ struct SidebarContent: View {
         .padding(.top, topPadding)
         .padding(.bottom, 16)
         .frame(maxHeight: .infinity, alignment: .top)
+        .sheet(item: $selectedMemory) { memory in
+            MemoryPreviewSheet(memory: memory, app: app)
+        }
+    }
+
+    private var isSearching: Bool {
+        !session.search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var searchBinding: Binding<String> {
+        Binding(
+            get: { session.search.query },
+            set: { session.search.updateQuery($0) }
+        )
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: isMacLayout ? 12 : 14, weight: .regular))
+                .foregroundStyle(Palette.textHint.color)
+                .accessibilityHidden(true)
+            TextField(
+                "Search",
+                text: searchBinding,
+                prompt: Text("Search").foregroundStyle(Palette.textHint.color)
+            )
+            .font(TypeToken.body.font)
+            .foregroundStyle(Palette.textPrimary.color)
+            .tint(Palette.action.color)
+            .textFieldStyle(.plain)
+            .accessibilityLabel("Search")
+            if !session.search.query.isEmpty {
+                Button {
+                    session.search.clear()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: isMacLayout ? 13 : 15, weight: .regular))
+                        .foregroundStyle(Palette.textHint.color)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: isMacLayout ? 34 : 40)
+        .background(
+            Palette.surfaceRaised.color,
+            in: RoundedRectangle(
+                cornerRadius: isMacLayout ? 10 : 12,
+                style: .continuous
+            )
+        )
+    }
+
+    private func handleResult(_ result: SearchResult) {
+        let mainChatId = session.assistant.mainChat.id
+        if result.type == .memory {
+            SearchNavigation.dispatch(
+                result: result,
+                navigation: app.navigation,
+                mainChatId: mainChatId,
+                onShowMemory: { memory in
+                    selectedMemory = memory
+                }
+            )
+            return
+        }
+        SearchNavigation.dispatch(
+            result: result,
+            navigation: app.navigation,
+            mainChatId: mainChatId,
+            onShowMemory: { _ in }
+        )
+        session.search.clear()
+        onNavigate()
     }
 
     @ViewBuilder

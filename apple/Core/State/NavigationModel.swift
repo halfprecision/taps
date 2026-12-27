@@ -41,6 +41,7 @@ public final class NavigationModel {
     public var showingAllRoutines: Bool = false
     public var openRoutineId: String?
     public var taskReturnRoutineId: String?
+    public var targetMessageId: String?
     public var taskSheetMode: TaskSheetMode?
     public private(set) var shownTabLabel: AppSection?
     public private(set) var hoveredTab: AppSection?
@@ -81,15 +82,15 @@ public final class NavigationModel {
         }
     }
 
-    public func openMainChat() {
+    public func openMainChat(messageId: String? = nil) {
         leave { [weak self] in
-            self?.openMainChatNow()
+            self?.openMainChatNow(messageId: messageId)
         }
     }
 
-    public func openSideChat(id: String) {
+    public func openSideChat(id: String, messageId: String? = nil) {
         leave { [weak self] in
-            self?.openSideChatNow(id: id)
+            self?.openSideChatNow(id: id, messageId: messageId)
         }
     }
 
@@ -102,6 +103,12 @@ public final class NavigationModel {
     public func openPage(id: String) {
         leave { [weak self] in
             self?.openPageNow(id: id)
+        }
+    }
+
+    public func openTask(id: String) {
+        leave { [weak self] in
+            self?.openTaskNow(id: id)
         }
     }
 
@@ -171,6 +178,7 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        targetMessageId = nil
         isAddingConnector = false
         clearRoutineNavigation()
         shownTabLabel = nil
@@ -191,6 +199,7 @@ public final class NavigationModel {
         isSidebarOpen = false
         openTaskId = nil
         openPageId = nil
+        targetMessageId = nil
         clearRoutineNavigation()
         overlay = nil
         self.section = section
@@ -212,7 +221,7 @@ public final class NavigationModel {
         }
     }
 
-    private func openMainChatNow() {
+    private func openMainChatNow(messageId: String?) {
         cancelTabLabel()
         isAddingConnector = false
         section = .chat
@@ -221,10 +230,11 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        targetMessageId = messageId
         clearRoutineNavigation()
     }
 
-    private func openSideChatNow(id: String) {
+    private func openSideChatNow(id: String, messageId: String?) {
         cancelTabLabel()
         isAddingConnector = false
         section = .chat
@@ -233,6 +243,7 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        targetMessageId = messageId
         clearRoutineNavigation()
     }
 
@@ -245,6 +256,7 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        targetMessageId = nil
         clearRoutineNavigation()
     }
 
@@ -257,6 +269,19 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = id
+        targetMessageId = nil
+    }
+
+    private func openTaskNow(id: String) {
+        cancelTabLabel()
+        isAddingConnector = false
+        clearRoutineNavigation()
+        section = .tasks
+        openTaskId = id
+        openPageId = nil
+        targetMessageId = nil
+        isSidebarOpen = false
+        overlay = nil
     }
 
     private func closePageNow() {

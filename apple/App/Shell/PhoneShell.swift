@@ -342,8 +342,15 @@ struct PhoneShell: View {
         switch section {
         case .chat:
             if let chatModel {
-                ChatScreen(model: chatModel, maxColumnWidth: Metrics.columnWidthPad)
-                    .id(ObjectIdentifier(chatModel))
+                ChatScreen(
+                    model: chatModel,
+                    maxColumnWidth: Metrics.columnWidthPad,
+                    targetMessageId: app.navigation.targetMessageId,
+                    onTargetMessageShown: {
+                        app.navigation.targetMessageId = nil
+                    }
+                )
+                .id(ObjectIdentifier(chatModel))
             } else {
                 Color.clear
             }

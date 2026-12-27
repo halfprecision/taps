@@ -2,6 +2,12 @@ import Foundation
 
 public protocol TapsService: AssistantService {
     func health() async throws -> ServerHealth
+    func search(
+        query: String,
+        types: [SearchResultType]?,
+        limit: Int?,
+        adminToken: String?
+    ) async throws -> SearchResponse
     func messages(chatId: String, limit: Int, before: Int?) async throws -> MessagePage
     func sendMessage(chatId: String, text: String, attachmentIds: [String]) async throws -> TurnEventStream
     func cancelTurn(id: String) async throws
@@ -52,6 +58,15 @@ public protocol TapsService: AssistantService {
 
 public extension TapsService {
     func cancelTurn(id: String) async throws {}
+
+    func search(
+        query: String,
+        types: [SearchResultType]? = nil,
+        limit: Int? = nil,
+        adminToken: String? = nil
+    ) async throws -> SearchResponse {
+        try await search(query: query, types: types, limit: limit, adminToken: adminToken)
+    }
 }
 
 extension TapsClient: TapsService {}
