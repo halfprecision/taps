@@ -6,8 +6,9 @@ The server listens on `TAPS_HOST` / `TAPS_PORT` (default `127.0.0.1:8787`).
 everything. Keep the server on a loopback address or a trusted private network
 until authentication lands. Without `TAPS_ADMIN_TOKEN`, anyone who can reach
 the port can also add, change and delete managed providers and connectors. The
-admin token protects only provider and connector changes, not chats or
-memories, and it travels in clear text over plain `http`.
+admin token protects provider and connector changes and every `/v1/memory`
+request, not chats or legacy `/v1/memories`, and it travels in clear text over
+plain `http`.
 
 Most `/v1` bodies are JSON (`Content-Type: application/json`); uploads to
 `/v1/attachments` are raw or `multipart/form-data` instead (see Attachments).
@@ -23,7 +24,7 @@ All shapes are camelCase. Errors are always:
 | 400 | `invalid_request` | A field is missing, mistyped, out of range, or unknown. |
 | 400 | `api_key_required` | A provider with a saved key was pointed at a new server without a key. |
 | 400 | `headers_required` | A connector with saved headers was pointed at a new server without naming those headers again. |
-| 401 | `admin_token_required` | The server needs an admin token for provider or connector changes; carries `WWW-Authenticate: Bearer`. |
+| 401 | `admin_token_required` | The server needs an admin token for provider/connector changes or `/v1/memory`; carries `WWW-Authenticate: Bearer`. |
 | 401 | `admin_token_invalid` | The presented admin token is wrong; carries `WWW-Authenticate: Bearer`. |
 | 403 | `cli_providers_disabled` | Command-line providers are not allowed on this server. |
 | 403 | `config_readonly` | Provider and connector settings are read-only on this server. |
@@ -46,6 +47,8 @@ All shapes are camelCase. Errors are always:
 | 409 | `approval_answered` | This approval was already answered. |
 | 409 | `approval_expired` | This approval has expired. |
 | 409 | `approval_canceled` | This approval was canceled. |
+| 409 | `duplicate_memory` | An active memory with the same fact already exists in that scope. |
+| 409 | `invalid_state` | The memory is archived when it must be active, or active when it must be archived. |
 | 409 | `version_conflict` | The page is not at `expectedVersion`; see Pages. |
 | 413 | `payload_too_large` | Body over the limit for the route. JSON bodies are limited to 1 MiB; uploads have their own limits below. A body far over the limit may get an empty response body, so rely on the status. |
 | 415 | `unsupported_media_type` | JSON body routes need `application/json`. Upload routes accept any media type. |
@@ -82,11 +85,23 @@ All shapes are camelCase. Errors are always:
 | `POST /v1/attachments?chatId=` | 201 `{attachment}` — raw or multipart upload, see Attachments. |
 | `GET /v1/attachments/:id` | The file bytes with `Content-Type`, `Content-Length`, `X-Content-Type-Options: nosniff` and `Content-Disposition`. |
 | `DELETE /v1/attachments/:id` | 204, empty body. 409 `attachment_in_use` when linked to a message. |
-| `GET /v1/memories?botId=&path=&q=&limit=` | `{memories}` — see Memory below. |
+| `GET /v1/memories?botId=&path=&q=&limit=` | `{memories}` — v1 memory list, see Memory below. |
 | `POST /v1/memories` `{botId, path, title, body}` | 201 `{memory}`; `botId` is a bot id or `null` for a shared memory. Unknown bot → 404. |
 | `GET /v1/memories/:id` | `{memory}`. |
 | `PATCH /v1/memories/:id` | `{memory}` — any of `path`, `title`, `body`; at least one field. |
 | `DELETE /v1/memories/:id` | 204, empty body. Permanent. |
+| `GET /v1/memory?botId=&scope=&status=&confidence=&path=&q=&includeExpired=&limit=` | `{memories}` — v2 memory list, see Memory below. |
+| `POST /v1/memory` `{botId, path, title, body, expiresAt?}` | 201 `{memory}`; v2 shape. Unknown bot → 404, duplicate → 409 `duplicate_memory`. |
+| `GET /v1/memory/settings?botId=` | `{settings}` — effective global or bot memory settings. |
+| `PATCH /v1/memory/settings?botId=` | `{settings}` — change settings; `botId` may also be in the body. |
+| `GET /v1/memory/export?botId=&includeArchived=&includeShared=` | `{version, exportedAt, botId, settings, memories}` — JSON export. |
+| `POST /v1/memory/import` `{botId?, memories}` | `{imported, memories}` — transactional import. |
+| `GET /v1/memory/:id?botId=` | `{memory}` — v2 shape; bot isolation enforced when `botId` is given. |
+| `PATCH /v1/memory/:id?botId=` | `{memory}` — any of `path`, `title`, `body`, `expiresAt`; archives the old version as superseded. |
+| `POST /v1/memory/:id/confirm?botId=` | `{memory}` — mark confirmed. |
+| `POST /v1/memory/:id/archive?botId=` | `{memory}` — archive with reason `manual`. |
+| `POST /v1/memory/:id/restore?botId=` | `{memory}` — restore an archived memory. |
+| `DELETE /v1/memory/:id?botId=` | 204, empty body. Permanent forget with tombstones. |
 | `GET /v1/tasks?status=&botId=&chatId=&routineId=&limit=` | `{tasks}` — newest first, see Tasks below. |
 | `POST /v1/tasks` `{botId, title, prompt, chatId?}` | 201 `{task}`; `chatId` is a chat id or `null`. |
 | `GET /v1/tasks/events?botId=&chatId=` | 200 `text/event-stream` — all matching task events; stays open. |
@@ -220,6 +235,26 @@ ConnectorListing = {
 Bot   = { id, name, instructions, provider, model, createdAt, updatedAt }
 Chat  = { id, botId, title, createdAt, updatedAt }
 Memory = { id, botId: string | null, path, title, body, createdAt, updatedAt }
+MemoryV2 = {
+  id, botId: string | null, path, title, body,
+  status: "active" | "archived",
+  confidence: "confirmed" | "inferred",
+  provenance: {
+    origin: "user" | "tool" | "auto" | "import",
+    sourceChatId: string | null, sourceMessageId: string | null,
+    sourceQuote: string | null
+  },
+  expiresAt: string | null, archivedAt: string | null,
+  archiveReason: "manual" | "expired" | "duplicate" | "superseded" | "obsolete" | "contradicted" | "stale" | null,
+  supersededBy: string | null, createdAt, updatedAt
+}
+MemorySettings = {
+  scopeKey: "global" | string, botId: string | null,
+  learningPaused: boolean, allowSensitive: boolean,
+  memoryProvider: string | null, memoryModel: string | null,
+  learningWatermark: string | null, generation: number,
+  updatedAt: string | null
+}
 Attachment = {
   id, chatId: string | null, messageId: string | null,
   filename, mimeType, sizeBytes, sha256, createdAt
@@ -465,11 +500,13 @@ Provider and connector changes are open when `TAPS_ADMIN_TOKEN` is unset. When
 it is set, every `POST`, `PATCH` and `DELETE` on provider routes and every
 `POST`, `PATCH`, `DELETE` and refresh on connector routes needs either
 `Authorization: Bearer <token>` (scheme case-insensitive) or
-`X-Taps-Admin-Token: <token>`; reads never need it. A missing token header gets
-401 `admin_token_required` (the message says providers or connectors); a wrong
-one gets 401 `admin_token_invalid`, both with `WWW-Authenticate: Bearer`. The
-token protects only provider and connector changes, not chats or memories, and
-travels in clear over plain `http`, so keep the server on a trusted network.
+`X-Taps-Admin-Token: <token>`; reads on those routes never need it, and every
+`/v1/memory` request of any method needs a token too. A missing token header
+gets 401 `admin_token_required` (the message says providers, connectors or
+memory); a wrong one gets 401 `admin_token_invalid`, both with
+`WWW-Authenticate: Bearer`. The token protects provider and connector changes
+and `/v1/memory`, not chats or legacy `/v1/memories`, and travels in clear over
+plain `http`, so keep the server on a trusted network.
 `TAPS_CONFIG_READONLY=1` makes all provider and connector writes, including
 connector refreshes, return 403 `config_readonly` even with the right token,
 and hides command-line providers from the listing.
@@ -741,25 +778,94 @@ Paths are 1–8 `/`-joined segments, each matching `[a-z0-9][a-z0-9_-]{0,63}`,
 at most 200 characters in total, with no leading, trailing or double slash.
 They are never lowercased or repaired: bad input is refused. Title and body are
 trimmed and limited to 200 and 4000 characters; a body is replaced whole by an
-update.
+update. `expiresAt` is `null`, a real `YYYY-MM-DD` date (normalized to that day's
+`T23:59:59.999Z`) or an ISO 8601 datetime with timezone (normalized to UTC).
+Secrets, passwords, API keys, tokens, private keys and payment card numbers are
+refused.
+
+### Legacy v1 `/v1/memories`
 
 `botId: null` means the memory is shared by all bots; a bot's own nodes have
 its `botId`. `POST /v1/memories` requires `botId` explicitly (a string or
-`null`). `GET /v1/memories` without `botId` returns every bot's memories;
-with `botId` it returns that bot's own plus shared ones. `PATCH` takes any
-subset of `path`, `title`, `body` and sets `updatedAt` to now; `botId` never
-changes. `DELETE` is permanent: it removes the node and its search index
-entries.
+`null`). `GET /v1/memories` without `botId` returns every bot's active
+memories; with `botId` it returns that bot's own plus shared ones. `PATCH`
+takes any subset of `path`, `title`, `body` and sets `updatedAt` to now;
+`botId` never changes. `DELETE` is permanent and records a forgotten tombstone.
+These routes keep the original seven-field projection
+(`id, botId, path, title, body, createdAt, updatedAt`), so older clients see
+the same shape. On `GET /v1/memories`, `path` is either a path for exactly that
+path (for example `world`), or the same path with one trailing slash for every
+node below it (for example `world/`, which excludes `world` itself). Empty
+query parameters count as absent. `q` searches with all words required and
+returns best matches first; without `q` memories come newest updated first.
+`limit` is 1–200 (default 50).
 
-On `GET /v1/memories`, `path` is either a path for exactly that path (for
-example `world`), or the same path with one trailing slash for every node
-below it (for example `world/`, which excludes `world` itself). Empty query
-parameters count as absent. `q` searches with all words required and returns
-best matches first; without `q` memories come newest updated first. `limit` is
-1–200 (default 50). At most 200 memories come back per request and there is no
-paging yet. Bad `path`, `q` over 500 characters, a bad `limit`, unknown or
-mistyped fields → 400 `invalid_request`; an unknown id or `POST` bot → 404;
-wrong methods → 405 with `Allow`.
+### v2 `/v1/memory`
+
+Every `/v1/memory` response item uses `MemoryV2` (above) with `provenance`
+origin, source chat/message and source quote, lifecycle fields and
+`status`/`confidence`. When an admin token is configured, every `/v1/memory`
+request of any method requires that token (401 `admin_token_required` or
+`admin_token_invalid` with `WWW-Authenticate: Bearer`). Without a token all
+routes are open like the rest of the local server.
+
+`GET /v1/memory` filters active memories by default (`status=active`; also
+`archived` or `all`), accepts `confidence=confirmed|inferred`, `path` (exact
+or trailing-slash prefix), `q` 1–500 characters (all words first), and `limit`
+1–200 (default 50). `includeExpired` defaults to `false` when `status=active`
+and `true` otherwise. Without `botId` the list covers all bots and shared
+nodes; with `botId` it covers that bot plus shared, `scope=bot` narrows to the
+bot only, `scope=shared` to shared only, and `scope=all` to everything.
+`scope=bot` without `botId` is 400.
+
+`POST /v1/memory` takes `{botId, path, title, body, expiresAt?}` with `botId`
+explicit as a string or `null`; unknown bots are 404, active duplicates in the
+same scope are 409 `duplicate_memory`, and successes return 201 `{memory}` with
+`origin: "user"`, `confidence: "confirmed"` and `status: "active"`.
+
+`GET /v1/memory/:id` returns one memory. Optional `?botId=` enforces isolation:
+another bot's node is 404, while a shared node remains visible. `PATCH` accepts
+any subset of `path`, `title`, `body`, `expiresAt` (at least one) and rejects
+archived notes with 409 `invalid_state`; changing title or body saves the old
+version as an archived `superseded` snapshot pointing `supersededBy` at the
+active node and marks the active node `confirmed`. `POST .../confirm` marks an
+active node confirmed, `POST .../archive` archives with reason `manual`,
+`POST .../restore` restores an archived node as active and confirmed (409
+`duplicate_memory` if an unrelated active node has the same fact; a duplicate
+that itself superseded the restored snapshot is archived as superseded), and
+`DELETE .../:id` permanently forgets the node, its archived versions and
+tombstones, returning 204. Lifecycle calls on the wrong state get 409
+`invalid_state`.
+
+`GET /v1/memory/settings` (optional `?botId=`) returns effective
+`MemorySettings`. `PATCH /v1/memory/settings` accepts `botId` in the query or
+body (must match when both are given), any of `learningPaused` and
+`allowSensitive` (`boolean | null`), and paired `memoryProvider`/`memoryModel`
+(both non-empty strings 1–200 or both `null`; a configured provider must exist
+and be available). Global pause applies to every bot; per-bot pause ORs with
+global; `allowSensitive`, provider and model inherit from global unless
+overridden. Changing pause flags or `allowSensitive` bumps `generation`, and
+unpausing records a watermark so earlier messages are not learned later.
+
+`GET /v1/memory/export` returns
+`{version: 2, exportedAt, botId, settings, memories}`. With `?botId=` it exports
+only that bot's memories (404 for unknown bot); `includeShared=true` adds
+shared nodes and `includeArchived=false` omits archived ones (default includes
+archived). `POST /v1/memory/import` takes optional top-level `botId` plus
+`memories` (0–500 items of `{botId?, path, title, body, expiresAt?}`). If a
+top-level `botId` is given (including `null`), every item must omit it or
+match it; otherwise each item must name its own `botId`. Every item is
+validated first and any invalid field, secret, or unknown bot rejects the
+whole request with zero writes. Inside one transaction each item is added with
+`origin: "import"` and `confidence: "confirmed"` (clearing a matching
+tombstone), upgrades an existing matching inferred note to confirmed, or is
+skipped when a confirmed note already exists, returning
+`{imported: {added, confirmed, existing}, memories}`.
+
+Wrong methods get 405 with an `Allow` header; unknown routes get 404. Bad
+`path`, `q`, `status`, `confidence`, `scope`, `includeExpired`, `includeArchived`,
+`includeShared` or `limit` values on routes that accept them, secrets, unknown
+or mistyped fields, and bad JSON return 400 with the usual error shape.
 
 ## Tasks
 

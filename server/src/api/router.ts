@@ -28,6 +28,8 @@ import type { ProviderRegistry } from "../providers/registry.ts";
 import * as bots from "../store/bots.ts";
 import * as chats from "../store/chats.ts";
 import * as memory from "../store/memory.ts";
+import { clearForgottenFact } from "../store/memory.ts";
+import { MemoryRoutes, toV1Memory } from "./memory.ts";
 import * as messages from "../store/messages.ts";
 import type { AttachmentFiles } from "../store/attachment-files.ts";
 import * as providersStore from "../store/providers.ts";
@@ -95,6 +97,7 @@ export interface RouterDeps {
   readonly providerDetector?: ProviderDetector | undefined;
   readonly approvals?: ApprovalService | undefined;
   readonly routineScheduler?: RoutineScheduler | undefined;
+  readonly adminToken?: string | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
@@ -155,6 +158,7 @@ export class Router {
   private readonly routines: RoutineRoutes;
   private readonly providerDetector: ProviderDetector;
   private readonly approvals: ApprovalService | undefined;
+  private readonly memoryRoutes: MemoryRoutes;
   private readonly providerCheckLimiter = new ProviderCheckLimiter();
 
   constructor(deps: RouterDeps) {
@@ -178,6 +182,11 @@ export class Router {
         allowCli: deps.providerManager.cliAllowed,
         readonly: !deps.providerManager.canManageProviders,
       });
+    this.memoryRoutes = new MemoryRoutes({
+      db: deps.db,
+      providers: deps.providers,
+      adminToken: deps.adminToken,
+    });
   }
 
   async handle(request: Request, server?: Server<undefined>): Promise<Response> {
@@ -195,6 +204,10 @@ export class Router {
     const segments = url.pathname.split("/").filter((segment) => segment.length > 0);
     const [, resource, id, sub] = segments;
     const method = request.method;
+
+    if (resource === "memory") {
+      return this.memoryRoutes.handle(request, url, segments, method);
+    }
 
     if (segments.length === 2) {
       if (resource === "providers") {
@@ -501,7 +514,7 @@ export class Router {
       query !== undefined
         ? memory.searchMemoryNodes(this.db, query, { botId, path, limit })
         : memory.listMemoryNodes(this.db, { botId, path, limit });
-    return Response.json({ memories });
+    return Response.json({ memories: memories.map(toV1Memory) });
   }
 
   private async createMemory(request: Request): Promise<Response> {
@@ -528,14 +541,15 @@ export class Router {
     const title = parseOrInvalid(parseMemoryTitle(body["title"]));
     const text = parseOrInvalid(parseMemoryBody(body["body"]));
     if (botId !== null && bots.getBot(this.db, botId) === null) throw notFound();
+    clearForgottenFact(this.db, botId, title, text);
     const node = memory.insertMemoryNode(this.db, { botId, path, title, body: text });
-    return Response.json({ memory: node }, { status: 201 });
+    return Response.json({ memory: toV1Memory(node) }, { status: 201 });
   }
 
   private getMemory(id: string): Response {
     const node = memory.getMemoryNode(this.db, id);
     if (node === null) throw notFound();
-    return Response.json({ memory: node });
+    return Response.json({ memory: toV1Memory(node) });
   }
 
   private async updateMemory(request: Request, id: string): Promise<Response> {
@@ -550,7 +564,8 @@ export class Router {
     if (body["body"] !== undefined) patch.body = parseOrInvalid(parseMemoryBody(body["body"]));
     const node = memory.updateMemoryNode(this.db, id, patch);
     if (node === null) throw notFound();
-    return Response.json({ memory: node });
+    clearForgottenFact(this.db, node.botId, node.title, node.body);
+    return Response.json({ memory: toV1Memory(node) });
   }
 
   private deleteMemory(id: string): Response {

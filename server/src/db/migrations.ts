@@ -5,7 +5,7 @@ export interface Migration {
   up(db: Database): void;
 }
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 const VERSION_1: Migration = {
   version: 1,
@@ -462,6 +462,67 @@ const VERSION_10: Migration = {
   },
 };
 
+const VERSION_11: Migration = {
+  version: 11,
+  up(db) {
+    db.run(
+      "ALTER TABLE memory_nodes ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived'))",
+    );
+    db.run(
+      "ALTER TABLE memory_nodes ADD COLUMN confidence TEXT NOT NULL DEFAULT 'confirmed' CHECK (confidence IN ('confirmed', 'inferred'))",
+    );
+    db.run(
+      "ALTER TABLE memory_nodes ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'tool', 'auto', 'import'))",
+    );
+    db.run("ALTER TABLE memory_nodes ADD COLUMN source_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL");
+    db.run("ALTER TABLE memory_nodes ADD COLUMN source_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL");
+    db.run("ALTER TABLE memory_nodes ADD COLUMN source_quote TEXT");
+    db.run("ALTER TABLE memory_nodes ADD COLUMN expires_at TEXT");
+    db.run("ALTER TABLE memory_nodes ADD COLUMN archived_at TEXT");
+    db.run(
+      "ALTER TABLE memory_nodes ADD COLUMN archive_reason TEXT CHECK (archive_reason IS NULL OR archive_reason IN ('manual', 'expired', 'duplicate', 'superseded', 'obsolete', 'contradicted', 'stale'))",
+    );
+    db.run("ALTER TABLE memory_nodes ADD COLUMN superseded_by TEXT REFERENCES memory_nodes(id) ON DELETE SET NULL");
+    db.run("CREATE INDEX memory_nodes_bot_status_updated ON memory_nodes (bot_id, status, updated_at DESC)");
+    db.run(
+      "CREATE INDEX memory_nodes_status_expires ON memory_nodes (status, expires_at) WHERE status = 'active' AND expires_at IS NOT NULL",
+    );
+    db.run("CREATE INDEX memory_nodes_superseded_by ON memory_nodes (superseded_by) WHERE superseded_by IS NOT NULL");
+    db.run(`CREATE TABLE memory_settings (
+      scope_key TEXT PRIMARY KEY,
+      bot_id TEXT UNIQUE REFERENCES bots(id) ON DELETE CASCADE,
+      learning_paused INTEGER CHECK (learning_paused IS NULL OR learning_paused IN (0, 1)),
+      allow_sensitive INTEGER CHECK (allow_sensitive IS NULL OR allow_sensitive IN (0, 1)),
+      memory_provider TEXT,
+      memory_model TEXT,
+      learning_watermark TEXT,
+      generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
+      updated_at TEXT NOT NULL,
+      CHECK ((scope_key = 'global' AND bot_id IS NULL) OR (bot_id IS NOT NULL AND scope_key = bot_id)),
+      CHECK ((memory_provider IS NULL) = (memory_model IS NULL))
+    ) STRICT`);
+    db.run(`CREATE TABLE memory_processed_messages (
+      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK (status IN ('processed', 'skipped', 'failed')),
+      attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts >= 1),
+      processed_at TEXT NOT NULL
+    ) STRICT`);
+    db.run("CREATE INDEX memory_processed_bot_status ON memory_processed_messages (bot_id, status)");
+    db.run(`CREATE TABLE memory_forgotten (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bot_id TEXT REFERENCES bots(id) ON DELETE CASCADE,
+      scope_key TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      forgotten_at TEXT NOT NULL,
+      CHECK ((scope_key = 'global' AND bot_id IS NULL) OR (bot_id IS NOT NULL AND scope_key = bot_id)),
+      UNIQUE (scope_key, fingerprint)
+    ) STRICT`);
+    db.run("CREATE INDEX memory_forgotten_scope ON memory_forgotten (scope_key, fingerprint)");
+  },
+};
+
 export const MIGRATIONS: readonly Migration[] = [
   VERSION_1,
   VERSION_2,
@@ -473,6 +534,7 @@ export const MIGRATIONS: readonly Migration[] = [
   VERSION_8,
   VERSION_9,
   VERSION_10,
+  VERSION_11,
 ];
 
 function currentVersion(db: Database): number {
