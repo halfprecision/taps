@@ -81,3 +81,7 @@ Phase 3 `taps-server` will reach this local-only interface through an authentica
 - **Modes**: `hybrid_atspi_vision` combines the AT-SPI2 snapshot with screenshots and `xdotool`, while `screenshot_only` uses screenshots alone for control.
 - **Runner**: `run-bench.ts` serves fixtures strictly on `127.0.0.1` using an ephemeral port and never enables production policy exceptions. `--mode dry-run` validates all fixtures and produces deterministic synthetic metrics; `--mode live` checks for `DISPLAY`, `xdotool`, `scrot`, and the Python capture script, then runs a capture probe.
 - **Reporting**: `tasks.ts` summarizes per-mode success rate, duration, steps, attempts, and tokens, and renders Markdown using the structure in `REPORT_TEMPLATE.md`.
+
+## CI workflow and live smoke test
+
+`.github/workflows/sandbox.yml` runs on `ubuntu-latest` for changes under `sandbox/` and the workflow file itself. The `check` job installs Bun dependencies and runs lint, typecheck, unit tests, shell syntax checks, and the Python syntax check for `atspi-dump.py`. The `smoke` job builds the hardened container image and runs `sandbox/scripts/smoke-test.sh` against it to verify the non-root user, read-only root filesystem, controller health, loopback-only bindings, AT-SPI2 fixture extraction, PNG screenshot capture, egress blocking, and clean SIGTERM shutdown.
