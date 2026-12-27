@@ -137,6 +137,19 @@ export function setMessageStatus(db: Database, id: string, status: MessageStatus
   db.run("UPDATE messages SET status = ?, completed_at = ? WHERE id = ?", [status, completedAt, id]);
 }
 
+/** The visible user message that started a turn, if any. */
+export function getTurnUserMessage(db: Database, turnId: string): Message | null {
+  const row = db
+    .query<MessageRow, [string]>(
+      `SELECT ${COLUMNS} FROM messages
+       WHERE turn_id = ? AND role = 'user' AND visibility = 'visible'
+       ORDER BY seq ASC LIMIT 1`,
+    )
+    .get(turnId);
+  if (row === null) return null;
+  return toMessage(row, loadBlocks(db, row.id));
+}
+
 export function getMessage(db: Database, id: string): Message | null {
   const row = db.query<MessageRow, [string]>(`SELECT ${COLUMNS} FROM messages WHERE id = ?`).get(id);
   if (row === null) return null;

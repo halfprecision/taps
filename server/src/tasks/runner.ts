@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { ApiError } from "../api/errors.ts";
+import type { Approval } from "../domain/approvals.ts";
+import { toApprovalView } from "../domain/approvals.ts";
 import type { JsonObject } from "../domain/blocks.ts";
 import {
   cutTaskText,
@@ -14,17 +16,38 @@ import {
   ProviderError,
   type FinishReason,
   type ProviderDriver,
-  type ProviderRequest,
   type ProviderMessage,
+  type ProviderRequest,
   type ProviderEvent,
 } from "../providers/types.ts";
 import * as bots from "../store/bots.ts";
+import * as approvalStore from "../store/approvals.ts";
+import * as chatsStore from "../store/chats.ts";
+import * as messagesStore from "../store/messages.ts";
 import * as taskStore from "../store/tasks.ts";
+import * as turnsStore from "../store/turns.ts";
 import { EMPTY_TOOLSET, type ConnectorToolset } from "../mcp/manager.ts";
 import { memoryPrompt } from "../turns/memory-prompt.ts";
 import { isMemoryTool, MEMORY_TOOLS, runMemoryTool } from "../turns/memory-tools.ts";
 import { isPageTool, PAGE_TOOLS, runPageTool } from "../turns/page-tools.ts";
 import { raceWithSignal } from "../turns/runner.ts";
+import {
+  ASK_CHOICE_TOOL,
+  ASK_CHOICE_TOOL_NAME,
+  parseAskChoice,
+} from "../approvals/choice-tool.ts";
+import {
+  parseCheckpointState,
+  type CheckpointCall,
+  type CheckpointState,
+} from "../approvals/checkpoint.ts";
+import {
+  DENIED_ACTION_OUTPUT,
+  DENIED_CHOICE_OUTPUT,
+  PENDING_CAP_OUTPUT,
+  type ApprovalService,
+  type BeginAnswerResult,
+} from "../approvals/service.ts";
 import type { TaskEvents } from "./events.ts";
 import {
   FINISH_TASK_TOOL,
@@ -40,6 +63,9 @@ export const DEFAULT_TASK_CONCURRENCY = 2;
 export const MAX_TASK_STEPS = 16;
 const MAX_ARGUMENTS_LENGTH = 256 * 1024;
 const NUDGE_TEXT = "You have not finished the task yet. Call finish_task with the result.";
+const FINISH_WAITING_ERROR =
+  "error: an action was waiting for an answer, so the task is not finished. Look at the results and call finish_task again.";
+const CHAT_MESSAGE_MAX = 32_000;
 
 export interface CreateTaskInput {
   readonly botId: string;
@@ -63,6 +89,15 @@ interface CollectedCall {
   extra?: JsonObject | undefined;
 }
 
+interface RunningReply {
+  readonly text: string;
+  readonly calls: readonly CheckpointCall[];
+  outputs: string[];
+  readonly nextIndex: number;
+  readonly hadWaiting: boolean;
+  readonly restored: boolean;
+}
+
 type ReplyOutcome =
   | { readonly kind: "aborted" }
   | { readonly kind: "error"; readonly error: unknown }
@@ -77,6 +112,19 @@ function defaultSummary(result: string): string {
   return cutTaskText(result.replace(/\s+/g, " ").trim(), MAX_TASK_SUMMARY_LENGTH);
 }
 
+function assistantMessage(text: string, calls: readonly CheckpointCall[]): ProviderMessage {
+  return {
+    role: "assistant",
+    text,
+    toolCalls: calls.map((call) => ({
+      id: call.id,
+      name: call.name,
+      arguments: call.arguments,
+      ...(call.extra === undefined ? {} : { extra: call.extra }),
+    })),
+  };
+}
+
 export class TaskRunner {
   private readonly db: Database;
   private readonly providers: ProviderRegistry;
@@ -84,6 +132,7 @@ export class TaskRunner {
   private readonly concurrency: number;
   private readonly maxSteps: number;
   private readonly connectors: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
+  private readonly approvals: ApprovalService | null;
   private readonly active = new Map<string, ActiveRun>();
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
@@ -96,6 +145,7 @@ export class TaskRunner {
     concurrency?: number | undefined;
     maxSteps?: number | undefined;
     connectors?: { prepare(signal: AbortSignal): Promise<ConnectorToolset> } | undefined;
+    approvals?: ApprovalService | null | undefined;
   }) {
     this.db = options.db;
     this.providers = options.providers;
@@ -103,10 +153,15 @@ export class TaskRunner {
     this.concurrency = options.concurrency ?? DEFAULT_TASK_CONCURRENCY;
     this.maxSteps = options.maxSteps ?? MAX_TASK_STEPS;
     this.connectors = options.connectors;
+    this.approvals = options.approvals ?? null;
   }
 
   get isShuttingDown(): boolean {
     return this.shuttingDown;
+  }
+
+  wake(): void {
+    this.pump();
   }
 
   create(input: CreateTaskInput): Task {
@@ -130,6 +185,7 @@ export class TaskRunner {
     if (isFinished(existing.status)) {
       throw new ApiError(409, "task_finished", "The task has already finished.");
     }
+    const affectedIds = approvalStore.listTaskApprovalsForCancel(this.db, id).map((approval) => approval.id);
     const canceled = taskStore.cancelTask(this.db, id);
     if (canceled === null) {
       const latest = taskStore.getTask(this.db, id);
@@ -139,7 +195,14 @@ export class TaskRunner {
       }
       return null;
     }
+    this.postChatApprovalSummary(canceled.id, "canceled");
     this.events.emit({ type: "task.canceled", task: toTaskListItem(canceled) });
+    for (const approvalId of affectedIds) {
+      const approval = approvalStore.getApproval(this.db, approvalId);
+      if (approval !== null) {
+        this.events.emit({ type: "approval.updated", approval: toApprovalView(approval) });
+      }
+    }
     this.active.get(id)?.controller.abort();
     return canceled;
   }
@@ -160,14 +223,20 @@ export class TaskRunner {
     return false;
   }
 
-  /** Fails tasks left running by a previous process; they are never re-run. Queued tasks resume. */
+  /** Resumes tasks that still have a checkpoint; fails the rest of the running ones. */
   recover(): void {
+    const requeued = taskStore.requeueRunningTasksWithCheckpoint(this.db);
+    for (const task of requeued) {
+      this.events.emit({ type: "task.updated", task: toTaskListItem(task) });
+    }
+    this.approvals?.interruptRunningExecutions();
     const failed = taskStore.failRunningTasks(
       this.db,
       "interrupted",
       "The server restarted while the task was running.",
     );
     for (const task of failed) {
+      this.postChatApprovalSummary(task.id, "failed");
       this.events.emit({ type: "task.failed", task: toTaskListItem(task) });
     }
     this.pump();
@@ -178,12 +247,18 @@ export class TaskRunner {
     if (this.shutdownPromise !== null) return this.shutdownPromise;
     this.shuttingDown = true;
     try {
+      const requeued = taskStore.requeueRunningTasksWithCheckpoint(this.db);
+      for (const task of requeued) {
+        this.events.emit({ type: "task.updated", task: toTaskListItem(task) });
+      }
+      this.approvals?.interruptRunningExecutions();
       const failed = taskStore.failRunningTasks(
         this.db,
         "interrupted",
         "The server stopped while the task was running.",
       );
       for (const task of failed) {
+        this.postChatApprovalSummary(task.id, "failed");
         this.events.emit({ type: "task.failed", task: toTaskListItem(task) });
       }
     } catch (error) {
@@ -237,18 +312,220 @@ export class TaskRunner {
       });
   }
 
+  private async resolveCheckpointAnswer(
+    begin: BeginAnswerResult,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    const approval = begin.approval;
+    if (approval.kind === "choice") {
+      if (approval.status === "approved" && approval.selectedOptionId !== null) {
+        const option = approval.options.find((item) => item.id === approval.selectedOptionId);
+        const label = option?.label ?? approval.selectedOptionId;
+        return `The user chose: ${label} (option ${approval.selectedOptionId}).`;
+      }
+      return DENIED_CHOICE_OUTPUT;
+    }
+    if (approval.status === "denied") return DENIED_ACTION_OUTPUT;
+    if (approval.status === "approved" && this.approvals !== null) {
+      if (!begin.run) return "error: the action was not done";
+      const result = await this.approvals.execute(approval, signal);
+      if (signal.aborted) return null;
+      return result.output;
+    }
+    return "error: this approval is no longer open, so this was not done";
+  }
+
+  private saveCheckpoint(
+    task: Task,
+    reply: RunningReply,
+    index: number,
+    transcript: readonly ProviderMessage[],
+    steps: number,
+    nudged: boolean,
+    finishedCandidateIndex: number | null,
+    call: CheckpointCall,
+    request?: Parameters<ApprovalService["requestForTask"]>[0]["request"],
+    choice?: Parameters<ApprovalService["requestForTask"]>[0]["choice"],
+  ): Approval | null {
+    if (this.approvals === null) return null;
+    if (finishedCandidateIndex !== null) {
+      reply.outputs[finishedCandidateIndex] = FINISH_WAITING_ERROR;
+    }
+    const checkpointTranscript: ProviderMessage[] = reply.restored
+      ? [...transcript]
+      : [...transcript, assistantMessage(reply.text, reply.calls)];
+    const checkpoint: CheckpointState = {
+      version: 1,
+      transcript: checkpointTranscript,
+      steps,
+      nudged,
+      reply: { text: reply.text, calls: reply.calls, outputs: [...reply.outputs], index },
+    };
+    return this.approvals.requestForTask({
+      task,
+      call: { id: call.id, name: call.name, arguments: call.arguments },
+      ...(request === undefined ? {} : { request }),
+      ...(choice === undefined ? {} : { choice }),
+      checkpoint,
+    });
+  }
+
   private async runTask(task: Task, signal: AbortSignal, active: ActiveRun): Promise<void> {
-    const transcript: ProviderMessage[] = [{ role: "user", text: `${task.title}\n\n${task.prompt}` }];
+    let transcript: ProviderMessage[] = [{ role: "user", text: `${task.title}\n\n${task.prompt}` }];
     let steps = 0;
     let nudged = false;
+    let pendingReply: RunningReply | null = null;
     try {
       // Loaded when the run starts, so changes made while the task was queued apply.
       const bot = bots.getBot(this.db, task.botId);
       if (bot === null) return;
       active.providerId = bot.provider;
+      const rawCheckpoint = approvalStore.getCheckpoint(this.db, task.id);
+      let parsedCheckpoint = null;
+      if (rawCheckpoint !== null) {
+        parsedCheckpoint = parseCheckpointState(rawCheckpoint.stateJson);
+        if (parsedCheckpoint === null || this.approvals === null) {
+          const affected = approvalStore.listTaskApprovalsForCancel(this.db, task.id).map((item) => item.id);
+          approvalStore.skipReadyApprovalsForTask(this.db, task.id);
+          approvalStore.deleteCheckpoint(this.db, task.id);
+          this.fail(task, "internal_error", "The task failed because of an internal error.");
+          for (const approvalId of affected) {
+            const approval = approvalStore.getApproval(this.db, approvalId);
+            if (approval !== null) {
+              this.events.emit({ type: "approval.updated", approval: toApprovalView(approval) });
+            }
+          }
+          return;
+        }
+      }
       const toolset = this.connectors === undefined ? EMPTY_TOOLSET : await this.connectors.prepare(signal);
+      if (parsedCheckpoint !== null && this.approvals !== null) {
+        transcript = [...parsedCheckpoint.transcript];
+        steps = parsedCheckpoint.steps;
+        nudged = parsedCheckpoint.nudged;
+        // Still safe to resume later: the answer is only used up once the run really continues.
+        if (signal.aborted) return;
+        const begin = this.approvals.beginAnswer(task.id);
+        if (begin === null) {
+          this.fail(task, "internal_error", "The task failed because of an internal error.");
+          return;
+        }
+        const answer = await this.resolveCheckpointAnswer(begin, signal);
+        if (answer === null) return;
+        const outputs = [...parsedCheckpoint.reply.outputs, answer];
+        pendingReply = {
+          text: parsedCheckpoint.reply.text,
+          calls: parsedCheckpoint.reply.calls,
+          outputs,
+          nextIndex: parsedCheckpoint.reply.index + 1,
+          hadWaiting: true,
+          restored: true,
+        };
+      }
+
+      const processReply = async (
+        reply: RunningReply,
+      ): Promise<"done" | "finished" | "waiting" | "stopped"> => {
+        let finishedCandidate: { index: number; result: string; summary: string | null } | null = null;
+        for (let index = reply.nextIndex; index < reply.calls.length; index += 1) {
+          if (signal.aborted) return "stopped";
+          const call = reply.calls[index];
+          if (call === undefined) return "stopped";
+          let output: string;
+          if (toolset.has(call.name)) {
+            const result = await toolset.call(call.name, call.arguments, signal);
+            if (signal.aborted) return "stopped";
+            if (result.approval !== undefined) {
+              if (this.approvals === null) {
+                output = result.output;
+              } else {
+                const approval = this.saveCheckpoint(
+                  task,
+                  reply,
+                  index,
+                  transcript,
+                  steps,
+                  nudged,
+                  finishedCandidate?.index ?? null,
+                  call,
+                  result.approval,
+                );
+                if (approval !== null) return "waiting";
+                const current = taskStore.getTask(this.db, task.id);
+                if (current === null || current.status !== "running") return "stopped";
+                output = PENDING_CAP_OUTPUT;
+              }
+            } else {
+              output = result.output;
+            }
+          } else if (call.name === FINISH_TASK_TOOL_NAME) {
+            const parsed = parseFinishTask(call.arguments);
+            if (!parsed.ok) {
+              output = `error: ${parsed.reason}`;
+            } else if (reply.hadWaiting) {
+              output = FINISH_WAITING_ERROR;
+            } else {
+              if (finishedCandidate === null) {
+                finishedCandidate = { index, result: parsed.value.result, summary: parsed.value.summary };
+              }
+              output = "finished";
+            }
+          } else if (call.name === ASK_CHOICE_TOOL_NAME && this.approvals !== null) {
+            const parsed = parseAskChoice(call.arguments);
+            if (!parsed.ok) {
+              output = `error: ${parsed.reason}`;
+            } else {
+              const approval = this.saveCheckpoint(
+                task,
+                reply,
+                index,
+                transcript,
+                steps,
+                nudged,
+                finishedCandidate?.index ?? null,
+                call,
+                undefined,
+                parsed.value,
+              );
+              if (approval !== null) return "waiting";
+              const current = taskStore.getTask(this.db, task.id);
+              if (current === null || current.status !== "running") return "stopped";
+              output = PENDING_CAP_OUTPUT;
+            }
+          } else {
+            const result = this.runTool(task, bot.id, call, (resultText, summary) => {
+              if (finishedCandidate === null) {
+                finishedCandidate = { index, result: resultText, summary };
+              }
+            });
+            if (result === null) return "stopped";
+            output = result;
+          }
+          if (signal.aborted) return "stopped";
+          reply.outputs.push(output);
+        }
+        if (finishedCandidate !== null) {
+          this.complete(task, finishedCandidate.result, finishedCandidate.summary);
+          return "finished";
+        }
+        if (!reply.restored) transcript.push(assistantMessage(reply.text, reply.calls));
+        for (let index = 0; index < reply.calls.length; index += 1) {
+          const call = reply.calls[index];
+          if (call === undefined) continue;
+          transcript.push({ role: "tool", callId: call.id, output: reply.outputs[index] ?? "" });
+        }
+        return "done";
+      };
+
       while (true) {
         if (signal.aborted) return;
+        if (pendingReply !== null) {
+          const reply = pendingReply;
+          pendingReply = null;
+          const result = await processReply(reply);
+          if (result !== "done") return;
+          continue;
+        }
         if (steps >= this.maxSteps) {
           this.fail(task, "step_limit", "The task reached its step limit.");
           return;
@@ -262,9 +539,16 @@ export class TaskRunner {
         const request: ProviderRequest = {
           model: bot.model,
           // Rebuilt every step so a memory written in an earlier step reaches the next prompt.
-          system: `${taskSystemPrompt(bot)}\n\n${memoryPrompt(this.db, bot.id)}`,
+          system: `${taskSystemPrompt(bot, this.approvals !== null)}\n\n${memoryPrompt(this.db, bot.id)}`,
           messages: [...transcript],
-          tools: [REPORT_PROGRESS_TOOL, FINISH_TASK_TOOL, ...MEMORY_TOOLS, ...PAGE_TOOLS, ...toolset.definitions],
+          tools: [
+            REPORT_PROGRESS_TOOL,
+            FINISH_TASK_TOOL,
+            ...MEMORY_TOOLS,
+            ...PAGE_TOOLS,
+            ...(this.approvals === null ? [] : [ASK_CHOICE_TOOL]),
+            ...toolset.definitions,
+          ],
         };
         const outcome = await this.readReply(provider, request, signal);
         if (outcome.kind === "aborted") return;
@@ -295,42 +579,20 @@ export class TaskRunner {
           this.fail(task, "no_reply", "The model finished without a result.");
           return;
         }
-
-        let finishedCall: { readonly result: string; readonly summary: string | null } | null = null;
-        const outputs: ProviderMessage[] = [];
-        for (const call of outcome.calls) {
-          if (signal.aborted) return;
-          let output: string | null;
-          if (toolset.has(call.name)) {
-            const result = await toolset.call(call.name, call.arguments, signal);
-            if (signal.aborted) return;
-            output = result.output;
-          } else {
-            output = this.runTool(task, bot.id, call, (result, summary) => {
-              if (finishedCall === null) finishedCall = { result, summary };
-            });
-          }
-          if (output === null) return;
-          outputs.push({ role: "tool", callId: call.id, output });
-        }
-        if (finishedCall !== null) {
-          const chosen: { readonly result: string; readonly summary: string | null } = finishedCall;
-          this.complete(task, chosen.result, chosen.summary);
-          return;
-        }
-        transcript.push(
-          {
-            role: "assistant",
-            text: outcome.text,
-            toolCalls: outcome.calls.map((call) => ({
-              id: call.id,
-              name: call.name,
-              arguments: call.arguments,
-              ...(call.extra === undefined ? {} : { extra: call.extra }),
-            })),
-          },
-          ...outputs,
-        );
+        const calls: CheckpointCall[] = outcome.calls.map((call) => ({
+          id: call.id,
+          name: call.name,
+          arguments: call.arguments,
+          ...(call.extra === undefined ? {} : { extra: call.extra }),
+        }));
+        pendingReply = {
+          text: outcome.text,
+          calls,
+          outputs: [],
+          nextIndex: 0,
+          hadWaiting: false,
+          restored: false,
+        };
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -347,7 +609,7 @@ export class TaskRunner {
   private runTool(
     task: Task,
     botId: string,
-    call: CollectedCall,
+    call: { readonly id: string; readonly name: string; readonly arguments: string },
     onFinish: (result: string, summary: string | null) => void,
   ): string | null {
     if (call.name === REPORT_PROGRESS_TOOL_NAME) {
@@ -393,6 +655,44 @@ export class TaskRunner {
     return `error: unknown tool "${call.name}"`;
   }
 
+  /** Posts the closing chat message of a task that the approval service ended. */
+  postTaskEnd(taskId: string, status: "failed" | "canceled"): void {
+    this.postChatApprovalSummary(taskId, status);
+  }
+
+  private postChatApprovalSummary(taskId: string, status: "completed" | "failed" | "canceled", result?: string): void {
+    const approval = approvalStore.getChatApprovalForTask(this.db, taskId);
+    if (approval === null || approval.chatId === null) return;
+    let turnId = approval.turnId;
+    if (turnId === null || turnsStore.getTurn(this.db, turnId) === null) {
+      const latest = turnsStore.latestTurn(this.db, approval.chatId);
+      if (latest === null) return;
+      turnId = latest.id;
+    }
+    let text: string;
+    if (status === "completed") {
+      text = cutTaskText(result ?? "", CHAT_MESSAGE_MAX);
+    } else if (approval.execution === "succeeded") {
+      text = "The action was done, but I couldn't write a summary.";
+    } else if (approval.execution === "failed") {
+      text = "The action didn't work.";
+    } else if (approval.execution === "unknown" || approval.execution === "running") {
+      text = "The action was interrupted. Check whether it was done before you try again.";
+    } else {
+      text = "The action was not done.";
+    }
+    const now = new Date().toISOString();
+    messagesStore.insertMessage(this.db, {
+      chatId: approval.chatId,
+      turnId,
+      role: "assistant",
+      visibility: "visible",
+      status: "complete",
+      blocks: [{ type: "text", text }],
+    });
+    chatsStore.touchChat(this.db, approval.chatId, now);
+  }
+
   private complete(task: Task, rawResult: string, summary: string | null): void {
     const result = cutTaskText(rawResult, MAX_TASK_RESULT_LENGTH);
     const updated = taskStore.completeTask(this.db, task.id, {
@@ -400,6 +700,7 @@ export class TaskRunner {
       result,
     });
     if (updated !== null) {
+      this.postChatApprovalSummary(updated.id, "completed", rawResult);
       this.events.emit({ type: "task.completed", task: toTaskListItem(updated) });
     }
   }
@@ -408,6 +709,7 @@ export class TaskRunner {
     try {
       const updated = taskStore.failTask(this.db, task.id, code, message);
       if (updated !== null) {
+        this.postChatApprovalSummary(updated.id, "failed");
         this.events.emit({ type: "task.failed", task: toTaskListItem(updated) });
       }
     } catch (error) {

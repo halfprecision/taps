@@ -1,6 +1,7 @@
 import type { Server } from "bun";
 import type { Database } from "bun:sqlite";
 import { isRecord } from "../domain/blocks.ts";
+import { isApprovalMode, type ApprovalMode } from "../domain/approvals.ts";
 import {
   checkArgs,
   checkCommand,
@@ -32,10 +33,10 @@ export interface ConnectorRouteDeps {
   readonly manager: ConnectorManager;
 }
 
-const HTTP_CREATE_FIELDS = ["id", "name", "transport", "enabled", "url", "headers"] as const;
-const STDIO_CREATE_FIELDS = ["id", "name", "transport", "enabled", "command", "args", "env"] as const;
-const HTTP_PATCH_FIELDS = ["name", "enabled", "url", "headers"] as const;
-const STDIO_PATCH_FIELDS = ["name", "enabled", "command", "args", "env"] as const;
+const HTTP_CREATE_FIELDS = ["id", "name", "transport", "enabled", "url", "headers", "approval"] as const;
+const STDIO_CREATE_FIELDS = ["id", "name", "transport", "enabled", "command", "args", "env", "approval"] as const;
+const HTTP_PATCH_FIELDS = ["name", "enabled", "url", "headers", "approval"] as const;
+const STDIO_PATCH_FIELDS = ["name", "enabled", "command", "args", "env", "approval"] as const;
 
 function readTransport(body: Record<string, unknown>): ConnectorTransport {
   const raw = body["transport"];
@@ -50,6 +51,15 @@ function readOptionalBoolean(body: Record<string, unknown>, field: string): bool
   const raw = body[field];
   if (raw === undefined) return undefined;
   if (typeof raw !== "boolean") throw invalidRequest(`Field "${field}" must be a boolean.`);
+  return raw;
+}
+
+function readApproval(body: Record<string, unknown>): ApprovalMode | undefined {
+  const raw = body["approval"];
+  if (raw === undefined) return undefined;
+  if (!isApprovalMode(raw)) {
+    throw invalidRequest('Field "approval" must be changes, always or never.');
+  }
   return raw;
 }
 
@@ -163,6 +173,7 @@ export async function createConnector(
   rejectUnknownFields(body, transport === "streamable-http" ? HTTP_CREATE_FIELDS : STDIO_CREATE_FIELDS);
   const name = readRequiredString(body, "name", 1, MAX_NAME_LENGTH);
   const enabled = readOptionalBoolean(body, "enabled") ?? true;
+  const approval = readApproval(body) ?? "changes";
 
   let explicitId: string | undefined;
   if (body["id"] !== undefined) {
@@ -173,7 +184,7 @@ export async function createConnector(
     explicitId = rawId;
   }
 
-  const base = { id: "", name, enabled };
+  const base = { id: "", name, enabled, approval };
   let input: store.ManagedConnectorInput;
   if (transport === "streamable-http") {
     const url = readUrl(body);
@@ -209,7 +220,16 @@ export async function updateConnector(
   server?: Server<undefined>,
 ): Promise<Response> {
   deps.manager.authorize(request);
-  if (deps.manager.isConfig(id)) throw connectorReadOnly();
+  if (deps.manager.isConfig(id)) {
+    const configBody = expectObject(await readJsonBody(request));
+    const keys = Object.keys(configBody);
+    if (keys.length === 0) throw invalidRequest("Provide at least one field to update.");
+    if (keys.some((key) => key !== "approval")) throw connectorReadOnly();
+    const approval = readApproval(configBody);
+    if (approval === undefined) throw invalidRequest('Field "approval" must be changes, always or never.');
+    store.setConfigConnectorApproval(deps.db, id, approval);
+    return Response.json({ connector: deps.manager.describe(id) });
+  }
   if (store.getConnector(deps.db, id) === null) throw notFound();
   server?.timeout(request, 60);
   const body = expectObject(await readJsonBody(request));
@@ -228,6 +248,8 @@ export async function updateConnector(
   if (body["name"] !== undefined) patch.name = readRequiredString(body, "name", 1, MAX_NAME_LENGTH);
   const enabled = readOptionalBoolean(body, "enabled");
   if (enabled !== undefined) patch.enabled = enabled;
+  const approval = readApproval(body);
+  if (approval !== undefined) patch.approval = approval;
 
   if (http) {
     let newUrl: string | undefined;

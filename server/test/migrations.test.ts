@@ -23,13 +23,13 @@ function tableExists(db: Database, name: string): boolean {
 describe("migrate", () => {
   test("a fresh database ends with exactly one row for the schema version", () => {
     const db = openDatabase(":memory:");
-    expect(schemaVersion(db)).toBe(8);
-    expect(migrationRows(db)).toEqual([8]);
+    expect(schemaVersion(db)).toBe(9);
+    expect(migrationRows(db)).toEqual([9]);
     expect(tableExists(db, "bots")).toBe(true);
     db.close();
   });
 
-  test("a hand-made version 1 file upgrades and keeps rows 1 and 8", () => {
+  test("a hand-made version 1 file upgrades and keeps rows 1 and 9", () => {
     const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
     try {
       const path = join(dir, "taps.sqlite");
@@ -42,8 +42,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(8);
-      expect(migrationRows(db)).toEqual([1, 8]);
+      expect(schemaVersion(db)).toBe(9);
+      expect(migrationRows(db)).toEqual([1, 9]);
       expect(tableExists(db, "bots")).toBe(true);
       db.close();
     } finally {
@@ -58,7 +58,7 @@ describe("migrate", () => {
       const first = openDatabase(path);
       first.close();
       const second = openDatabase(path);
-      expect(migrationRows(second)).toEqual([8]);
+      expect(migrationRows(second)).toEqual([9]);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -217,7 +217,7 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(8);
+      expect(schemaVersion(db)).toBe(9);
       expect(tableExists(db, "tasks")).toBe(true);
       expect(tableExists(db, "task_events")).toBe(true);
       expect(db.query("SELECT * FROM bots").all()).toEqual([
@@ -358,8 +358,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(8);
-      expect(migrationRows(db)).toEqual([4, 8]);
+      expect(schemaVersion(db)).toBe(9);
+      expect(migrationRows(db)).toEqual([4, 9]);
       expect(tableExists(db, "managed_providers")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -458,8 +458,8 @@ describe("migrate", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(8);
-      expect(migrationRows(db)).toEqual([6, 8]);
+      expect(schemaVersion(db)).toBe(9);
+      expect(migrationRows(db)).toEqual([6, 9]);
       for (const table of tables) {
         expect(db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(), table).toEqual(before[table] ?? []);
       }
@@ -653,8 +653,8 @@ describe("migration version 6", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(8);
-      expect(migrationRows(db)).toEqual([from, 8]);
+      expect(schemaVersion(db)).toBe(9);
+      expect(migrationRows(db)).toEqual([from, 9]);
       expect(db.query("SELECT * FROM managed_providers ORDER BY id").all()).toEqual(providersBefore);
       expect(db.query("SELECT * FROM tasks").all()).toEqual(tasksBefore);
       expect(db.query("SELECT * FROM task_events").all()).toEqual(eventsBefore);
@@ -830,8 +830,8 @@ describe("migration version 8", () => {
       hand.close();
 
       const db = openDatabase(path);
-      expect(schemaVersion(db)).toBe(8);
-      expect(migrationRows(db)).toEqual([7, 8]);
+      expect(schemaVersion(db)).toBe(9);
+      expect(migrationRows(db)).toEqual([7, 9]);
       expect(tableExists(db, "mcp_connectors")).toBe(true);
       expect({
         bots: db.query("SELECT * FROM bots").all(),
@@ -880,6 +880,172 @@ describe("migration version 8", () => {
       for (const row of badRows) {
         expect(() => insert(row), String(row[0])).toThrow();
       }
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("migration version 9", () => {
+  test("upgrades a version 8 file with every row unchanged and adds approvals and checkpoints", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taps-migrate-"));
+    try {
+      const path = join(dir, "taps.sqlite");
+      const hand = new Database(path, { create: true, strict: true });
+      hand.run(`CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`);
+      for (const migration of MIGRATIONS.filter((item) => item.version <= 8)) migration.up(hand);
+      hand.run("INSERT INTO schema_migrations (version) VALUES (8)");
+      const now = "2024-05-06T07:08:09.000Z";
+      hand.run(
+        "INSERT INTO bots (id, name, instructions, provider, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["bot_v8", "Bot", "Be kind.", "mock", "m", now, now],
+      );
+      hand.run(
+        "INSERT INTO chats (id, bot_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ["chat_v8", "bot_v8", "Old chat", now, now],
+      );
+      hand.run(
+        "INSERT INTO turns (id, chat_id, status, provider, model, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["turn_v8", "chat_v8", "completed", "mock", "m", now, now],
+      );
+      hand.run(
+        `INSERT INTO messages (id, chat_id, turn_id, seq, role, visibility, status, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["msg_v8", "chat_v8", "turn_v8", 1, "assistant", "visible", "complete", now, now],
+      );
+      hand.run("INSERT INTO message_blocks (message_id, position, type, data) VALUES (?, ?, ?, ?)", [
+        "msg_v8",
+        0,
+        "approval",
+        JSON.stringify({ approvalId: "a_old", title: "Old", state: "pending" }),
+      ]);
+      hand.run(
+        "INSERT INTO tasks (id, bot_id, chat_id, title, prompt, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ["task_v8", "bot_v8", "chat_v8", "Task", "Do it.", "queued", now, now],
+      );
+      hand.run("INSERT INTO task_events (task_id, type, message, created_at) VALUES (?, ?, ?, ?)", [
+        "task_v8",
+        "created",
+        "",
+        now,
+      ]);
+      hand.run(
+        `INSERT INTO mcp_connectors (id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+        ["notes_v8", "Notes", "streamable-http", "https://example.com/mcp", "{}", 1, now, now],
+      );
+      const before = {
+        bots: hand.query("SELECT * FROM bots").all(),
+        chats: hand.query("SELECT * FROM chats").all(),
+        turns: hand.query("SELECT * FROM turns").all(),
+        messages: hand.query("SELECT * FROM messages").all(),
+        blocks: hand.query("SELECT * FROM message_blocks").all(),
+        tasks: hand.query("SELECT * FROM tasks").all(),
+        taskEvents: hand.query("SELECT * FROM task_events").all(),
+        connectors: hand.query("SELECT id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at FROM mcp_connectors").all(),
+      };
+      hand.close();
+
+      const db = openDatabase(path);
+      expect(schemaVersion(db)).toBe(9);
+      expect(migrationRows(db)).toEqual([8, 9]);
+      expect({
+        bots: db.query("SELECT * FROM bots").all(),
+        chats: db.query("SELECT * FROM chats").all(),
+        turns: db.query("SELECT * FROM turns").all(),
+        messages: db.query("SELECT * FROM messages").all(),
+        blocks: db.query("SELECT * FROM message_blocks").all(),
+        tasks: db.query("SELECT * FROM tasks").all(),
+        taskEvents: db.query("SELECT * FROM task_events").all(),
+        connectors: db.query("SELECT id, name, transport, url, headers_json, command, args_json, env_json, enabled, created_at, updated_at FROM mcp_connectors").all(),
+      }).toEqual(before);
+      expect(db.query("SELECT approval FROM mcp_connectors WHERE id = 'notes_v8'").get()).toEqual({
+        approval: "changes",
+      });
+      expect(tableExists(db, "config_connector_settings")).toBe(true);
+      expect(tableExists(db, "approvals")).toBe(true);
+      expect(tableExists(db, "task_checkpoints")).toBe(true);
+
+      expect(() => db.run("UPDATE mcp_connectors SET approval = 'sometimes' WHERE id = 'notes_v8'")).toThrow();
+      db.run("UPDATE mcp_connectors SET approval = 'never' WHERE id = 'notes_v8'");
+      expect(db.query("SELECT approval FROM mcp_connectors WHERE id = 'notes_v8'").get()).toEqual({
+        approval: "never",
+      });
+      db.run("INSERT INTO config_connector_settings (connector_id, approval, updated_at) VALUES (?, ?, ?)", [
+        "cfg",
+        "always",
+        now,
+      ]);
+      expect(() =>
+        db.run("INSERT INTO config_connector_settings (connector_id, approval, updated_at) VALUES (?, ?, ?)", [
+          "cfg2",
+          "sometimes",
+          now,
+        ]),
+      ).toThrow();
+
+      const insertApproval = (id: string, kind: string, connector: string | null): void => {
+        db.run(
+          `INSERT INTO approvals (
+            id, bot_id, chat_id, task_id, turn_id, origin, kind, title, detail,
+            facts_json, facts_cut, options_json, recommended_option_id, selected_option_id, action_label, risk,
+            connector_id, connector_name, tool_name, arguments_json, connection_hash,
+            call_id, call_name, call_arguments, status, execution, created_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            "bot_v8",
+            "chat_v8",
+            null,
+            null,
+            "chat",
+            kind,
+            "Title?",
+            "",
+            "[]",
+            0,
+            "[]",
+            null,
+            null,
+            "Do it",
+            "normal",
+            connector,
+            connector === null ? null : "Conn",
+            connector === null ? null : "tool",
+            connector === null ? null : "{}",
+            connector === null ? null : "hash",
+            "call_1",
+            "mcp__x__tool",
+            "{}",
+            "pending",
+            "none",
+            now,
+            "2024-05-07T07:08:09.000Z",
+          ],
+        );
+      };
+      insertApproval("a_choice", "choice", null);
+      insertApproval("a_action", "action", "notes_v8");
+      expect(() => insertApproval("a_bad", "action", null)).toThrow();
+      expect(() =>
+        db.run(
+          `INSERT INTO task_checkpoints (task_id, approval_id, state_json, updated_at) VALUES (?, ?, ?, ?)`,
+          ["task_v8", "a_choice", "[]", now],
+        ),
+      ).toThrow();
+      db.run("INSERT INTO task_checkpoints (task_id, approval_id, state_json, updated_at) VALUES (?, ?, ?, ?)", [
+        "task_v8",
+        "a_choice",
+        "{}",
+        now,
+      ]);
+      db.run("DELETE FROM tasks WHERE id = 'task_v8'");
+      expect(db.query("SELECT * FROM task_checkpoints").all()).toEqual([]);
+      expect(db.query("SELECT task_id FROM approvals WHERE id = 'a_choice'").get()).toEqual({ task_id: null });
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

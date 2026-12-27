@@ -53,6 +53,7 @@ const DEFAULT_TOOLS: readonly unknown[] = [
   {
     name: "echo",
     description: "Echo text back.",
+    annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: { text: { type: "string" } },
@@ -324,6 +325,7 @@ export function writeFakeMcpStdio(options: FakeStdioMcpOptions): string {
     {
       name: "echo",
       description: "Echo text back.",
+      annotations: { readOnlyHint: true },
       inputSchema: {
         type: "object",
         properties: { text: { type: "string" } },

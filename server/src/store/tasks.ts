@@ -185,16 +185,24 @@ export function countUnfinishedTasks(db: Database, botId: string): number {
 export function claimNextQueuedTask(db: Database): Task | null {
   return db.transaction(() => {
     const row = db
-      .query<{ id: string }, []>("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1")
+      .query<{ id: string; started_at: string | null }, []>(
+        "SELECT id, started_at FROM tasks WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1",
+      )
       .get();
     if (row === null) return null;
     const now = nowIso();
-    const result = db.run(
-      "UPDATE tasks SET status = 'running', started_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
-      [now, now, row.id],
-    );
+    const result =
+      row.started_at === null
+        ? db.run(
+            "UPDATE tasks SET status = 'running', started_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+            [now, now, row.id],
+          )
+        : db.run("UPDATE tasks SET status = 'running', updated_at = ? WHERE id = ? AND status = 'queued'", [
+            now,
+            row.id,
+          ]);
     if (result.changes === 0) return null;
-    insertEvent(db, row.id, "started", "", now);
+    if (row.started_at === null) insertEvent(db, row.id, "started", "", now);
     return getTask(db, row.id);
   })();
 }
@@ -233,7 +241,7 @@ export function failTask(db: Database, id: string, code: string, message: string
     const result = db.run(
       `UPDATE tasks
        SET status = 'failed', error_code = ?, error_message = ?, completed_at = ?, updated_at = ?
-       WHERE id = ? AND status = 'running'`,
+       WHERE id = ? AND status IN ('running', 'waiting_approval')`,
       [code, message, now, now, id],
     );
     if (result.changes === 0) return null;
@@ -253,7 +261,82 @@ export function cancelTask(db: Database, id: string): Task | null {
     );
     if (result.changes === 0) return null;
     insertEvent(db, id, "canceled", "", now);
+    db.run("UPDATE approvals SET status = 'canceled' WHERE task_id = ? AND status = 'pending'", [id]);
+    db.run(
+      "UPDATE approvals SET execution = 'skipped' WHERE task_id = ? AND status = 'approved' AND execution = 'ready'",
+      [id],
+    );
+    db.run("DELETE FROM task_checkpoints WHERE task_id = ?", [id]);
     return getTask(db, id);
+  })();
+}
+
+export interface TaskProgressUpdate {
+  readonly task: Task;
+  readonly event: TaskEventRecord;
+}
+
+/** Moves a running task to waiting_approval and records the progress event in one transaction. */
+export function markTaskWaitingForApproval(
+  db: Database,
+  id: string,
+  message: string,
+  at: string,
+): TaskProgressUpdate | null {
+  return db.transaction(() => {
+    const result = db.run(
+      "UPDATE tasks SET status = 'waiting_approval', updated_at = ? WHERE id = ? AND status = 'running'",
+      [at, id],
+    );
+    if (result.changes === 0) return null;
+    const event = insertEvent(db, id, "progress", message, at);
+    const task = getTask(db, id);
+    return task === null ? null : { task, event };
+  })();
+}
+
+/** Puts a waiting task back to queued with a progress note, keeping its checkpoint. */
+export function requeueTaskForApproval(
+  db: Database,
+  id: string,
+  message: string,
+  at: string,
+): TaskProgressUpdate | null {
+  return db.transaction(() => {
+    const result = db.run(
+      "UPDATE tasks SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'waiting_approval'",
+      [at, id],
+    );
+    if (result.changes === 0) return null;
+    const event = insertEvent(db, id, "progress", message, at);
+    const task = getTask(db, id);
+    return task === null ? null : { task, event };
+  })();
+}
+
+/** Running tasks that still have a checkpoint had nothing happen yet and can resume. */
+export function requeueRunningTasksWithCheckpoint(db: Database): Task[] {
+  return db.transaction(() => {
+    const rows = db
+      .query<{ id: string }, []>(
+        `SELECT t.id FROM tasks t
+         WHERE t.status = 'running'
+           AND EXISTS (SELECT 1 FROM task_checkpoints c WHERE c.task_id = t.id)
+         ORDER BY t.rowid ASC`,
+      )
+      .all();
+    const now = nowIso();
+    const requeued: Task[] = [];
+    for (const row of rows) {
+      const result = db.run(
+        "UPDATE tasks SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'running'",
+        [now, row.id],
+      );
+      if (result.changes === 0) continue;
+      const task = getTask(db, row.id);
+      if (task !== null) requeued.push(task);
+    }
+    return requeued;
   })();
 }
 

@@ -21,6 +21,7 @@ import {
 import type { ApiMessage, MessageTurnInfo } from "../domain/types.ts";
 import { toApiMessage } from "../domain/types.ts";
 import { ConnectorManager } from "../mcp/manager.ts";
+import type { ApprovalService } from "../approvals/service.ts";
 import { ProviderDetector } from "../providers/detect.ts";
 import type { ProviderManager } from "../providers/manager.ts";
 import type { ProviderRegistry } from "../providers/registry.ts";
@@ -36,6 +37,12 @@ import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/even
 import type { TaskRunner } from "../tasks/runner.ts";
 import type { TurnRunner } from "../turns/runner.ts";
 import { handleAttachmentCollection, handleAttachmentItem } from "./attachments.ts";
+import {
+  answerApproval,
+  cancelApproval,
+  getApprovalResponse,
+  listApprovalsResponse,
+} from "./approvals.ts";
 import {
   createConnector,
   deleteConnector,
@@ -84,6 +91,7 @@ export interface RouterDeps {
   readonly pingIntervalMs?: number | undefined;
   readonly attachments?: AttachmentFiles | undefined;
   readonly providerDetector?: ProviderDetector | undefined;
+  readonly approvals?: ApprovalService | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
@@ -142,6 +150,7 @@ export class Router {
   private readonly attachments: AttachmentFiles | undefined;
   private readonly pages: PageRoutes;
   private readonly providerDetector: ProviderDetector;
+  private readonly approvals: ApprovalService | undefined;
   private readonly providerCheckLimiter = new ProviderCheckLimiter();
 
   constructor(deps: RouterDeps) {
@@ -154,6 +163,7 @@ export class Router {
     this.taskEvents = deps.taskEvents;
     this.pingIntervalMs = deps.pingIntervalMs;
     this.attachments = deps.attachments;
+    this.approvals = deps.approvals;
     this.pages = new PageRoutes(deps.db);
     this.providerDetector =
       deps.providerDetector ??
@@ -221,6 +231,10 @@ export class Router {
         if (method === "POST") return this.pages.create(request);
         throw methodNotAllowed(["GET", "POST"]);
       }
+      if (resource === "approvals") {
+        if (method !== "GET") throw methodNotAllowed(["GET"]);
+        return listApprovalsResponse(url, { approvals: this.requireApprovals() });
+      }
       throw notFound();
     }
 
@@ -286,6 +300,10 @@ export class Router {
         if (method === "DELETE") return this.pages.remove(id);
         throw methodNotAllowed(["GET", "PATCH", "DELETE"]);
       }
+      if (resource === "approvals") {
+        if (method !== "GET") throw methodNotAllowed(["GET"]);
+        return getApprovalResponse(id, { approvals: this.requireApprovals() });
+      }
       throw notFound();
     }
 
@@ -311,6 +329,18 @@ export class Router {
       if (sub === "events") {
         if (method !== "GET") throw methodNotAllowed(["GET"]);
         return this.taskStream(id, request, server);
+      }
+      throw notFound();
+    }
+
+    if (segments.length === 4 && resource === "approvals" && id !== undefined && sub !== undefined) {
+      if (sub === "answer") {
+        if (method !== "POST") throw methodNotAllowed(["POST"]);
+        return answerApproval(request, id, { approvals: this.requireApprovals() });
+      }
+      if (sub === "cancel") {
+        if (method !== "POST") throw methodNotAllowed(["POST"]);
+        return cancelApproval(id, { approvals: this.requireApprovals() });
       }
       throw notFound();
     }
@@ -350,6 +380,11 @@ export class Router {
 
   private connectorRouteDeps(): ConnectorRouteDeps {
     return { db: this.db, manager: this.connectorManager };
+  }
+
+  private requireApprovals(): ApprovalService {
+    if (this.approvals === undefined) throw notFound();
+    return this.approvals;
   }
 
   private getBot(id: string): Response {

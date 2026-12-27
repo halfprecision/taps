@@ -1,3 +1,4 @@
+import type { ApprovalView } from "../domain/approvals.ts";
 import type { TaskEventRecord, TaskListItem } from "../domain/tasks.ts";
 
 export type TaskStreamEvent =
@@ -11,7 +12,9 @@ export type TaskStreamEvent =
       readonly botId: string;
       readonly chatId: string | null;
       readonly event: TaskEventRecord;
-    };
+    }
+  | { readonly type: "approval.created"; readonly approval: ApprovalView }
+  | { readonly type: "approval.updated"; readonly approval: ApprovalView };
 
 export interface TaskEventFilter {
   readonly taskId?: string | undefined;
@@ -30,12 +33,15 @@ interface Subscription {
 }
 
 function fieldsOf(event: TaskStreamEvent): {
-  readonly taskId: string;
+  readonly taskId: string | null;
   readonly botId: string;
   readonly chatId: string | null;
 } {
   if (event.type === "task.progress") {
     return { taskId: event.taskId, botId: event.botId, chatId: event.chatId };
+  }
+  if (event.type === "approval.created" || event.type === "approval.updated") {
+    return { taskId: event.approval.taskId, botId: event.approval.botId, chatId: event.approval.chatId };
   }
   return { taskId: event.task.id, botId: event.task.botId, chatId: event.task.chatId };
 }

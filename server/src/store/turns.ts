@@ -55,6 +55,14 @@ export function getTurn(db: Database, id: string): Turn | null {
   return row === null ? null : toTurn(row);
 }
 
+/** The most recently started turn of a chat, or null when it has none. */
+export function latestTurn(db: Database, chatId: string): Turn | null {
+  const row = db
+    .query<TurnRow, [string]>(`SELECT ${COLUMNS} FROM turns WHERE chat_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1`)
+    .get(chatId);
+  return row === null ? null : toTurn(row);
+}
+
 export function findRunningTurn(db: Database, chatId: string): Turn | null {
   const row = db
     .query<TurnRow, [string]>(`SELECT ${COLUMNS} FROM turns WHERE chat_id = ? AND status = 'running'`)

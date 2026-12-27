@@ -12,7 +12,15 @@ export type MessageBlock =
   | { readonly type: "tool_call"; readonly callId: string; readonly name: string; readonly arguments: JsonObject }
   | { readonly type: "tool_result"; readonly callId: string; readonly name: string; readonly ok: boolean; readonly output: string }
   | { readonly type: "status"; readonly state: "info" | "working" | "done" | "error"; readonly text: string }
-  | { readonly type: "approval"; readonly approvalId: string; readonly title: string; readonly state: "pending" | "approved" | "denied" }
+  | {
+      readonly type: "approval";
+      readonly approvalId: string;
+      readonly title: string;
+      readonly state: "pending" | "approved" | "denied";
+      readonly answeredAt?: string;
+      readonly outcome?: "expired";
+      readonly choice?: string;
+    }
   | {
       readonly type: "image";
       readonly attachmentId: string;
@@ -100,7 +108,27 @@ export function parseBlock(value: unknown): MessageBlock {
       if (state !== "pending" && state !== "approved" && state !== "denied") {
         throw new BlockError("Approval block has an unknown state.");
       }
-      return { type: "approval", approvalId, title, state };
+      const answeredAt = value["answeredAt"];
+      if (answeredAt !== undefined && typeof answeredAt !== "string") {
+        throw new BlockError("Approval block answeredAt must be a string.");
+      }
+      const outcome = value["outcome"];
+      if (outcome !== undefined && outcome !== "expired") {
+        throw new BlockError("Approval block has an unknown outcome.");
+      }
+      const choice = value["choice"];
+      if (choice !== undefined && typeof choice !== "string") {
+        throw new BlockError("Approval block choice must be a string.");
+      }
+      return {
+        type: "approval",
+        approvalId,
+        title,
+        state,
+        ...(answeredAt === undefined ? {} : { answeredAt }),
+        ...(outcome === undefined ? {} : { outcome }),
+        ...(choice === undefined ? {} : { choice }),
+      };
     }
     case "image":
     case "file": {
@@ -140,7 +168,14 @@ function blockData(block: MessageBlock): Record<string, JsonValue> {
     case "status":
       return { state: block.state, text: block.text };
     case "approval":
-      return { approvalId: block.approvalId, title: block.title, state: block.state };
+      return {
+        approvalId: block.approvalId,
+        title: block.title,
+        state: block.state,
+        ...(block.answeredAt === undefined ? {} : { answeredAt: block.answeredAt }),
+        ...(block.outcome === undefined ? {} : { outcome: block.outcome }),
+        ...(block.choice === undefined ? {} : { choice: block.choice }),
+      };
     case "image":
     case "file":
       return {
