@@ -9,6 +9,10 @@ public enum Metrics: Sendable {
     public static let tabPillWidth: CGFloat = 68
     public static let tabPillHeight: CGFloat = 44
     public static let tabLabelHeight: CGFloat = 32
+    public static let tabRubberBand: CGFloat = 24
+    public static let bottomFadeHeight: CGFloat = 20
+    public static let bottomContentGap: CGFloat = 16
+    public static let bottomControlSpacing: CGFloat = 12
     public static let messageFieldHeight: CGFloat = 56
     public static let messageFieldMaxHeight: CGFloat = 150
     public static let attachMenuWidth: CGFloat = 280

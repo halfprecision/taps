@@ -37,6 +37,7 @@ struct ChatScreen: View {
                                 .id("chatEnd")
                         }
                     }
+                    .dismissesKeyboard()
                     .defaultScrollAnchor(.bottom)
                     .onScrollGeometryChange(for: Bool.self) { scrollGeometry in
                         scrollGeometry.contentSize.height + scrollGeometry.contentInsets.bottom - scrollGeometry.visibleRect.maxY <= 120

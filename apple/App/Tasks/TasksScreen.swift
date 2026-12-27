@@ -71,6 +71,7 @@ struct TasksScreen: View {
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity)
         }
+        .dismissesKeyboard()
     }
 
     private var columns: [GridItem] {

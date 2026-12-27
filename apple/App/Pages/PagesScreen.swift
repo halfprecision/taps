@@ -128,6 +128,7 @@ struct PagesScreen: View {
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity)
         }
+        .dismissesKeyboard()
     }
 
     private var filteredPages: [PageDocument] {

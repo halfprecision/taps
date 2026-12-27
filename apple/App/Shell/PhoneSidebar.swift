@@ -1,7 +1,4 @@
 import SwiftUI
-#if os(iOS)
-import UIKit
-#endif
 import TapsCore
 
 struct PhoneSidebar: View {
@@ -12,7 +9,6 @@ struct PhoneSidebar: View {
     let isPhoneLayout: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragOffset: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
@@ -20,7 +16,7 @@ struct PhoneSidebar: View {
                 Color.clear
                     .frame(width: width, height: geometry.size.height)
                     .tapsGlass(.phoneSidebar, cornerRadius: 0)
-                    .offset(x: externalOffset + dragOffset)
+                    .offset(x: externalOffset)
                 SidebarContent(
                     app: app,
                     session: session,
@@ -36,14 +32,13 @@ struct PhoneSidebar: View {
                 )
                 .frame(width: width)
                 .frame(height: geometry.size.height, alignment: .top)
-                .offset(x: externalOffset + dragOffset)
+                .offset(x: externalOffset)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture {
                 close()
             }
-            .simultaneousGesture(dragGesture)
         }
         .onAppear {
             dismissKeyboard()
@@ -57,40 +52,9 @@ struct PhoneSidebar: View {
         }
     }
 
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .onChanged { value in
-                if value.translation.width < 0 {
-                    dragOffset = value.translation.width
-                }
-            }
-            .onEnded { value in
-                if value.translation.width < -width * 0.35
-                    || value.predictedEndTranslation.width < -width * 0.5 {
-                    close()
-                } else {
-                    withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-                        dragOffset = 0
-                    }
-                }
-            }
-    }
-
     private func close() {
         withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-            dragOffset = 0
             app.navigation.isSidebarOpen = false
         }
-    }
-
-    private func dismissKeyboard() {
-        #if os(iOS)
-        _ = UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil,
-            from: nil,
-            for: nil
-        )
-        #endif
     }
 }

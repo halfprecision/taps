@@ -108,4 +108,56 @@ struct NavigationModelTests {
         #expect(navigation.overlay == nil)
         #expect(navigation.shownTabLabel == nil)
     }
+
+    @Test func hoverTabShowsALabelWithoutSelecting() {
+        let navigation = NavigationModel(pause: { _ in })
+        #expect(navigation.hoveredTab == nil)
+        #expect(navigation.visibleTabLabel == nil)
+        navigation.hoverTab(.tasks)
+        #expect(navigation.hoveredTab == .tasks)
+        #expect(navigation.visibleTabLabel == .tasks)
+        #expect(navigation.shownTabLabel == nil)
+        #expect(navigation.section == .chat)
+        navigation.hoverTab(nil)
+        #expect(navigation.hoveredTab == nil)
+        #expect(navigation.visibleTabLabel == nil)
+    }
+
+    @Test func hoveredTabBeatsTheShownLabel() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.select(.tasks)
+        #expect(navigation.shownTabLabel == .tasks)
+        #expect(navigation.visibleTabLabel == .tasks)
+        navigation.hoverTab(.pages)
+        #expect(navigation.hoveredTab == .pages)
+        #expect(navigation.visibleTabLabel == .pages)
+        #expect(navigation.shownTabLabel == .tasks)
+        #expect(navigation.section == .tasks)
+        navigation.hoverTab(nil)
+        #expect(navigation.visibleTabLabel == .tasks)
+    }
+
+    @Test func hoverTabIsClearedByNavigationActions() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.hoverTab(.pages)
+        navigation.select(.connectors)
+        #expect(navigation.hoveredTab == nil)
+
+        navigation.hoverTab(.tasks)
+        navigation.openMainChat()
+        #expect(navigation.hoveredTab == nil)
+
+        navigation.hoverTab(.tasks)
+        navigation.openSideChat(id: "side-1")
+        #expect(navigation.hoveredTab == nil)
+
+        navigation.hoverTab(.tasks)
+        navigation.openDraft()
+        #expect(navigation.hoveredTab == nil)
+
+        navigation.hoverTab(.tasks)
+        navigation.reset()
+        #expect(navigation.hoveredTab == nil)
+        #expect(navigation.visibleTabLabel == nil)
+    }
 }
