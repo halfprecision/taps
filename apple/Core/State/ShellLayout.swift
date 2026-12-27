@@ -78,4 +78,13 @@ public struct TabBarGeometry: Equatable, Sendable {
         }
         return sections.indices.contains(bestIndex) ? sections[bestIndex] : .chat
     }
+
+    /// Continuous tab position for a horizontal point in the tab bar
+    /// (0 for the first tab, 1 for the second, etc.).
+    public func progress(for x: CGFloat) -> CGFloat {
+        guard let first = centers.first, centers.count > 1, spacing > 0 else {
+            return 0
+        }
+        return (x - first) / spacing
+    }
 }

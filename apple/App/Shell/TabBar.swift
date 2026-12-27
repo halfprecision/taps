@@ -9,6 +9,7 @@ struct TabBar: View {
     @State private var drag: TabBarDrag?
     @GestureState private var isTouching = false
     @State private var isMovingRight = true
+    @State private var selectionHapticCount = 0
 
     var body: some View {
         let currentSection = navigation.section
@@ -65,8 +66,11 @@ struct TabBar: View {
                                 )
                             }
                             drag?.move(to: value.location.x)
-                            if let hovered = drag?.hovered {
-                                navigation.hoverTab(hovered)
+                            if let currentDrag = drag {
+                                navigation.scrubTab(
+                                    progress: currentDrag.progress,
+                                    hovered: currentDrag.hovered
+                                )
                             }
                         }
                         .onEnded { value in
@@ -77,12 +81,12 @@ struct TabBar: View {
                             )
                             finished.move(to: value.location.x)
                             let target = finished.hovered
+                            if drag?.hovered != target && target != navigation.section {
+                                selectionHapticCount += 1
+                            }
                             isMovingRight = barGeometry.centerX(for: target) > finished.center
                             drag = nil
-                            navigation.hoverTab(nil)
-                            if target != navigation.section {
-                                navigation.select(target)
-                            }
+                            navigation.endTabScrub(target: target)
                         }
                 )
             }
@@ -105,12 +109,14 @@ struct TabBar: View {
         .onChange(of: isTouching) { _, touching in
             if !touching, drag != nil {
                 drag = nil
-                navigation.hoverTab(nil)
+                navigation.endTabScrub(target: nil)
             }
         }
         .onDisappear {
-            drag = nil
-            navigation.hoverTab(nil)
+            if drag != nil || navigation.isScrubbingTabs {
+                drag = nil
+                navigation.endTabScrub(target: nil)
+            }
         }
         .sensoryFeedback(trigger: drag?.hovered) { old, new in
             guard let new, (old ?? currentSection) != new else {
@@ -118,6 +124,7 @@ struct TabBar: View {
             }
             return .selection
         }
+        .sensoryFeedback(.selection, trigger: selectionHapticCount)
     }
 
     private func tabButton(
@@ -155,12 +162,11 @@ struct TabBar: View {
     }
 
     private func select(_ section: AppSection) {
-        isMovingRight = index(of: section) > index(of: navigation.section)
+        if section != navigation.section {
+            selectionHapticCount += 1
+        }
+        isMovingRight = section.index > navigation.section.index
         navigation.select(section)
-    }
-
-    private func index(of section: AppSection) -> Int {
-        AppSection.allCases.firstIndex(of: section) ?? 0
     }
 }
 

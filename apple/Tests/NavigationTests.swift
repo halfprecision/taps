@@ -324,4 +324,141 @@ struct NavigationModelTests {
         #expect(navigation.openTaskId == nil)
         #expect(navigation.overlay == nil)
     }
+
+    @Test func scrubbingTracksProgressHoveredAndDisplayedSection() {
+        let navigation = NavigationModel(pause: { _ in })
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.activeTabProgress == 0)
+        #expect(navigation.displayedSection == .chat)
+
+        navigation.scrubTab(progress: 0.5, hovered: .chat)
+        #expect(navigation.isScrubbingTabs)
+        #expect(navigation.tabScrubProgress == 0.5)
+        #expect(navigation.activeTabProgress == 0.5)
+        #expect(navigation.hoveredTab == .chat)
+        #expect(navigation.displayedSection == .chat)
+        #expect(navigation.visibleTabLabel == .chat)
+        #expect(navigation.section == .chat)
+
+        navigation.scrubTab(progress: 1.4, hovered: .tasks)
+        #expect(navigation.hoveredTab == .tasks)
+        #expect(navigation.displayedSection == .tasks)
+        #expect(navigation.activeTabProgress == 1.4)
+
+        navigation.scrubTab(progress: 2.8, hovered: .connectors)
+        #expect(navigation.hoveredTab == .connectors)
+        #expect(navigation.displayedSection == .connectors)
+        #expect(navigation.activeTabProgress == 2.8)
+
+        navigation.scrubTab(progress: 1.1, hovered: .tasks)
+        #expect(navigation.hoveredTab == .tasks)
+        #expect(navigation.displayedSection == .tasks)
+        #expect(navigation.activeTabProgress == 1.1)
+        #expect(navigation.section == .chat)
+    }
+
+    @Test func endingAScrubSettlesOnTheNewTab() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.scrubTab(progress: 2.4, hovered: .pages)
+        navigation.endTabScrub(target: .pages)
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.tabScrubProgress == nil)
+        #expect(navigation.hoveredTab == nil)
+        #expect(navigation.section == .pages)
+        #expect(navigation.activeTabProgress == 2)
+        #expect(navigation.displayedSection == .pages)
+    }
+
+    @Test func endingAScrubOnTheSameTabKeepsItsState() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.select(.pages)
+        navigation.openPageId = "p1"
+        navigation.openTaskId = "t1"
+        navigation.scrubTab(progress: 2.3, hovered: .pages)
+        navigation.endTabScrub(target: .pages)
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == "p1")
+        #expect(navigation.openTaskId == "t1")
+        #expect(navigation.hoveredTab == nil)
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.activeTabProgress == 2)
+
+        navigation.openSideChat(id: "side-1")
+        navigation.openPageId = "p2"
+        navigation.openTaskId = "t2"
+        navigation.scrubTab(progress: 0.4, hovered: .chat)
+        navigation.endTabScrub(target: .chat)
+        #expect(navigation.section == .chat)
+        #expect(navigation.chatPlace == .side("side-1"))
+        #expect(navigation.openPageId == "p2")
+        #expect(navigation.openTaskId == "t2")
+        #expect(!navigation.isScrubbingTabs)
+    }
+
+    @Test func cancellingAScrubReturnsToTheCurrentTab() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.select(.tasks)
+        navigation.scrubTab(progress: 1.8, hovered: .pages)
+        navigation.endTabScrub(target: nil)
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.hoveredTab == nil)
+        #expect(navigation.section == .tasks)
+        #expect(navigation.displayedSection == .tasks)
+        #expect(navigation.activeTabProgress == 1)
+    }
+
+    @Test func endingAScrubRespectsTheLeaveGuardAndSpringsBack() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.section = .pages
+        navigation.openPageId = "p1"
+        navigation.hasUnsavedEdits = { true }
+        navigation.scrubTab(progress: 2.6, hovered: .connectors)
+        navigation.endTabScrub(target: .connectors)
+        #expect(navigation.section == .pages)
+        #expect(navigation.openPageId == "p1")
+        #expect(navigation.isConfirmingLeave)
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.tabScrubProgress == nil)
+        #expect(navigation.hoveredTab == nil)
+        #expect(navigation.activeTabProgress == 2)
+        #expect(navigation.displayedSection == .pages)
+        navigation.confirmLeave()
+        #expect(navigation.section == .connectors)
+        #expect(navigation.openPageId == nil)
+    }
+
+    @Test func resetAndProgrammaticNavigationClearScrubProgress() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.scrubTab(progress: 1.2, hovered: .tasks)
+        navigation.select(.pages)
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.activeTabProgress == 2)
+
+        navigation.scrubTab(progress: 0.4, hovered: .chat)
+        navigation.openMainChat()
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.hoveredTab == nil)
+
+        navigation.scrubTab(progress: 1.4, hovered: .tasks)
+        navigation.openSideChat(id: "side-1")
+        #expect(!navigation.isScrubbingTabs)
+
+        navigation.scrubTab(progress: 1.4, hovered: .tasks)
+        navigation.openDraft()
+        #expect(!navigation.isScrubbingTabs)
+
+        navigation.scrubTab(progress: 0.4, hovered: .chat)
+        navigation.openPage(id: "p1")
+        #expect(!navigation.isScrubbingTabs)
+
+        navigation.scrubTab(progress: 0.4, hovered: .chat)
+        navigation.closePage()
+        #expect(!navigation.isScrubbingTabs)
+
+        navigation.scrubTab(progress: 2.4, hovered: .pages)
+        navigation.reset()
+        #expect(!navigation.isScrubbingTabs)
+        #expect(navigation.tabScrubProgress == nil)
+        #expect(navigation.activeTabProgress == 0)
+    }
 }

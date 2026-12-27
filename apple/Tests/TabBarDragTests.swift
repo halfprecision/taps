@@ -149,6 +149,101 @@ struct TabBarDragTests {
         #expect(back.hovered == .pages)
     }
 
+    @Test func progressTracksContinuousDraggingAndReversals() {
+        var drag = TabBarDrag(geometry: geometry, section: .chat, startX: 81)
+        drag.move(to: 161)
+        #expect(close(drag.progress, 1))
+        drag.move(to: 201)
+        #expect(close(drag.progress, 1.5))
+        drag.move(to: 241)
+        #expect(close(drag.progress, 2))
+        drag.move(to: 321)
+        #expect(close(drag.progress, 3))
+        drag.move(to: 281)
+        #expect(close(drag.progress, 2.5))
+        drag.move(to: 161)
+        #expect(close(drag.progress, 1))
+        drag.move(to: 81)
+        #expect(close(drag.progress, 0))
+    }
+
+    @Test func progressJumpsAcrossMultipleTabsAndRubberBandsAtEdges() {
+        var drag = TabBarDrag(geometry: geometry, section: .chat, startX: 81)
+        drag.move(to: 321)
+        #expect(close(drag.progress, 3))
+        drag.move(to: 81)
+        #expect(close(drag.progress, 0))
+
+        drag.move(to: -200)
+        #expect(drag.progress < 0)
+        #expect(drag.progress > -Metrics.tabRubberBand / geometry.spacing)
+        drag.move(to: -1_000)
+        #expect(drag.progress < 0)
+        #expect(drag.progress > -Metrics.tabRubberBand / geometry.spacing)
+
+        drag.move(to: 500)
+        #expect(drag.progress > 3)
+        drag.move(to: 5_000)
+        #expect(drag.progress > 3)
+        #expect(drag.progress < 3 + Metrics.tabRubberBand / geometry.spacing)
+    }
+
+    @Test func contentOffsetAtIntegerAndFractionalStops() {
+        let width: CGFloat = 402
+        #expect(TabBarDrag.contentOffset(progress: 0, pageWidth: width) == 0)
+        #expect(TabBarDrag.contentOffset(progress: 1, pageWidth: width) == -402)
+        #expect(TabBarDrag.contentOffset(progress: 2, pageWidth: width) == -804)
+        #expect(TabBarDrag.contentOffset(progress: 3, pageWidth: width) == -1206)
+        #expect(close(
+            TabBarDrag.contentOffset(progress: 0.5, pageWidth: width),
+            -201
+        ))
+        #expect(close(
+            TabBarDrag.contentOffset(progress: 1.5, pageWidth: width),
+            -603
+        ))
+        #expect(close(
+            TabBarDrag.contentOffset(progress: 2.5, pageWidth: width),
+            -1005
+        ))
+    }
+
+    @Test func contentOffsetRubberBandsAtBothEdges() {
+        let width: CGFloat = 402
+        let limit = min(width * 0.15, Metrics.tabPageOverscroll)
+        let leftStart = TabBarDrag.contentOffset(progress: -0.1, pageWidth: width)
+        let leftFar = TabBarDrag.contentOffset(progress: -0.5, pageWidth: width)
+        let leftFarther = TabBarDrag.contentOffset(progress: -5, pageWidth: width)
+        #expect(leftStart > 0)
+        #expect(leftStart < leftFar)
+        #expect(leftFar < leftFarther)
+        #expect(leftFarther < limit)
+
+        let rightStart = TabBarDrag.contentOffset(progress: 3.1, pageWidth: width)
+        let rightFar = TabBarDrag.contentOffset(progress: 3.5, pageWidth: width)
+        let rightFarther = TabBarDrag.contentOffset(progress: 8, pageWidth: width)
+        #expect(rightStart < -1206)
+        #expect(rightStart > rightFar)
+        #expect(rightFar > rightFarther)
+        #expect(rightFarther > -1206 - limit)
+    }
+
+    @Test func contentOffsetNarrowAndEdgeCases() {
+        let narrow: CGFloat = 100
+        let limit = min(narrow * 0.15, Metrics.tabPageOverscroll)
+        #expect(TabBarDrag.contentOffset(progress: 0, pageWidth: narrow) == 0)
+        #expect(TabBarDrag.contentOffset(progress: 1, pageWidth: narrow) == -100)
+        #expect(TabBarDrag.contentOffset(progress: 3, pageWidth: narrow) == -300)
+        let overscroll = TabBarDrag.contentOffset(progress: 3.5, pageWidth: narrow)
+        #expect(overscroll < -300)
+        #expect(overscroll > -300 - limit)
+
+        #expect(TabBarDrag.contentOffset(progress: 2.5, pageWidth: narrow) == -250)
+        #expect(TabBarDrag.contentOffset(progress: 1, pageWidth: 0) == 0)
+        #expect(TabBarDrag.contentOffset(progress: 1, pageWidth: -10) == 0)
+        #expect(TabBarDrag.contentOffset(progress: 0.5, pageWidth: 100, sectionCount: 1) == 0)
+    }
+
     private func close(_ lhs: CGFloat, _ rhs: CGFloat) -> Bool {
         abs(lhs - rhs) < 0.000_001
     }

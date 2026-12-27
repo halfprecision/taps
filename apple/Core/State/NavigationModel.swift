@@ -26,6 +26,7 @@ public final class NavigationModel {
     public var isAddingConnector: Bool = false
     public private(set) var shownTabLabel: AppSection?
     public private(set) var hoveredTab: AppSection?
+    public private(set) var tabScrubProgress: CGFloat?
     public private(set) var isConfirmingLeave = false
 
     @ObservationIgnored public var hasUnsavedEdits: @MainActor () -> Bool = { false }
@@ -33,6 +34,18 @@ public final class NavigationModel {
 
     public var visibleTabLabel: AppSection? {
         hoveredTab ?? shownTabLabel
+    }
+
+    public var isScrubbingTabs: Bool {
+        tabScrubProgress != nil
+    }
+
+    public var activeTabProgress: CGFloat {
+        tabScrubProgress ?? CGFloat(section.index)
+    }
+
+    public var displayedSection: AppSection {
+        hoveredTab ?? section
     }
 
     private let pause: @Sendable (Duration) async throws -> Void
@@ -99,6 +112,21 @@ public final class NavigationModel {
     public func hoverTab(_ section: AppSection?) {
         if hoveredTab != section {
             hoveredTab = section
+        }
+    }
+
+    public func scrubTab(progress: CGFloat, hovered: AppSection) {
+        tabScrubProgress = progress
+        if hoveredTab != hovered {
+            hoveredTab = hovered
+        }
+    }
+
+    public func endTabScrub(target: AppSection?) {
+        tabScrubProgress = nil
+        hoveredTab = nil
+        if let target, target != section {
+            select(target)
         }
     }
 
@@ -234,5 +262,6 @@ public final class NavigationModel {
         labelTask = nil
         shownTabLabel = nil
         hoveredTab = nil
+        tabScrubProgress = nil
     }
 }

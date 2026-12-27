@@ -7,7 +7,7 @@ enum PageHeader {
         navigation: NavigationModel,
         editor: PageEditor
     ) -> Bool {
-        navigation.section == .pages && (navigation.openPageId != nil || editor.isEditing)
+        navigation.displayedSection == .pages && (navigation.openPageId != nil || editor.isEditing)
     }
 
     @MainActor
