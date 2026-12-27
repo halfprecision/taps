@@ -4,6 +4,7 @@ public protocol TapsService: AssistantService {
     func health() async throws -> ServerHealth
     func messages(chatId: String, limit: Int, before: Int?) async throws -> MessagePage
     func sendMessage(chatId: String, text: String, attachmentIds: [String]) async throws -> TurnEventStream
+    func cancelTurn(id: String) async throws
     func uploadAttachment(
         filename: String,
         mimeType: String,
@@ -47,6 +48,10 @@ public protocol TapsService: AssistantService {
     func deleteRoutine(id: String) async throws
     func runRoutine(id: String) async throws -> TaskRecord
     func listRoutineRuns(id: String, limit: Int?) async throws -> [RoutineRun]
+}
+
+public extension TapsService {
+    func cancelTurn(id: String) async throws {}
 }
 
 extension TapsClient: TapsService {}

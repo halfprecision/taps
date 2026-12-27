@@ -17,6 +17,7 @@ export interface EventStream<E extends { type: string }> {
 export interface TurnStreamOptions {
   readonly pingIntervalMs?: number | undefined;
   readonly onCancel?: (() => void) | undefined;
+  readonly onClose?: (() => void) | undefined;
 }
 
 export type TurnStream = EventStream<TurnEvent>;
@@ -131,6 +132,7 @@ export function createTurnStream(options: TurnStreamOptions = {}): TurnStream {
   return createEventStream<TurnEvent>({
     pingIntervalMs: options.pingIntervalMs,
     onCancel: options.onCancel,
+    onClose: options.onClose,
     isLast: (event) => event.type === "turn.completed" || event.type === "turn.failed",
   });
 }

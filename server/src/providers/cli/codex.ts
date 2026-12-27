@@ -65,6 +65,7 @@ export const codexAdapter: CliAdapter = {
   defaultCommand: "codex",
   configHomeEnv: "CODEX_HOME",
   fixedEnv: {},
+  imageInput: "files",
   capabilities: { toolCalls: "structured", streaming: false },
   requiresSuccessEvent: true,
   schemaFile: true,
@@ -104,6 +105,9 @@ export const codexAdapter: CliAdapter = {
     }
     if (context.hasTools && context.schemaPath !== "") {
       args.push("--output-schema", context.schemaPath);
+    }
+    for (const path of context.imagePaths) {
+      args.push("--image", path);
     }
     // One argument, so a model value cannot be read as a separate flag.
     args.push(`--model=${context.model}`, "-");

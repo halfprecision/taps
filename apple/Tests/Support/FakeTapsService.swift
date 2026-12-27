@@ -148,6 +148,7 @@ final class FakeTapsService: TapsService {
         var streamPlans: [StreamPlan] = []
         var sendGate: AsyncGate?
         var sendCalls: [SendCall] = []
+        var cancelTurnCalls: [String] = []
         var uploadCalls: [UploadCall] = []
         var uploadErrors: [TapsClientError?] = []
         var uploadGate: AsyncGate?
@@ -237,6 +238,10 @@ final class FakeTapsService: TapsService {
 
     var sendCalls: [SendCall] {
         extra.withLock { $0.sendCalls }
+    }
+
+    var cancelTurnCalls: [String] {
+        extra.withLock { $0.cancelTurnCalls }
     }
 
     var uploadCalls: [UploadCall] {
@@ -523,6 +528,10 @@ final class FakeTapsService: TapsService {
         case .failure(let error):
             throw error
         }
+    }
+
+    func cancelTurn(id: String) async throws {
+        extra.withLock { $0.cancelTurnCalls.append(id) }
     }
 
     func uploadAttachment(

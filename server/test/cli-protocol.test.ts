@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { Buffer } from "node:buffer";
 import type { JsonObject, JsonValue } from "../src/domain/blocks.ts";
-import { buildPrompt, buildSystem, replyEvents, replySchema } from "../src/providers/cli/protocol.ts";
+import {
+  buildClaudeStreamJsonInput,
+  buildImageUnavailablePrompt,
+  buildPrompt,
+  buildPromptWithImages,
+  buildSystem,
+  extensionForImageMime,
+  replyEvents,
+  replySchema,
+  type CliImage,
+} from "../src/providers/cli/protocol.ts";
 import type { ProviderRequest, ToolDefinition } from "../src/providers/types.ts";
 
 const TOOLS: readonly ToolDefinition[] = [
@@ -177,5 +188,298 @@ describe("cli protocol", () => {
     // JsonObject remains plain data.
     const parameters: JsonObject = { type: "object" };
     expect(parameters["type"]).toBe("object");
+  });
+
+  test("buildPromptWithImages returns the plain prompt when there are no image parts", () => {
+    const plain = request();
+    const built = buildPromptWithImages(plain, 1024);
+    expect(built.prompt).toBe(buildPrompt(plain));
+    expect(built.images).toEqual([]);
+
+    const textOnlyParts = request({
+      messages: [
+        {
+          role: "user",
+          text: "fallback",
+          parts: [{ type: "text", text: "from parts" }],
+        },
+      ],
+    });
+    const partsBuilt = buildPromptWithImages(textOnlyParts, 1024);
+    expect(partsBuilt.prompt).toBe(buildPrompt(textOnlyParts));
+    expect(partsBuilt.images).toEqual([]);
+  });
+
+  test("buildPromptWithImages replaces image parts in chronological order and keeps text parts", () => {
+    const firstBytes = new Uint8Array([1, 2, 3, 4]);
+    const secondBytes = new Uint8Array([5, 6, 7]);
+    const firstData = Buffer.from(firstBytes).toString("base64");
+    const secondData = Buffer.from(secondBytes).toString("base64");
+    const requestWithImages = request({
+      messages: [
+        {
+          role: "user",
+          text: "fallback one",
+          parts: [
+            { type: "text", text: 'look\n\n[File "notes.txt" (text/plain, 4 bytes)]' },
+            { type: "image", mimeType: "image/png", data: firstData },
+          ],
+        },
+        { role: "assistant", text: "thinking", toolCalls: [{ id: "call_1", name: "send_message", arguments: "{}" }] },
+        {
+          role: "user",
+          text: "fallback two",
+          parts: [
+            { type: "image", mimeType: "image/jpeg", data: secondData },
+            { type: "text", text: "and this" },
+          ],
+        },
+      ],
+    });
+    const built = buildPromptWithImages(requestWithImages, 1024);
+    const lines = built.prompt.split("\n");
+    expect(lines[0]).toBe("Conversation so far, oldest first, one JSON object per line:");
+    expect(JSON.parse(lines[1] ?? "")).toEqual({
+      role: "user",
+      text: 'look\n\n[File "notes.txt" (text/plain, 4 bytes)]\n\n[Attached image 1 (image/png)]',
+    });
+    expect(JSON.parse(lines[2] ?? "")).toMatchObject({ role: "assistant", text: "thinking" });
+    expect(JSON.parse(lines[3] ?? "")).toEqual({
+      role: "user",
+      text: "[Attached image 2 (image/jpeg)]\n\nand this",
+    });
+    expect(built.images).toHaveLength(2);
+    expect(built.images[0]).toEqual({
+      mimeType: "image/png",
+      data: firstData,
+      bytes: firstBytes,
+    });
+    expect(built.images[1]).toEqual({
+      mimeType: "image/jpeg",
+      data: secondData,
+      bytes: secondBytes,
+    });
+  });
+
+  test("buildPromptWithImages spends the image budget newest-first and omits older images", () => {
+    const olderBytes = new Uint8Array(10).fill(1);
+    const newerBytes = new Uint8Array(8).fill(2);
+    const requestWithImages = request({
+      messages: [
+        {
+          role: "user",
+          text: "fallback older",
+          parts: [
+            { type: "text", text: "older" },
+            { type: "image", mimeType: "image/png", data: Buffer.from(olderBytes).toString("base64") },
+          ],
+        },
+        {
+          role: "user",
+          text: "fallback newer",
+          parts: [
+            { type: "text", text: "newer" },
+            { type: "image", mimeType: "image/jpeg", data: Buffer.from(newerBytes).toString("base64") },
+          ],
+        },
+      ],
+    });
+    const built = buildPromptWithImages(requestWithImages, 8);
+    expect(built.images).toHaveLength(1);
+    expect(built.images[0]?.mimeType).toBe("image/jpeg");
+    expect(built.images[0]?.bytes).toEqual(newerBytes);
+    const lines = built.prompt.split("\n");
+    expect(JSON.parse(lines[1] ?? "")).toEqual({
+      role: "user",
+      text: "older\n\n[Image (image/png); the picture itself is not included]",
+    });
+    expect(JSON.parse(lines[2] ?? "")).toEqual({
+      role: "user",
+      text: "newer\n\n[Attached image 1 (image/jpeg)]",
+    });
+
+    const allOmitted = buildPromptWithImages(
+      request({
+        messages: [
+          {
+            role: "user",
+            text: "only the fallback note",
+            parts: [
+              {
+                type: "image",
+                mimeType: "image/png",
+                data: Buffer.from(olderBytes).toString("base64"),
+              },
+            ],
+          },
+        ],
+      }),
+      5,
+    );
+    expect(allOmitted.images).toEqual([]);
+    expect(allOmitted.prompt).toBe(
+      buildPrompt(
+        request({
+          messages: [{ role: "user", text: "only the fallback note" }],
+        }),
+      ),
+    );
+  });
+
+  test("buildPromptWithImages enforces maxImages newest-first", () => {
+    const requestWithImages = request({
+      messages: [
+        {
+          role: "user",
+          text: "one",
+          parts: [
+            { type: "text", text: "one" },
+            { type: "image", mimeType: "image/png", data: Buffer.from([1]).toString("base64") },
+          ],
+        },
+        {
+          role: "user",
+          text: "two",
+          parts: [
+            { type: "text", text: "two" },
+            { type: "image", mimeType: "image/png", data: Buffer.from([2]).toString("base64") },
+          ],
+        },
+        {
+          role: "user",
+          text: "three",
+          parts: [
+            { type: "text", text: "three" },
+            { type: "image", mimeType: "image/jpeg", data: Buffer.from([3]).toString("base64") },
+          ],
+        },
+      ],
+    });
+    const built = buildPromptWithImages(requestWithImages, 1024, { maxImages: 2 });
+    expect(built.images).toHaveLength(2);
+    expect(built.images.map((image) => image.bytes)).toEqual([new Uint8Array([2]), new Uint8Array([3])]);
+    const lines = built.prompt.split("\n");
+    expect(JSON.parse(lines[1] ?? "")).toEqual({
+      role: "user",
+      text: "one\n\n[Image (image/png); the picture itself is not included]",
+    });
+    expect(JSON.parse(lines[2] ?? "")).toEqual({
+      role: "user",
+      text: "two\n\n[Attached image 1 (image/png)]",
+    });
+    expect(JSON.parse(lines[3] ?? "")).toEqual({
+      role: "user",
+      text: "three\n\n[Attached image 2 (image/jpeg)]",
+    });
+  });
+
+  test("buildPromptWithImages enforces maxSingleImageBytes", () => {
+    const requestWithImages = request({
+      messages: [
+        {
+          role: "user",
+          text: "small",
+          parts: [
+            { type: "text", text: "small" },
+            { type: "image", mimeType: "image/png", data: Buffer.from([1, 2, 3, 4]).toString("base64") },
+          ],
+        },
+        {
+          role: "user",
+          text: "big",
+          parts: [
+            { type: "text", text: "big" },
+            { type: "image", mimeType: "image/jpeg", data: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]).toString("base64") },
+          ],
+        },
+      ],
+    });
+    const built = buildPromptWithImages(requestWithImages, 1024, { maxSingleImageBytes: 5 });
+    expect(built.images).toHaveLength(1);
+    expect(built.images[0]?.mimeType).toBe("image/png");
+    expect(built.images[0]?.bytes).toEqual(new Uint8Array([1, 2, 3, 4]));
+    const lines = built.prompt.split("\n");
+    expect(JSON.parse(lines[1] ?? "")).toEqual({
+      role: "user",
+      text: "small\n\n[Attached image 1 (image/png)]",
+    });
+    expect(JSON.parse(lines[2] ?? "")).toEqual({
+      role: "user",
+      text: "big\n\n[Image (image/jpeg); the picture itself is not included]",
+    });
+  });
+
+  test("buildImageUnavailablePrompt keeps plain prompts and appends the explicit note for images", () => {
+    const plain = request();
+    expect(buildImageUnavailablePrompt(plain)).toBe(buildPrompt(plain));
+
+    const fallback = '[Image "cat.png" (image/png, 4 bytes); the picture itself is not included]';
+    const withImages = request({
+      messages: [
+        {
+          role: "user",
+          text: `see\n\n${fallback}`,
+          parts: [
+            { type: "text", text: "see" },
+            { type: "image", mimeType: "image/png", data: Buffer.from([1, 2, 3, 4]).toString("base64") },
+          ],
+        },
+      ],
+    });
+    const prompt = buildImageUnavailablePrompt(withImages);
+    expect(JSON.parse(prompt.split("\n")[1] ?? "")).toEqual({
+      role: "user",
+      text: `see\n\n${fallback}`,
+    });
+    const note =
+      "Note: Image pixels could not be sent in this mode. You cannot see the attached image(s); do not describe, guess, or invent their contents—tell the user you cannot view the image.";
+    expect(prompt).toContain(note);
+    expect(prompt.indexOf(note)).toBeLessThan(prompt.indexOf("Continue the conversation."));
+    expect(prompt.endsWith("\n\nContinue the conversation. Reply with the JSON object only.")).toBe(true);
+  });
+
+  test("extensionForImageMime maps known image types and falls back to .bin", () => {
+    expect(extensionForImageMime("image/jpeg")).toBe(".jpg");
+    expect(extensionForImageMime("image/png")).toBe(".png");
+    expect(extensionForImageMime("image/gif")).toBe(".gif");
+    expect(extensionForImageMime("image/webp")).toBe(".webp");
+    expect(extensionForImageMime("image/avif")).toBe(".bin");
+    expect(extensionForImageMime("application/octet-stream")).toBe(".bin");
+  });
+
+  test("buildClaudeStreamJsonInput writes one NDJSON user line with text and image blocks", () => {
+    const images: readonly CliImage[] = [
+      {
+        mimeType: "image/jpeg",
+        data: Buffer.from([1, 2, 3]).toString("base64"),
+        bytes: new Uint8Array([1, 2, 3]),
+      },
+      {
+        mimeType: "image/png",
+        data: Buffer.from([4, 5]).toString("base64"),
+        bytes: new Uint8Array([4, 5]),
+      },
+    ];
+    const input = buildClaudeStreamJsonInput("hello\nworld", images);
+    expect(input.endsWith("\n")).toBe(true);
+    const body = input.slice(0, -1);
+    expect(body.includes("\n")).toBe(false);
+    expect(JSON.parse(body)).toEqual({
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "hello\nworld" },
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/jpeg", data: images[0]?.data },
+          },
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: images[1]?.data },
+          },
+        ],
+      },
+    });
   });
 });

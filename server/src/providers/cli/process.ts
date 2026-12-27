@@ -39,6 +39,7 @@ export interface Scratch {
   readonly workDir: string;
   readonly ioDir: string;
   writeIoFile(name: string, text: string): string;
+  writeIoBytes(name: string, bytes: Uint8Array): string;
   remove(): void;
 }
 
@@ -59,6 +60,12 @@ export function createScratch(): Scratch {
     writeIoFile(name: string, text: string): string {
       const path = join(ioDir, name);
       writeFileSync(path, text, { mode: 0o600 });
+      chmodSync(path, 0o600);
+      return path;
+    },
+    writeIoBytes(name: string, bytes: Uint8Array): string {
+      const path = join(ioDir, name);
+      writeFileSync(path, bytes, { mode: 0o600 });
       chmodSync(path, 0o600);
       return path;
     },

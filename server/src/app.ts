@@ -31,6 +31,7 @@ export interface AppOptions {
   readonly db: Database;
   readonly providers: ProviderRegistry;
   readonly pingIntervalMs?: number | undefined;
+  readonly disconnectGraceMs?: number | undefined;
   readonly maxSteps?: number | undefined;
   readonly attachments?: AttachmentFiles | undefined;
   readonly providerManagement?: ProviderManagementOptions | undefined;
@@ -120,6 +121,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void 
     tasks: taskRunner,
     taskEvents,
     pingIntervalMs: options.pingIntervalMs,
+    disconnectGraceMs: options.disconnectGraceMs,
     attachments: options.attachments,
     providerDetector,
     approvals: approvalService,

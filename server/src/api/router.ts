@@ -91,6 +91,7 @@ export interface RouterDeps {
   readonly tasks: TaskRunner;
   readonly taskEvents: TaskEvents;
   readonly pingIntervalMs?: number | undefined;
+  readonly disconnectGraceMs?: number | undefined;
   readonly attachments?: AttachmentFiles | undefined;
   readonly providerDetector?: ProviderDetector | undefined;
   readonly approvals?: ApprovalService | undefined;
@@ -100,6 +101,7 @@ export interface RouterDeps {
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
 const MEMORY_FIELDS = ["botId", "path", "title", "body"] as const;
 const TASK_FIELDS = ["botId", "title", "prompt", "chatId"] as const;
+const DISCONNECT_GRACE_HEADER = "x-taps-disconnect-grace";
 
 function taskStreamEvent(task: Task): TaskStreamEvent {
   const item = toTaskListItem(task);
@@ -150,6 +152,7 @@ export class Router {
   private readonly tasks: TaskRunner;
   private readonly taskEvents: TaskEvents;
   private readonly pingIntervalMs: number | undefined;
+  private readonly disconnectGraceMs: number;
   private readonly attachments: AttachmentFiles | undefined;
   private readonly pages: PageRoutes;
   private readonly routines: RoutineRoutes;
@@ -166,6 +169,7 @@ export class Router {
     this.tasks = deps.tasks;
     this.taskEvents = deps.taskEvents;
     this.pingIntervalMs = deps.pingIntervalMs;
+    this.disconnectGraceMs = deps.disconnectGraceMs ?? 30_000;
     this.attachments = deps.attachments;
     this.approvals = deps.approvals;
     this.pages = new PageRoutes(deps.db);
@@ -359,6 +363,14 @@ export class Router {
       if (sub === "cancel") {
         if (method !== "POST") throw methodNotAllowed(["POST"]);
         return cancelApproval(id, { approvals: this.requireApprovals() });
+      }
+      throw notFound();
+    }
+
+    if (segments.length === 4 && resource === "turns" && id !== undefined && sub !== undefined) {
+      if (sub === "cancel") {
+        if (method !== "POST") throw methodNotAllowed(["POST"]);
+        return this.cancelTurn(id);
       }
       throw notFound();
     }
@@ -609,6 +621,13 @@ export class Router {
     return Response.json({ task, events });
   }
 
+  private cancelTurn(id: string): Response {
+    const turn = turns.getTurns(this.db, [id]).get(id);
+    if (turn === undefined) throw notFound();
+    this.runner.cancel(id);
+    return Response.json({ turn: { id: turn.id, status: turn.status } });
+  }
+
   private deleteTask(id: string): Response {
     if (!this.tasks.remove(id)) throw notFound();
     return new Response(null, { status: 204 });
@@ -723,6 +742,8 @@ export class Router {
   }
 
   private async sendMessage(request: Request, chatId: string, server?: Server<undefined>): Promise<Response> {
+    // Bun's default idle timeout is too short while a client sends the body.
+    server?.timeout(request, 0);
     const chat = chats.getChat(this.db, chatId);
     if (chat === null) throw notFound();
     const body = expectObject(await readJsonBody(request));
@@ -732,15 +753,52 @@ export class Router {
     const bot = bots.getBot(this.db, chat.botId);
     if (bot === null) throw notFound();
 
-    // The client disconnecting (request signal or stream cancel) aborts the turn.
+    // A client opts into a disconnect grace period with the header; older clients abort at once.
+    const graceEnabled = request.headers.get(DISCONNECT_GRACE_HEADER)?.trim() === "1";
+    const graceMs = graceEnabled ? this.disconnectGraceMs : 0;
+
     const abortController = new AbortController();
-    const onRequestAbort = (): void => abortController.abort();
-    if (request.signal.aborted) abortController.abort();
+    let turnFinished = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearGrace = (): void => {
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer);
+        graceTimer = undefined;
+      }
+    };
+
+    const scheduleDisconnectAbort = (): void => {
+      if (turnFinished || abortController.signal.aborted) return;
+      if (graceMs <= 0) {
+        abortController.abort();
+        return;
+      }
+      if (graceTimer === undefined) {
+        graceTimer = setTimeout(() => {
+          graceTimer = undefined;
+          if (!turnFinished) abortController.abort();
+        }, graceMs);
+      }
+    };
+
+    const onRequestAbort = (): void => {
+      scheduleDisconnectAbort();
+    };
+
+    const cleanup = (): void => {
+      turnFinished = true;
+      clearGrace();
+      request.signal.removeEventListener("abort", onRequestAbort);
+    };
+
+    if (request.signal.aborted) scheduleDisconnectAbort();
     else request.signal.addEventListener("abort", onRequestAbort);
 
     const stream = createTurnStream({
       pingIntervalMs: this.pingIntervalMs,
-      onCancel: () => abortController.abort(),
+      onCancel: () => scheduleDisconnectAbort(),
+      onClose: () => request.signal.removeEventListener("abort", onRequestAbort),
     });
 
     try {
@@ -750,15 +808,16 @@ export class Router {
         text,
         ...(attachmentIds === undefined ? {} : { attachmentIds }),
         signal: abortController.signal,
-        emit: (event) => stream.emit(event),
+        emit: (event) => {
+          if (event.type === "turn.completed" || event.type === "turn.failed") cleanup();
+          stream.emit(event);
+        },
       });
     } catch (error) {
+      cleanup();
       stream.dispose();
-      request.signal.removeEventListener("abort", onRequestAbort);
       throw error;
     }
-    // Bun's default idle timeout would cut the stream; disable it for SSE requests.
-    server?.timeout(request, 0);
     return stream.response;
   }
 }

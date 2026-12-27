@@ -146,6 +146,7 @@ export const claudeAdapter: CliAdapter = {
   defaultCommand: "claude",
   configHomeEnv: "CLAUDE_CONFIG_DIR",
   fixedEnv: {},
+  imageInput: "stream-json",
   capabilities: { toolCalls: "structured", streaming: true },
   requiresSuccessEvent: true,
   schemaFile: false,
@@ -171,6 +172,9 @@ export const claudeAdapter: CliAdapter = {
     if (context.hasSystem) args.push("--system-prompt-file", context.systemPath);
     if (context.hasTools && context.schema !== null) {
       args.push("--include-partial-messages", "--json-schema", JSON.stringify(context.schema));
+    }
+    if (context.hasImages) {
+      args.push("--input-format", "stream-json");
     }
     // One argument, so a model value cannot be read as a separate flag.
     args.push(`--model=${context.model}`);

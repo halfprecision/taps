@@ -385,7 +385,7 @@ struct ChatModelTests {
         #expect(model.draftText.isEmpty)
         #expect(model.pendingText == nil)
         #expect(model.transcript.messages.map(\.id) == ["m0", "m1"])
-        #expect(service.messageCalls.count == 2)
+        #expect(service.messageCalls.count == 3)
     }
 
     @Test func droppedMidStreamReloadsAndReportsLostConnection() async {
@@ -423,6 +423,169 @@ struct ChatModelTests {
         #expect(model.transcript.messages.last?.status == .aborted)
         #expect(model.transcript.messages.last?.blocks == [.text("Hel")])
         #expect(service.messageCalls.count == 2)
+    }
+
+    @Test func droppedMidStreamPollsUntilServerCompletesWithoutLostConnectionNotice() async {
+        let service = FakeTapsService()
+        let runningPage = fixturePage([
+            fixtureUserMessage(text: "Hi", id: "m1", seq: 1, turnId: "t1", turnStatus: .running),
+            fixtureAssistantMessage(seq: 2, turnId: "t1", status: .streaming, text: "Hel"),
+        ], nextBefore: nil)
+        let completedPage = fixturePage([
+            fixtureUserMessage(text: "Hi", id: "m1", seq: 1, turnId: "t1", turnStatus: .completed),
+            fixtureAssistantMessage(seq: 2, turnId: "t1", status: .complete, text: "Hello"),
+        ], nextBefore: nil)
+        let script = PageScript(pages: [
+            fixturePage([]),
+            runningPage,
+            completedPage,
+        ])
+        let model = makeModel(service: service, script: script)
+        await model.load()
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.draftText = "Hi"
+        model.send()
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        continuation.yield(turnStartedSSE(
+            id: 1,
+            messageJSON: fixtureUserJSON(id: "m1", seq: 1, text: "Hi", turnStatus: "running")
+        ))
+        continuation.yield(messageStartedSSE(
+            id: 2,
+            messageJSON: fixtureAssistantJSON(id: "m2", seq: 2, status: "streaming")
+        ))
+        await waitUntil { model.transcript.messages.count == 2 }
+        continuation.finish(throwing: URLError(.networkConnectionLost))
+        await waitUntil { model.activity == .idle && service.messageCalls.count == 3 }
+
+        #expect(model.notice == nil)
+        #expect(model.activity == .idle)
+        #expect(model.transcript.messages.contains { $0.role == .assistant && $0.text == "Hello" })
+        #expect(model.transcript.messages.last?.blocks == [.text("Hello")])
+        #expect(service.messageCalls.count == 3)
+    }
+
+    @Test func stopCallsCancelTurnEndpointImmediately() async {
+        let service = FakeTapsService()
+        let script = PageScript(pages: [
+            fixturePage([]),
+            fixturePage([
+                fixtureUserMessage(text: "Hi", turnStatus: .aborted),
+                fixtureAssistantMessage(seq: 2, status: .aborted, text: "Hel"),
+            ], nextBefore: nil),
+        ])
+        let model = makeModel(service: service, script: script)
+        await model.load()
+        let recorder = CancelRecorder()
+        let (response, continuation) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.draftText = "Hi"
+        model.send()
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        continuation.yield(turnStartedSSE(
+            id: 1,
+            turnId: "t1",
+            messageJSON: fixtureUserJSON(
+                id: "m1",
+                turnId: "t1",
+                seq: 1,
+                text: "Hi",
+                turnStatus: "running"
+            )
+        ))
+        await waitUntil { model.transcript.messages.first?.turn?.status == .running }
+        model.stop()
+        await waitUntil { service.cancelTurnCalls == ["t1"] }
+        #expect(service.cancelTurnCalls == ["t1"])
+        await waitUntil { model.activity == .idle }
+    }
+
+    @Test func stopBeforeTurnStartedCancelsDiscoveredTurnInSettle() async {
+        let service = FakeTapsService()
+        let firstPoll = fixturePage([
+            fixtureUserMessage(text: "Old", id: "m0", seq: 1, turnId: "t0", turnStatus: .running),
+            fixtureUserMessage(text: "Hi", id: "m2", seq: 2, turnId: "t2", turnStatus: .running),
+        ], nextBefore: nil)
+        let secondPoll = fixturePage([
+            fixtureUserMessage(text: "Old", id: "m0", seq: 1, turnId: "t0", turnStatus: .completed),
+            fixtureUserMessage(text: "Hi", id: "m2", seq: 2, turnId: "t2", turnStatus: .aborted),
+        ], nextBefore: nil)
+        let script = PageScript(pages: [
+            fixturePage([]),
+            firstPoll,
+            secondPoll,
+        ])
+        let model = makeModel(service: service, script: script)
+        await model.load()
+        let recorder = CancelRecorder()
+        let (response, _) = makeTestStream(cancelRecorder: recorder)
+        service.enqueueStream(.stream(response))
+        model.draftText = "Hi"
+        model.send()
+        await waitUntil { service.sendCalls.count == 1 && model.activity == .answering }
+        model.stop()
+        await waitUntil { model.activity == .idle }
+        #expect(service.cancelTurnCalls == ["t2"])
+    }
+
+    @Test func stopDuringRecoveryCancelsDiscoveredTurn() async {
+        let service = FakeTapsService()
+        let storedPage = fixturePage([
+            fixtureUserMessage(text: "Hi", id: "m2", seq: 2, turnId: "t2", turnStatus: .running),
+        ], nextBefore: nil)
+        let finalPage = fixturePage([
+            fixtureUserMessage(text: "Hi", id: "m2", seq: 2, turnId: "t2", turnStatus: .aborted),
+        ], nextBefore: nil)
+        let script = PageScript(pages: [
+            fixturePage([]),
+            storedPage,
+            finalPage,
+        ])
+        let gate = AsyncGate()
+        let recorder = SleepRecorder()
+        let model = makeModel(
+            service: service,
+            script: script,
+            sleep: { duration in
+                try await recorder.sleep(duration)
+                await gate.wait()
+            }
+        )
+        await model.load()
+        service.enqueueStream(.failure(.unreachable(.cannotConnectToHost)))
+        model.draftText = "Hi"
+        model.send()
+        await waitUntil { recorder.durations == [.milliseconds(500)] }
+        model.stop()
+        await waitUntil { model.activity == .idle && service.cancelTurnCalls == ["t2"] }
+        #expect(service.cancelTurnCalls == ["t2"])
+    }
+
+    @Test func preStreamUnreachableStoredRunningTurnPollsUntilCompleted() async {
+        let service = FakeTapsService()
+        let runningPage = fixturePage([
+            fixtureUserMessage(text: "Hi", id: "m1", seq: 1, turnId: "t1", turnStatus: .running),
+        ], nextBefore: nil)
+        let completedPage = fixturePage([
+            fixtureUserMessage(text: "Hi", id: "m1", seq: 1, turnId: "t1", turnStatus: .completed),
+            fixtureAssistantMessage(seq: 2, turnId: "t1", status: .complete, text: "Hello"),
+        ], nextBefore: nil)
+        let script = PageScript(pages: [
+            fixturePage([]),
+            runningPage,
+            completedPage,
+        ])
+        let model = makeModel(service: service, script: script)
+        await model.load()
+        service.enqueueStream(.failure(.unreachable(.cannotConnectToHost)))
+        model.draftText = "Hi"
+        model.send()
+        await waitUntil { model.activity == .idle && service.messageCalls.count == 3 }
+        #expect(model.notice == nil)
+        #expect(model.activity == .idle)
+        #expect(model.transcript.messages.contains { $0.role == .assistant && $0.text == "Hello" })
     }
 
     @Test func failedTurnCanBeSentAgainWithoutTouchingTheField() async {
@@ -836,7 +999,7 @@ struct ChatModelTests {
         #expect(model.draftText.isEmpty)
         #expect(model.stagedAttachments.isEmpty)
         #expect(model.transcript.messages.map(\.id) == ["m1"])
-        #expect(service.messageCalls.count == 2)
+        #expect(service.messageCalls.count == 3)
         #expect(service.sendCalls == [SendCall(
             chatId: "c1",
             text: "Look",

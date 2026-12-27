@@ -34,6 +34,7 @@ export const vibeAdapter: CliAdapter = {
     VIBE_ENABLE_CONNECTORS: "false",
     VIBE_SESSION_LOGGING__ENABLED: "false",
   },
+  imageInput: "vibe-acp",
   // No schema option: the reply is a JSON object asked for in the prompt.
   capabilities: { toolCalls: "prompt", streaming: false },
   requiresSuccessEvent: false,
