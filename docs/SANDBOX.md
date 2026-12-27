@@ -87,7 +87,28 @@ Phase 3 `taps-server` will reach this local-only interface through an authentica
 - `sandbox/scripts/live-benchmark.sh [image] [artifacts-dir]` starts a hardened container with the same flags as `smoke-test.sh`, waits for controller `/health` and AT-SPI2 Chromium registration, runs `run-bench.ts --mode live --artifacts-dir /tmp/bench-artifacts` inside the container, copies artifacts out with `docker exec ... tar` (even on failure), and prints the Markdown report plus a JSON summary block delimited by `BENCHMARK_JSON_BEGIN` and `BENCHMARK_JSON_END`.
 - `sandbox/scripts/idle-shutdown-test.sh [image] [idle-timeout-seconds]` starts a hardened container with a short idle timeout, follows `/tmp/taps-controller.log` from outside, checks `/health` and that the container stays running before the timeout, waits for automatic shutdown, and requires exit code `0`, `OOMKilled=false`, elapsed time at least the timeout, and the controller log line `shutting down (idle_timeout)`.
 
-Measured results are pending the first passing CI run.
+### Measured results
+
+One [CI run](https://github.com/halfprecision/taps/actions/runs/52157819203/job/161283465886) on `ubuntu-latest`, 2026-12-27, on commit `8cc1d82`. All five fixtures passed:
+
+| Fixture | AT-SPI nodes | xdotool actions | Elapsed (ms) | Verified end state |
+| --- | ---: | ---: | ---: | --- |
+| `01-form.html` | 26 | 12 | 7148 | Registration status names the typed name, email, and admin role |
+| `02-dropdown.html` | 25 | 10 | 4760 | Status reads "Selection: Pro" and the listbox is closed |
+| `03-modal.html` | 25 | 9 | 5055 | Status reads "Confirmed: confirm" and the dialog is closed |
+| `04-spa-list.html` | 30 | 12 | 6830 | Beta selected, 4 items, all four rows visible |
+| `05-shadow-aria.html` | 23 | 10 | 4951 | Switch checked, volume 50, Activity tab selected |
+
+Node counts are the largest single snapshot and include the browser's own toolbar. Actions count `xdotool` input and window commands, not window searches. The driver is scripted, so these numbers show that the control path works; they say nothing about how well a model would choose its actions, and there is no `screenshot_only` comparison yet.
+
+In the same run, a container with a 10-second idle timeout exited by itself with code 0 after 22 seconds, logging `idle_timeout`.
+
+Findings for the browser driver:
+
+- A button with `aria-pressed` is exposed as an AT-SPI toggle button and normalizes to `switch`, the same as `role="switch"`. Match pressable controls by name and accept both roles; check that something is gone by name alone.
+- Status regions have no accessible name. Their text is in the value.
+- Open Shadow DOM controls appear with correct names, states, and screen coordinates, without special handling.
+- Requests Chromium makes on its own go through the egress proxy and count as activity. In the run above, 9 requests in roughly the first 10 seconds restarted the timer, which is why a 10-second timeout took 22 seconds. Real idle time can therefore be longer than the configured timeout.
 
 ## CI workflow and live smoke test
 
