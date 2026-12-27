@@ -73,6 +73,7 @@ import {
   type ProviderRouteDeps,
 } from "./providers.ts";
 import { createEventStream, createTurnStream, type EventStream } from "./sse.ts";
+import { getWebSettings, updateWebSettings, type WebRouteDeps } from "./web.ts";
 import {
   expectObject,
   invalidRequest,
@@ -101,6 +102,7 @@ export interface RouterDeps {
   readonly approvals?: ApprovalService | undefined;
   readonly routineScheduler?: RoutineScheduler | undefined;
   readonly adminToken?: string | undefined;
+  readonly readonly?: boolean | undefined;
   readonly web?: WebService | undefined;
 }
 
@@ -167,6 +169,8 @@ export class Router {
   private readonly memoryRoutes: MemoryRoutes;
   private readonly searchRoutes: SearchRoutes;
   private readonly web: WebService;
+  private readonly adminToken: string | undefined;
+  private readonly readonlyMode: boolean;
   private readonly providerCheckLimiter = new ProviderCheckLimiter();
 
   constructor(deps: RouterDeps) {
@@ -182,6 +186,8 @@ export class Router {
     this.attachments = deps.attachments;
     this.approvals = deps.approvals;
     this.web = deps.web ?? new WebService();
+    this.adminToken = deps.adminToken;
+    this.readonlyMode = deps.readonly === true;
     this.pages = new PageRoutes(deps.db);
     const routineScheduler =
       deps.routineScheduler ?? new RoutineScheduler({ db: deps.db, tasks: deps.tasks });
@@ -228,8 +234,9 @@ export class Router {
         return this.searchRoutes.handle(request, url, method);
       }
       if (resource === "web") {
-        if (method !== "GET") throw methodNotAllowed(["GET"]);
-        return Response.json(this.web.publicConfig());
+        if (method === "GET") return getWebSettings(request, this.webRouteDeps());
+        if (method === "PATCH") return updateWebSettings(request, this.webRouteDeps());
+        throw methodNotAllowed(["GET", "PATCH"]);
       }
       if (resource === "providers") {
         if (method === "GET") return listProvidersResponse(this.providerRouteDeps());
@@ -452,6 +459,15 @@ export class Router {
 
   private connectorRouteDeps(): ConnectorRouteDeps {
     return { db: this.db, manager: this.connectorManager };
+  }
+
+  private webRouteDeps(): WebRouteDeps {
+    return {
+      db: this.db,
+      web: this.web,
+      adminToken: this.adminToken,
+      readonly: this.readonlyMode,
+    };
   }
 
   private requireApprovals(): ApprovalService {

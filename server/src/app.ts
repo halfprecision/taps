@@ -79,7 +79,17 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     allowStdio: options.connectors?.allowStdio,
     limits: options.connectors?.limits,
   });
-  const webService = options.web instanceof WebService ? options.web : new WebService({ config: options.web });
+  const webService =
+    options.web instanceof WebService
+      ? options.web
+      : new WebService({
+          config: options.web,
+          db: options.db,
+          readonly: options.providerManagement?.readonly,
+          requiresAdminToken:
+            Boolean(options.providerManagement?.adminToken) &&
+            options.providerManagement?.readonly !== true,
+        });
   const taskEvents = new TaskEvents();
   const approvalService = new ApprovalService({
     db: options.db,
@@ -155,6 +165,7 @@ export function createApp(options: AppOptions): App & { startConnectors(): void;
     approvals: approvalService,
     routineScheduler,
     adminToken: options.providerManagement?.adminToken,
+    readonly: options.providerManagement?.readonly,
     web: webService,
   });
   return {

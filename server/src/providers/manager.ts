@@ -5,6 +5,7 @@ import { listProviders, type ManagedProvider, type ManagedProviderKind } from ".
 import { createProviderDriver } from "./create.ts";
 import { DisabledDriver } from "./disabled.ts";
 import type { ProviderRegistry } from "./registry.ts";
+import { DEFAULT_OPENAI_BASE_URL } from "./responses.ts";
 import type { ProviderDriver, ProviderInfo } from "./types.ts";
 
 export interface ProviderManagerOptions {
@@ -15,14 +16,28 @@ export interface ProviderManagerOptions {
   readonly allowCli?: boolean | undefined;
 }
 
-export function isCliKind(kind: ManagedProviderKind): kind is Exclude<ManagedProviderKind, "chat-completions"> {
-  return kind !== "chat-completions";
+export function isCliKind(kind: ManagedProviderKind): kind is "codex-cli" | "claude-cli" | "vibe-cli" {
+  return kind === "codex-cli" || kind === "claude-cli" || kind === "vibe-cli";
+}
+
+export function isApiKind(kind: ManagedProviderKind): kind is "chat-completions" | "openai-responses" {
+  return kind === "chat-completions" || kind === "openai-responses";
 }
 
 function configFor(row: ManagedProvider): ProviderConfig {
   if (row.kind === "chat-completions") {
     const base = { kind: "chat-completions" as const, id: row.id, name: row.name, baseUrl: row.baseUrl ?? "" };
     return row.apiKey === null ? base : { ...base, apiKey: row.apiKey };
+  }
+  if (row.kind === "openai-responses") {
+    return {
+      kind: "openai-responses",
+      id: row.id,
+      name: row.name,
+      baseUrl: row.baseUrl ?? DEFAULT_OPENAI_BASE_URL,
+      ...(row.apiKey === null ? {} : { apiKey: row.apiKey }),
+      ...(row.reasoningEffort === null ? {} : { reasoningEffort: row.reasoningEffort }),
+    };
   }
   const base = {
     id: row.id,
@@ -88,7 +103,7 @@ export class ProviderManager {
 
   idFor(kind: ManagedProviderKind, name: string): string {
     let base: string;
-    if (kind === "chat-completions") {
+    if (isApiKind(kind)) {
       const slug = name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
@@ -98,7 +113,13 @@ export class ProviderManager {
     } else {
       base = kind;
     }
-    const taken = new Set<string>(["chat-completions", "detected", "test", ...this.registry.ids()]);
+    const taken = new Set<string>([
+      "chat-completions",
+      "openai-responses",
+      "detected",
+      "test",
+      ...this.registry.ids(),
+    ]);
     for (const row of listProviders(this.db)) taken.add(row.id);
     if (!taken.has(base)) return base;
     for (let n = 2; ; n += 1) {

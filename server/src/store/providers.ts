@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { nowIso } from "../domain/types.ts";
+import type { ReasoningEffort } from "../providers/responses.ts";
 
-export type ManagedProviderKind = "chat-completions" | "codex-cli" | "claude-cli" | "vibe-cli";
+export type ManagedProviderKind = "chat-completions" | "openai-responses" | "codex-cli" | "claude-cli" | "vibe-cli";
 
 export interface ManagedProvider {
   readonly id: string;
@@ -10,6 +11,7 @@ export interface ManagedProvider {
   readonly baseUrl: string | null;
   readonly apiKey: string | null;
   readonly defaultModel: string | null;
+  readonly reasoningEffort: ReasoningEffort | null;
   readonly enabled: boolean;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -22,6 +24,7 @@ export interface ManagedProviderInput {
   readonly baseUrl?: string | null | undefined;
   readonly apiKey?: string | null | undefined;
   readonly defaultModel?: string | null | undefined;
+  readonly reasoningEffort?: ReasoningEffort | null | undefined;
   readonly enabled?: boolean | undefined;
 }
 
@@ -30,6 +33,7 @@ export interface ManagedProviderPatch {
   baseUrl?: string | null | undefined;
   apiKey?: string | null | undefined;
   defaultModel?: string | null | undefined;
+  reasoningEffort?: ReasoningEffort | null | undefined;
   enabled?: boolean | undefined;
 }
 
@@ -40,12 +44,14 @@ interface ProviderRow {
   readonly base_url: string | null;
   readonly api_key: string | null;
   readonly default_model: string | null;
+  readonly reasoning_effort: ReasoningEffort | null;
   readonly enabled: number;
   readonly created_at: string;
   readonly updated_at: string;
 }
 
-const COLUMNS = "id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at";
+const COLUMNS =
+  "id, kind, name, base_url, api_key, default_model, reasoning_effort, enabled, created_at, updated_at";
 
 function toProvider(row: ProviderRow): ManagedProvider {
   return {
@@ -55,6 +61,7 @@ function toProvider(row: ProviderRow): ManagedProvider {
     baseUrl: row.base_url,
     apiKey: row.api_key,
     defaultModel: row.default_model,
+    reasoningEffort: row.reasoning_effort,
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -70,12 +77,13 @@ export function insertProvider(db: Database, input: ManagedProviderInput): Manag
     baseUrl: input.baseUrl ?? null,
     apiKey: input.apiKey ?? null,
     defaultModel: input.defaultModel ?? null,
+    reasoningEffort: input.reasoningEffort ?? null,
     enabled: input.enabled ?? true,
     createdAt: now,
     updatedAt: now,
   };
   db.run(
-    "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO managed_providers (id, kind, name, base_url, api_key, default_model, reasoning_effort, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       provider.id,
       provider.kind,
@@ -83,6 +91,7 @@ export function insertProvider(db: Database, input: ManagedProviderInput): Manag
       provider.baseUrl,
       provider.apiKey,
       provider.defaultModel,
+      provider.reasoningEffort,
       provider.enabled ? 1 : 0,
       provider.createdAt,
       provider.updatedAt,
@@ -112,12 +121,22 @@ export function updateProvider(db: Database, id: string, patch: ManagedProviderP
     baseUrl: patch.baseUrl === undefined ? existing.baseUrl : patch.baseUrl,
     apiKey: patch.apiKey === undefined ? existing.apiKey : patch.apiKey,
     defaultModel: patch.defaultModel === undefined ? existing.defaultModel : patch.defaultModel,
+    reasoningEffort: patch.reasoningEffort === undefined ? existing.reasoningEffort : patch.reasoningEffort,
     enabled: patch.enabled === undefined ? existing.enabled : patch.enabled,
   };
   const updatedAt = nowIso();
   db.run(
-    "UPDATE managed_providers SET name = ?, base_url = ?, api_key = ?, default_model = ?, enabled = ?, updated_at = ? WHERE id = ?",
-    [next.name, next.baseUrl, next.apiKey, next.defaultModel, next.enabled ? 1 : 0, updatedAt, id],
+    "UPDATE managed_providers SET name = ?, base_url = ?, api_key = ?, default_model = ?, reasoning_effort = ?, enabled = ?, updated_at = ? WHERE id = ?",
+    [
+      next.name,
+      next.baseUrl,
+      next.apiKey,
+      next.defaultModel,
+      next.reasoningEffort,
+      next.enabled ? 1 : 0,
+      updatedAt,
+      id,
+    ],
   );
   return { ...existing, ...next, updatedAt };
 }

@@ -15,6 +15,7 @@ struct SettingsScreen: View {
     var onClose: (() -> Void)? = nil
 
     @State private var showsServerPage = false
+    @State private var showsWebSearchPage = false
     @State private var showsProvidersSheet = false
 
     var body: some View {
@@ -50,6 +51,9 @@ struct SettingsScreen: View {
         .task(id: app.providerManager.map { ObjectIdentifier($0) }) {
             await app.providerManager?.load()
         }
+        .task(id: app.webSearchSettings.map { ObjectIdentifier($0) }) {
+            await app.webSearchSettings?.load()
+        }
         .sheet(isPresented: $showsProvidersSheet) {
             if let manager = app.providerManager {
                 ProvidersScreen(app: app, manager: manager, settings: model)
@@ -74,6 +78,8 @@ struct SettingsScreen: View {
             header
             if showsServerPage {
                 serverPage
+            } else if showsWebSearchPage {
+                webSearchPage
             } else {
                 mainPage
             }
@@ -136,6 +142,12 @@ struct SettingsScreen: View {
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
+                groupTitle("Web Search")
+                CardGroup {
+                    webSearchRow
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
                 groupTitle("App")
                 CardGroup {
                     HStack {
@@ -170,6 +182,54 @@ struct SettingsScreen: View {
                 .font(TypeToken.secondary.font)
                 .foregroundStyle(Palette.textHint.color)
         }
+    }
+
+    private var webSearchRow: some View {
+        Button {
+            model.clearNote()
+            showsWebSearchPage = true
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Web Search")
+                        .font(TypeToken.body.font)
+                        .foregroundStyle(Palette.textPrimary.color)
+                    Text(webSearchSummary)
+                        .font(TypeToken.secondary.font)
+                        .foregroundStyle(Palette.textSecondary.color)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.textHint.color)
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(app.webSearchSettings == nil)
+    }
+
+    private var webSearchSummary: String {
+        guard let webSearch = app.webSearchSettings else {
+            return "Unavailable"
+        }
+        if let config = webSearch.config {
+            let active = config.search.activeProvider.displayName
+            if config.search.configuredProvider == .auto {
+                return "Auto · \(active)"
+            }
+            return config.search.configuredProvider.displayName
+        }
+        if webSearch.needsAdminToken {
+            return "Admin token needed"
+        }
+        if webSearch.isLoading {
+            return "Loading…"
+        }
+        return "Unavailable"
     }
 
     @ViewBuilder
@@ -298,6 +358,40 @@ struct SettingsScreen: View {
             Text("Changing the server stops any answer that is running.")
                 .font(TypeToken.secondary.font)
                 .foregroundStyle(Palette.textHint.color)
+        }
+    }
+
+    @ViewBuilder
+    private var webSearchPage: some View {
+        if let settings = app.webSearchSettings {
+            WebSearchSettingsView(
+                model: settings,
+                onBack: {
+                    model.clearNote()
+                    showsWebSearchPage = false
+                }
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    RoundButton(
+                        systemName: "chevron.left",
+                        label: "Back",
+                        fill: Palette.surfaceRaised.color,
+                        action: {
+                            model.clearNote()
+                            showsWebSearchPage = false
+                        }
+                    )
+                    Text("Web Search")
+                        .font(TypeToken.sectionTitle.font)
+                        .foregroundStyle(Palette.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Text("Web search settings are not available.")
+                    .font(TypeToken.body.font)
+                    .foregroundStyle(Palette.textSecondary.color)
+            }
         }
     }
 

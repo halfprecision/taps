@@ -31,7 +31,7 @@ export interface ProviderDetectorOptions {
   readonly commandTimeoutMs?: number | undefined;
 }
 
-export type CliKind = Exclude<ManagedProviderKind, "chat-completions">;
+export type CliKind = Exclude<ManagedProviderKind, "chat-completions" | "openai-responses">;
 
 const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1";
 const DEFAULT_COMMAND_TIMEOUT_MS = 5000;

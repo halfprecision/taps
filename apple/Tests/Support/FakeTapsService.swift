@@ -58,6 +58,11 @@ struct ProviderCheckCall: Equatable, Sendable {
     let adminToken: String?
 }
 
+struct WebSearchSettingsUpdateCall: Equatable, Sendable {
+    let patch: WebSearchSettingsPatch
+    let adminToken: String?
+}
+
 struct TaskListCall: Equatable, Sendable {
     let botId: String?
     let status: TaskStatus?
@@ -206,6 +211,14 @@ final class FakeTapsService: TapsService {
         var searchError: TapsClientError?
         var searchGate: AsyncGate?
         var searchCalls: [SearchCall] = []
+        var webSearchSettingsValue: WebSearchConfigResponse?
+        var webSearchSettingsError: TapsClientError?
+        var webSearchSettingsGate: AsyncGate?
+        var webSearchSettingsCalls: [String?] = []
+        var webSearchSettingsUpdateResult: WebSearchConfigResponse?
+        var webSearchSettingsUpdateError: TapsClientError?
+        var webSearchSettingsUpdateGate: AsyncGate?
+        var webSearchSettingsUpdates: [WebSearchSettingsUpdateCall] = []
     }
 
     private struct TaskState: Sendable {
@@ -253,6 +266,18 @@ final class FakeTapsService: TapsService {
 
     var searchCalls: [SearchCall] {
         extra.withLock { $0.searchCalls }
+    }
+
+    var webSearchSettingsCalls: [String?] {
+        extra.withLock { $0.webSearchSettingsCalls }
+    }
+
+    var webSearchSettingsUpdates: [WebSearchSettingsUpdateCall] {
+        extra.withLock { $0.webSearchSettingsUpdates }
+    }
+
+    var updateWebSearchSettingsCalls: [WebSearchSettingsUpdateCall] {
+        webSearchSettingsUpdates
     }
 
     var messageCalls: [MessageCall] {
@@ -459,6 +484,80 @@ final class FakeTapsService: TapsService {
 
     func setSearchHandler(_ handler: SearchHandler?) {
         extra.withLock { $0.searchHandler = handler }
+    }
+
+    func setWebSearchSettings(_ response: WebSearchConfigResponse?) {
+        extra.withLock { $0.webSearchSettingsValue = response }
+    }
+
+    func setWebSearchSettingsError(_ error: TapsClientError?) {
+        extra.withLock { $0.webSearchSettingsError = error }
+    }
+
+    func setWebSearchSettingsGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.webSearchSettingsGate = gate }
+    }
+
+    func setUpdateWebSearchSettingsResult(_ response: WebSearchConfigResponse?) {
+        extra.withLock { $0.webSearchSettingsUpdateResult = response }
+    }
+
+    func setUpdateWebSearchSettingsError(_ error: TapsClientError?) {
+        extra.withLock { $0.webSearchSettingsUpdateError = error }
+    }
+
+    func setUpdateWebSearchSettingsGate(_ gate: AsyncGate?) {
+        extra.withLock { $0.webSearchSettingsUpdateGate = gate }
+    }
+
+    func webSearchSettings(adminToken: String? = nil) async throws -> WebSearchConfigResponse {
+        let outcome = extra.withLock { state -> (WebSearchConfigResponse?, TapsClientError?, AsyncGate?) in
+            state.webSearchSettingsCalls.append(adminToken)
+            return (state.webSearchSettingsValue, state.webSearchSettingsError, state.webSearchSettingsGate)
+        }
+        if let gate = outcome.2 {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error = outcome.1 {
+            throw error
+        }
+        return outcome.0 ?? WebSearchConfigResponse()
+    }
+
+    func updateWebSearchSettings(
+        _ patch: WebSearchSettingsPatch,
+        adminToken: String? = nil
+    ) async throws -> WebSearchConfigResponse {
+        let outcome = extra.withLock {
+            state -> (WebSearchConfigResponse?, TapsClientError?, AsyncGate?, WebSearchConfigResponse?) in
+            state.webSearchSettingsUpdates.append(
+                WebSearchSettingsUpdateCall(patch: patch, adminToken: adminToken)
+            )
+            return (
+                state.webSearchSettingsUpdateResult,
+                state.webSearchSettingsUpdateError,
+                state.webSearchSettingsUpdateGate,
+                state.webSearchSettingsValue
+            )
+        }
+        if let gate = outcome.2 {
+            await gate.wait()
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        if let error = outcome.1 {
+            throw error
+        }
+        if let result = outcome.0 {
+            return result
+        }
+        let updated = Self.applying(patch, to: outcome.3 ?? WebSearchConfigResponse())
+        extra.withLock { $0.webSearchSettingsValue = updated }
+        return updated
     }
 
     func search(
@@ -1274,8 +1373,9 @@ final class FakeTapsService: TapsService {
         existing: [Provider],
         presets: [ProviderPreset]
     ) -> Provider {
+        let isAPI = create.kind == "chat-completions" || create.kind == "openai-responses"
         let base: String
-        if create.kind == "chat-completions" {
+        if isAPI {
             let lowered = (create.name ?? "").lowercased()
             let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789")
             let parts = lowered.components(separatedBy: allowed.inverted).filter { !$0.isEmpty }
@@ -1289,26 +1389,32 @@ final class FakeTapsService: TapsService {
         }
         var taken = Set(existing.map(\.id))
         taken.insert("chat-completions")
+        taken.insert("openai-responses")
         var id = base
         var number = 2
         while taken.contains(id) {
             id = "\(base)-\(number)"
             number += 1
         }
+        let baseUrl: String?
+        if create.kind == "openai-responses" {
+            baseUrl = create.baseUrl ?? "https://api.openai.com/v1"
+        } else {
+            baseUrl = create.kind == "chat-completions" ? create.baseUrl : nil
+        }
         return Provider(
             id: id,
-            name: create.name ?? (create.kind == "chat-completions" ? id : base),
+            name: create.name ?? (isAPI ? id : base),
             kind: create.kind,
             available: true,
             source: "managed",
             enabled: true,
-            baseUrl: create.kind == "chat-completions" ? create.baseUrl : nil,
+            baseUrl: baseUrl,
             hasApiKey: create.apiKey != nil,
             apiKeyPreview: Self.preview(for: create.apiKey),
             defaultModel: create.defaultModel,
-            preset: create.kind == "chat-completions"
-                ? Self.presetId(for: create.baseUrl, presets: presets)
-                : nil
+            preset: isAPI ? Self.presetId(for: baseUrl, presets: presets) : nil,
+            reasoningEffort: create.kind == "openai-responses" ? create.reasoningEffort : nil
         )
     }
 
@@ -1335,6 +1441,15 @@ final class FakeTapsService: TapsService {
             hasApiKey = false
             apiKeyPreview = nil
         }
+        let reasoningEffort: ReasoningEffort?
+        switch patch.reasoningEffort {
+        case .keep:
+            reasoningEffort = existing.reasoningEffort
+        case .set(let value):
+            reasoningEffort = value
+        case .remove:
+            reasoningEffort = nil
+        }
         return Provider(
             id: existing.id,
             name: patch.name ?? existing.name,
@@ -1346,7 +1461,79 @@ final class FakeTapsService: TapsService {
             hasApiKey: hasApiKey,
             apiKeyPreview: apiKeyPreview,
             defaultModel: defaultModel,
-            preset: existing.preset
+            preset: existing.preset,
+            reasoningEffort: reasoningEffort
+        )
+    }
+
+    private static func applying(
+        _ patch: WebSearchSettingsPatch,
+        to response: WebSearchConfigResponse
+    ) -> WebSearchConfigResponse {
+        let current = response.search
+        let provider = patch.provider ?? current.configuredProvider
+        var hasBrave = current.hasBraveApiKey
+        var braveSource = current.braveApiKeySource
+        switch patch.braveApiKey {
+        case .keep:
+            break
+        case .set:
+            hasBrave = true
+            braveSource = .saved
+        case .remove:
+            hasBrave = false
+            braveSource = .none
+        }
+        var hasTavily = current.hasTavilyApiKey
+        var tavilySource = current.tavilyApiKeySource
+        switch patch.tavilyApiKey {
+        case .keep:
+            break
+        case .set:
+            hasTavily = true
+            tavilySource = .saved
+        case .remove:
+            hasTavily = false
+            tavilySource = .none
+        }
+        var searxngUrl = current.searxngUrl
+        var searxngSource = current.searxngUrlSource
+        switch patch.searxngUrl {
+        case .keep:
+            break
+        case .set(let value):
+            searxngUrl = value
+            searxngSource = .saved
+        case .remove:
+            searxngUrl = nil
+            searxngSource = .none
+        }
+        let active: WebSearchProvider
+        if provider != .auto {
+            active = provider
+        } else if searxngUrl != nil {
+            active = .searxng
+        } else if hasBrave {
+            active = .brave
+        } else if hasTavily {
+            active = .tavily
+        } else {
+            active = .duckduckgo
+        }
+        return WebSearchConfigResponse(
+            search: WebSearchStatus(
+                activeProvider: active,
+                configuredProvider: provider,
+                provider: provider,
+                hasBraveApiKey: hasBrave,
+                hasTavilyApiKey: hasTavily,
+                braveApiKeySource: braveSource,
+                tavilyApiKeySource: tavilySource,
+                searxngUrl: searxngUrl,
+                searxngUrlSource: searxngSource,
+                canManage: current.canManage,
+                requiresAdminToken: current.requiresAdminToken
+            )
         )
     }
 

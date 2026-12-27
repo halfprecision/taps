@@ -1,11 +1,14 @@
+import type { Database } from "bun:sqlite";
 import {
   DEFAULT_WEB_CONFIG,
   DEFAULT_WEB_MAX_REDIRECTS,
   DEFAULT_WEB_MAX_RESPONSE_BYTES,
+  resolveEffectiveWebConfig,
   toPublicWebConfig,
   type PublicWebConfig,
   type WebConfig,
 } from "../config/web.ts";
+import { getStoredWebSettings } from "../store/web-settings.ts";
 import { extractWebContent } from "./extract.ts";
 import { WebHttpError, webHttpFetch, type PinnedTransport, type WebHttpOptions, type WebHttpResponse } from "./http.ts";
 import { executeWebSearch, type WebSearchResult } from "./search.ts";
@@ -13,6 +16,9 @@ import { SsrfError, type DnsLookupFn } from "./ssrf.ts";
 
 export interface WebServiceOptions {
   readonly config?: WebConfig | undefined;
+  readonly db?: Database | undefined;
+  readonly readonly?: boolean | undefined;
+  readonly requiresAdminToken?: boolean | undefined;
   readonly lookup?: DnsLookupFn | undefined;
   readonly transport?: PinnedTransport | undefined;
   readonly maxResponseBytes?: number | undefined;
@@ -55,22 +61,50 @@ function sanitizeError(error: unknown, config: WebConfig): Error {
 }
 
 export class WebService {
-  readonly config: WebConfig;
+  private readonly base: WebConfig;
+  private readonly db: Database | undefined;
+  private readonly readonlyMode: boolean;
+  private readonly requiresAdminToken: boolean;
   private readonly lookup: DnsLookupFn | undefined;
   private readonly transport: PinnedTransport | undefined;
   private readonly maxResponseBytes: number | undefined;
   private readonly maxRedirects: number | undefined;
 
   constructor(options: WebServiceOptions = {}) {
-    this.config = options.config ?? DEFAULT_WEB_CONFIG;
+    this.base = options.config ?? DEFAULT_WEB_CONFIG;
+    this.db = options.db;
+    this.readonlyMode = options.readonly === true;
+    this.requiresAdminToken = options.requiresAdminToken === true;
     this.lookup = options.lookup;
     this.transport = options.transport;
     this.maxResponseBytes = options.maxResponseBytes;
     this.maxRedirects = options.maxRedirects;
   }
 
+  baseConfig(): WebConfig {
+    return this.base;
+  }
+
+  effectiveConfig(): WebConfig {
+    return resolveEffectiveWebConfig(this.base, this.db === undefined ? null : getStoredWebSettings(this.db)).config;
+  }
+
+  get config(): WebConfig {
+    return this.effectiveConfig();
+  }
+
   publicConfig(): PublicWebConfig {
-    return toPublicWebConfig(this.config);
+    const effective = resolveEffectiveWebConfig(
+      this.base,
+      this.db === undefined ? null : getStoredWebSettings(this.db),
+    );
+    return toPublicWebConfig(effective.config, {
+      braveApiKeySource: effective.braveApiKeySource,
+      tavilyApiKeySource: effective.tavilyApiKeySource,
+      searxngUrlSource: effective.searxngUrlSource,
+      canManage: !this.readonlyMode && this.db !== undefined,
+      requiresAdminToken: this.requiresAdminToken,
+    });
   }
 
   private httpFetch(options: WebHttpOptions): Promise<WebHttpResponse> {
@@ -90,23 +124,25 @@ export class WebService {
   }
 
   async search(query: string, count: number, signal: AbortSignal): Promise<WebSearchResult> {
+    const config = this.effectiveConfig();
     try {
-      return await executeWebSearch(this.config, query, count, {
+      return await executeWebSearch(config, query, count, {
         signal,
         httpFetch: (options) => this.httpFetch(options),
       });
     } catch (error) {
-      throw sanitizeError(error, this.config);
+      throw sanitizeError(error, config);
     }
   }
 
   async fetchPage(url: string, maxChars: number, signal: AbortSignal): Promise<WebFetchResult> {
+    const config = this.effectiveConfig();
     try {
       const response = await this.httpFetch({
         url,
         method: "GET",
         headers: FETCH_HEADERS,
-        timeoutMs: this.config.timeoutSeconds * 1000,
+        timeoutMs: config.timeoutSeconds * 1000,
         maxBytes: this.maxResponseBytes ?? DEFAULT_WEB_MAX_RESPONSE_BYTES,
         maxRedirects: this.maxRedirects ?? DEFAULT_WEB_MAX_REDIRECTS,
         allowPrivateNetwork: false,
@@ -133,7 +169,7 @@ export class WebService {
         content: extracted.value.content,
       };
     } catch (error) {
-      throw sanitizeError(error, this.config);
+      throw sanitizeError(error, config);
     }
   }
 }
