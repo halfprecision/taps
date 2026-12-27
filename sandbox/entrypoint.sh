@@ -10,7 +10,7 @@ shutdown_all() {
     return
   fi
   SHUTTING_DOWN=1
-  trap - SIGTERM SIGINT SIGHUP
+  trap '' SIGTERM SIGINT SIGHUP
 
   local pid
   if (( ${#CHILD_PIDS[@]} > 0 )); then
