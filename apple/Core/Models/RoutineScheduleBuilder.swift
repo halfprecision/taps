@@ -849,9 +849,9 @@ public struct RoutineScheduleDraft: Equatable, Sendable {
         }
         let descriptors = rest.map { run -> String in
             let parts = evaluator.localParts(for: run)
-            var text = "\(Self.weekdayName(CivilDate.weekday(
-                days: CivilDate.daysFromCivil(parts.year, parts.month, parts.day)
-            ))) \(parts.day)"
+            let days = CivilDate.daysFromCivil(parts.year, parts.month, parts.day)
+            let dayName = Self.weekdayName(CivilDate.weekday(days: days))
+            var text = "\(dayName) \(parts.day)"
             if parts.month != firstParts.month || parts.year != firstParts.year {
                 text += " \(Self.monthName(parts.month))"
             }
