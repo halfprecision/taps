@@ -304,7 +304,7 @@ struct WebSearchSettingsModelTests {
         let clearSave = await model.save()
         #expect(clearSave)
         #expect(model.config?.search.hasBraveApiKey == false)
-        #expect(model.config?.search.braveApiKeySource == .none)
+        #expect(model.config?.search.braveApiKeySource == WebSecretSource.none)
         #expect(model.config?.search.activeProvider == .duckduckgo)
         #expect(!model.clearsBraveKey)
     }
@@ -361,7 +361,7 @@ struct WebSearchSettingsModelTests {
         let clearSearxngSave = await model.save()
         #expect(clearSearxngSave)
         #expect(model.config?.search.searxngUrl == nil)
-        #expect(model.config?.search.searxngUrlSource == .none)
+        #expect(model.config?.search.searxngUrlSource == WebSecretSource.none)
         #expect(model.searxngUrlText.isEmpty)
         #expect(!model.clearsSearxngUrl)
 
