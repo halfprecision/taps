@@ -293,7 +293,9 @@ struct MemoryWideScreen: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        if model.activeForm != nil {
+        if model.loadProblem != nil {
+            Color.clear
+        } else if model.activeForm != nil {
             MemoryFormView(app: app, session: session, isMac: isMac)
         } else {
             switch route {

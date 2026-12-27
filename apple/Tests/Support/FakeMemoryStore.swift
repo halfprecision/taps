@@ -94,6 +94,7 @@ final class FakeMemoryStore: Sendable {
         var settingsUpdateError: TapsClientError?
         var exportError: TapsClientError?
         var listGate: AsyncGate?
+        var listHandler: (@Sendable (String?, MemoryConfidence?, String?) async throws -> [MemoryRecord])?
         var getGate: AsyncGate?
         var createGate: AsyncGate?
         var updateGate: AsyncGate?
@@ -202,6 +203,12 @@ final class FakeMemoryStore: Sendable {
         state.withLock { $0.listGate = gate }
     }
 
+    func setListHandler(
+        _ handler: (@Sendable (String?, MemoryConfidence?, String?) async throws -> [MemoryRecord])?
+    ) {
+        state.withLock { $0.listHandler = handler }
+    }
+
     func setGetGate(_ gate: AsyncGate?) {
         state.withLock { $0.getGate = gate }
     }
@@ -273,7 +280,11 @@ final class FakeMemoryStore: Sendable {
         adminToken: String?
     ) async throws -> [MemoryRecord] {
         let outcome = state.withLock {
-            state -> (AsyncGate?, TapsClientError?) in
+            state -> (
+                AsyncGate?,
+                TapsClientError?,
+                (@Sendable (String?, MemoryConfidence?, String?) async throws -> [MemoryRecord])?
+            ) in
             state.listCalls.append(MemoryListCall(
                 botId: botId,
                 scope: scope,
@@ -285,7 +296,7 @@ final class FakeMemoryStore: Sendable {
                 limit: limit,
                 adminToken: adminToken
             ))
-            return (state.listGate, state.listError)
+            return (state.listGate, state.listError, state.listHandler)
         }
         if let gate = outcome.0 {
             await gate.wait()
@@ -295,6 +306,9 @@ final class FakeMemoryStore: Sendable {
         }
         if let error = outcome.1 {
             throw error
+        }
+        if let handler = outcome.2, query != nil {
+            return try await handler(botId, confidence, query)
         }
         return state.withLock { state in
             let targetStatus = status ?? .active

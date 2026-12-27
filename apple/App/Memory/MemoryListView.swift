@@ -19,6 +19,7 @@ struct MemoryListView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
+    @FocusState private var listFocused: Bool
     @State private var showsLoadingDelay = false
     @State private var deleteTarget: MemoryRecord?
 
@@ -28,6 +29,30 @@ struct MemoryListView: View {
 
     var body: some View {
         content
+            .focusable(isMac)
+            .focusEffectDisabled()
+            .focused($listFocused)
+            .background {
+                if isMac {
+                    Button("") {
+                        searchFocused = true
+                    }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                }
+            }
+            .onAppear {
+                if isMac && model.activeForm == nil {
+                    listFocused = true
+                }
+            }
+            .onChange(of: model.activeForm != nil) { _, isEditing in
+                if isMac && !isEditing {
+                    listFocused = true
+                }
+            }
             .task(id: loadingTaskID) {
                 await updateLoadingDelay()
             }
@@ -41,29 +66,22 @@ struct MemoryListView: View {
             } message: {
                 Text("The memory and its archived versions are deleted from the server. Your chats stay as they are. This can't be undone.")
             }
-            .onKeyPress("f", phases: .down) { press in
-                guard press.modifiers.contains(.command) else {
-                    return .ignored
-                }
-                searchFocused = true
-                return .handled
-            }
             .onKeyPress(.downArrow, phases: .down) { _ in
-                guard !searchFocused else {
+                guard !searchFocused, model.activeForm == nil else {
                     return .ignored
                 }
                 moveSelection(1)
                 return .handled
             }
             .onKeyPress(.upArrow, phases: .down) { _ in
-                guard !searchFocused else {
+                guard !searchFocused, model.activeForm == nil else {
                     return .ignored
                 }
                 moveSelection(-1)
                 return .handled
             }
             .onKeyPress(.delete, phases: .down) { _ in
-                guard !searchFocused, isMac else {
+                guard !searchFocused, isMac, model.activeForm == nil else {
                     return .ignored
                 }
                 return archiveSelectedWithKeyboard() ? .handled : .ignored
@@ -106,7 +124,7 @@ struct MemoryListView: View {
     private var searchBinding: Binding<String> {
         Binding(
             get: { model.searchQuery },
-            set: { model.searchQuery = $0 }
+            set: { model.updateSearchQuery($0) }
         )
     }
 
@@ -138,10 +156,11 @@ struct MemoryListView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if style == .phone {
                     phoneTopCard
+                    searchBar
                 } else {
+                    searchBar
                     wideTopRow
                 }
-                searchBar
                 if let problem = model.inlineProblem {
                     inlineProblemView(problem)
                 }
@@ -264,7 +283,7 @@ struct MemoryListView: View {
             .accessibilityLabel("Search memories")
             if !model.searchQuery.isEmpty {
                 Button {
-                    model.searchQuery = ""
+                    model.updateSearchQuery("")
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: isMac ? 13 : 15, weight: .regular))
@@ -451,6 +470,10 @@ struct MemoryListView: View {
 
     private func rowTextButton(_ record: MemoryRecord) -> some View {
         Button {
+            if isMac {
+                searchFocused = false
+                listFocused = true
+            }
             onSelect(record.id)
         } label: {
             MemoryRowContent(record: record)

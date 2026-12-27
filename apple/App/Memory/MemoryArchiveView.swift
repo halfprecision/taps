@@ -60,10 +60,35 @@ struct MemoryArchiveView: View {
                             )
                     }
                     if !model.hasLoadedArchive {
-                        ProgressView()
-                            .tint(Palette.textPrimary.color)
+                        if model.isLoadingArchive {
+                            ProgressView()
+                                .tint(Palette.textPrimary.color)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 32)
+                        } else if let problem = model.archiveProblem {
+                            VStack(spacing: 12) {
+                                Text(problem)
+                                    .font(TypeToken.body.font)
+                                    .foregroundStyle(Palette.textSecondary.color)
+                                    .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button {
+                                    Task { @MainActor in
+                                        await model.loadArchive()
+                                    }
+                                } label: {
+                                    Text("Try again")
+                                        .font(TypeToken.body.font.weight(.semibold))
+                                        .foregroundStyle(Palette.action.color)
+                                        .frame(minHeight: 44)
+                                        .padding(.horizontal, 12)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
+                        }
                     } else if model.archived.isEmpty {
                         Text("Archive is empty")
                             .font(TypeToken.body.font)

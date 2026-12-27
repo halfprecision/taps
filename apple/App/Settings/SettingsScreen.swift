@@ -205,9 +205,11 @@ struct SettingsScreen: View {
                     Text("Memory")
                         .font(TypeToken.body.font)
                         .foregroundStyle(Palette.textPrimary.color)
-                    Text(session.memory.isLearningOn ? "Learning on" : "Learning off")
-                        .font(TypeToken.secondary.font)
-                        .foregroundStyle(Palette.textSecondary.color)
+                    if let status = session.memory.learningStatusText {
+                        Text(status)
+                            .font(TypeToken.secondary.font)
+                            .foregroundStyle(Palette.textSecondary.color)
+                    }
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")

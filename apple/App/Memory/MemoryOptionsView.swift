@@ -178,7 +178,7 @@ struct MemoryOptionsView: View {
                 }
                 .toggleStyle(TapsToggleStyle())
                 .disabled(model.isSavingSettings)
-                Text("Also learn about health, finances and similar topics.")
+                Text("Also learn about health, religion, politics, sexuality, gender, ethnicity, immigration status and criminal history.")
                     .font(TypeToken.secondary.font)
                     .foregroundStyle(Palette.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)

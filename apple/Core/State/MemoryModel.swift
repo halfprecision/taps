@@ -25,12 +25,17 @@ public final class MemoryModel {
     public private(set) var toCheck: [MemoryRecord] = []
     public private(set) var confirmed: [MemoryRecord] = []
     public private(set) var archived: [MemoryRecord] = []
+    public private(set) var remoteSearchResults: [MemoryRecord] = []
     public private(set) var settings: MemorySettings?
     public var searchQuery: String = ""
     public private(set) var isLoading: Bool = false
     public private(set) var hasLoaded: Bool = false
     public private(set) var isLoadingArchive: Bool = false
     public private(set) var hasLoadedArchive: Bool = false
+    public private(set) var archiveProblem: String?
+    public private(set) var isLoadingDetail: Bool = false
+    public private(set) var detailProblem: String?
+    public private(set) var isSearchingRemote: Bool = false
     public private(set) var isWorking: Bool = false
     public private(set) var isSavingSettings: Bool = false
     public private(set) var isExporting: Bool = false
@@ -47,7 +52,12 @@ public final class MemoryModel {
     @ObservationIgnored private let address: ServerAddress?
     @ObservationIgnored private let service: any TapsService
     @ObservationIgnored private let tokenStore: any AdminTokenStore
+    @ObservationIgnored private let searchDebounce: Duration
+    @ObservationIgnored private let pause: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var detailGeneration = 0
+    @ObservationIgnored private var searchGeneration = 0
+    @ObservationIgnored private var remoteSearchTask: Task<Void, Never>?
     @ObservationIgnored private var fallbackToken: String?
 
     private static let listLimit = 200
@@ -57,12 +67,18 @@ public final class MemoryModel {
         botId: String,
         address: ServerAddress?,
         service: any TapsService,
-        tokenStore: any AdminTokenStore
+        tokenStore: any AdminTokenStore,
+        searchDebounce: Duration = .milliseconds(250),
+        pause: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        }
     ) {
         self.botId = botId
         self.address = address
         self.service = service
         self.tokenStore = tokenStore
+        self.searchDebounce = searchDebounce
+        self.pause = pause
     }
 
     public var hasUnsavedChanges: Bool {
@@ -73,6 +89,13 @@ public final class MemoryModel {
         !(settings?.learningPaused ?? false)
     }
 
+    public var learningStatusText: String? {
+        guard let settings else {
+            return nil
+        }
+        return settings.learningPaused ? "Learning off" : "Learning on"
+    }
+
     public var allowSensitive: Bool {
         settings?.allowSensitive ?? false
     }
@@ -81,13 +104,17 @@ public final class MemoryModel {
         guard let needle = searchNeedle else {
             return toCheck
         }
-        return toCheck.filter { matches($0, needle: needle) }
+        let local = toCheck.filter { matches($0, needle: needle) }
+        let remote = remoteSearchResults.filter { $0.status == .active && $0.confidence == .inferred }
+        return Self.mergeActive(local, remote)
     }
 
     public var filteredGroups: [MemorySection] {
         let matching: [MemoryRecord]
         if let needle = searchNeedle {
-            matching = confirmed.filter { matches($0, needle: needle) }
+            let local = confirmed.filter { matches($0, needle: needle) }
+            let remote = remoteSearchResults.filter { $0.status == .active && $0.confidence == .confirmed }
+            matching = Self.mergeActive(local, remote)
         } else {
             matching = confirmed
         }
@@ -106,7 +133,7 @@ public final class MemoryModel {
     }
 
     public var hasNoSearchResults: Bool {
-        hasSearchQuery && filteredToCheck.isEmpty && filteredGroups.isEmpty
+        hasSearchQuery && !isSearchingRemote && filteredToCheck.isEmpty && filteredGroups.isEmpty
     }
 
     public var isEmpty: Bool {
@@ -117,11 +144,76 @@ public final class MemoryModel {
         toCheck.count >= Self.listLimit || confirmed.count >= Self.listLimit
     }
 
+    public func updateSearchQuery(_ newQuery: String) {
+        searchQuery = newQuery
+        remoteSearchTask?.cancel()
+        remoteSearchTask = nil
+        searchGeneration += 1
+        let generation = searchGeneration
+        guard let needle = searchNeedle else {
+            remoteSearchResults = []
+            isSearchingRemote = false
+            return
+        }
+        guard showsLimitNotice else {
+            remoteSearchResults = []
+            isSearchingRemote = false
+            return
+        }
+        isSearchingRemote = true
+        let pause = self.pause
+        let debounce = self.searchDebounce
+        remoteSearchTask = Task { [weak self] in
+            guard let self else {
+                return
+            }
+            do {
+                try await pause(debounce)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, self.searchGeneration == generation else {
+                return
+            }
+            do {
+                let fetched = try await self.service.listMemories(
+                    botId: self.botId,
+                    scope: nil,
+                    status: .active,
+                    confidence: nil,
+                    path: nil,
+                    query: needle,
+                    includeExpired: nil,
+                    limit: Self.listLimit,
+                    adminToken: self.currentToken
+                )
+                guard !Task.isCancelled, self.searchGeneration == generation else {
+                    return
+                }
+                self.remoteSearchResults = Self.sortActive(fetched)
+                self.isSearchingRemote = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.searchGeneration == generation else {
+                    return
+                }
+                self.isSearchingRemote = false
+                if !self.applyAdminTokenFailure(error) {
+                    self.inlineProblem = Self.problemText(for: error)
+                }
+            }
+        }
+    }
+
     public func memory(id: String) -> MemoryRecord? {
         if let record = toCheck.first(where: { $0.id == id }) {
             return record
         }
         if let record = confirmed.first(where: { $0.id == id }) {
+            return record
+        }
+        if let record = remoteSearchResults.first(where: { $0.id == id }) {
             return record
         }
         if let record = archived.first(where: { $0.id == id }) {
@@ -188,6 +280,7 @@ public final class MemoryModel {
 
     public func loadArchive() async {
         isLoadingArchive = true
+        archiveProblem = nil
         defer {
             isLoadingArchive = false
         }
@@ -208,6 +301,7 @@ public final class MemoryModel {
             }
             archived = Self.sortArchived(fetched.filter(\.isVisibleInArchive))
             hasLoadedArchive = true
+            archiveProblem = nil
         } catch is CancellationError {
             return
         } catch {
@@ -221,13 +315,27 @@ public final class MemoryModel {
                 loadProblem = .serverNeedsUpdate
                 return
             }
-            inlineProblem = Self.problemText(for: error)
+            let message = Self.problemText(for: error)
+            archiveProblem = message
+            inlineProblem = message
         }
     }
 
+    @discardableResult
     public func loadMemory(id: String) async -> MemoryRecord? {
         if let existing = memory(id: id) {
+            detailProblem = nil
+            isLoadingDetail = false
             return existing
+        }
+        detailGeneration += 1
+        let generation = detailGeneration
+        detailProblem = nil
+        isLoadingDetail = true
+        defer {
+            if generation == detailGeneration {
+                isLoadingDetail = false
+            }
         }
         do {
             let record = try await service.getMemory(
@@ -235,25 +343,30 @@ public final class MemoryModel {
                 botId: botId,
                 adminToken: currentToken
             )
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, generation == detailGeneration else {
                 return nil
             }
             fetchedDetail = record
+            detailProblem = nil
             return record
         } catch is CancellationError {
             return nil
         } catch {
-            if Task.isCancelled {
+            if Task.isCancelled || generation != detailGeneration {
                 return nil
             }
             if applyAdminTokenFailure(error) {
+                detailProblem = "Memory is locked."
                 return nil
             }
             if Self.isStale(error) {
+                detailProblem = Self.staleMessage
                 await performLoad()
                 inlineProblem = Self.staleMessage
             } else {
-                inlineProblem = Self.problemText(for: error)
+                let message = Self.problemText(for: error)
+                detailProblem = message
+                inlineProblem = message
             }
             return nil
         }
@@ -263,14 +376,22 @@ public final class MemoryModel {
         guard !isWorking else {
             return false
         }
-        guard let index = toCheck.firstIndex(where: { $0.id == id }) else {
+        guard let original = activeRecord(id: id), original.confidence == .inferred else {
             return false
         }
         let oldToCheck = toCheck
         let oldConfirmed = confirmed
-        let original = toCheck[index]
-        toCheck.remove(at: index)
-        confirmed = Self.sortActive(confirmed + [original.withConfidence(.confirmed)])
+        let oldRemote = remoteSearchResults
+        let oldDetail = fetchedDetail
+        let optimistic = original.withConfidence(.confirmed)
+        toCheck.removeAll { $0.id == id }
+        confirmed = Self.sortActive(confirmed.filter { $0.id != id } + [optimistic])
+        if let remoteIndex = remoteSearchResults.firstIndex(where: { $0.id == id }) {
+            remoteSearchResults[remoteIndex] = optimistic
+        }
+        if fetchedDetail?.id == id {
+            fetchedDetail = optimistic
+        }
         isWorking = true
         defer {
             isWorking = false
@@ -284,6 +405,8 @@ public final class MemoryModel {
             guard !Task.isCancelled else {
                 toCheck = oldToCheck
                 confirmed = oldConfirmed
+                remoteSearchResults = oldRemote
+                fetchedDetail = oldDetail
                 return false
             }
             let confirmedRecord = updated.status == .active
@@ -295,15 +418,21 @@ public final class MemoryModel {
         } catch is CancellationError {
             toCheck = oldToCheck
             confirmed = oldConfirmed
+            remoteSearchResults = oldRemote
+            fetchedDetail = oldDetail
             return false
         } catch {
             if Task.isCancelled {
                 toCheck = oldToCheck
                 confirmed = oldConfirmed
+                remoteSearchResults = oldRemote
+                fetchedDetail = oldDetail
                 return false
             }
             toCheck = oldToCheck
             confirmed = oldConfirmed
+            remoteSearchResults = oldRemote
+            fetchedDetail = oldDetail
             await handleActionFailure(error)
             return false
         }
@@ -318,11 +447,13 @@ public final class MemoryModel {
         }
         let oldToCheck = toCheck
         let oldConfirmed = confirmed
+        let oldRemote = remoteSearchResults
         let oldArchived = archived
         let oldBanner = undoBanner
         let oldDetail = fetchedDetail
         toCheck.removeAll { $0.id == id }
         confirmed.removeAll { $0.id == id }
+        remoteSearchResults.removeAll { $0.id == id }
         undoBanner = MemoryUndoBanner(id: record.id, title: record.title)
         isWorking = true
         defer {
@@ -337,6 +468,7 @@ public final class MemoryModel {
             guard !Task.isCancelled else {
                 toCheck = oldToCheck
                 confirmed = oldConfirmed
+                remoteSearchResults = oldRemote
                 archived = oldArchived
                 undoBanner = oldBanner
                 fetchedDetail = oldDetail
@@ -344,6 +476,7 @@ public final class MemoryModel {
             }
             toCheck.removeAll { $0.id == id }
             confirmed.removeAll { $0.id == id }
+            remoteSearchResults.removeAll { $0.id == id }
             if updated.isVisibleInArchive {
                 archived = Self.sortArchived(archived.filter { $0.id != id } + [updated])
             } else {
@@ -358,6 +491,7 @@ public final class MemoryModel {
         } catch is CancellationError {
             toCheck = oldToCheck
             confirmed = oldConfirmed
+            remoteSearchResults = oldRemote
             archived = oldArchived
             undoBanner = oldBanner
             fetchedDetail = oldDetail
@@ -366,6 +500,7 @@ public final class MemoryModel {
             if Task.isCancelled {
                 toCheck = oldToCheck
                 confirmed = oldConfirmed
+                remoteSearchResults = oldRemote
                 archived = oldArchived
                 undoBanner = oldBanner
                 fetchedDetail = oldDetail
@@ -373,6 +508,7 @@ public final class MemoryModel {
             }
             toCheck = oldToCheck
             confirmed = oldConfirmed
+            remoteSearchResults = oldRemote
             archived = oldArchived
             undoBanner = oldBanner
             fetchedDetail = oldDetail
@@ -465,11 +601,13 @@ public final class MemoryModel {
         }
         let oldToCheck = toCheck
         let oldConfirmed = confirmed
+        let oldRemote = remoteSearchResults
         let oldArchived = archived
         let oldBanner = undoBanner
         let oldDetail = fetchedDetail
         toCheck.removeAll { $0.id == id }
         confirmed.removeAll { $0.id == id }
+        remoteSearchResults.removeAll { $0.id == id }
         archived.removeAll { $0.id == id }
         if fetchedDetail?.id == id {
             fetchedDetail = nil
@@ -490,6 +628,7 @@ public final class MemoryModel {
             guard !Task.isCancelled else {
                 toCheck = oldToCheck
                 confirmed = oldConfirmed
+                remoteSearchResults = oldRemote
                 archived = oldArchived
                 undoBanner = oldBanner
                 fetchedDetail = oldDetail
@@ -500,6 +639,7 @@ public final class MemoryModel {
         } catch is CancellationError {
             toCheck = oldToCheck
             confirmed = oldConfirmed
+            remoteSearchResults = oldRemote
             archived = oldArchived
             undoBanner = oldBanner
             fetchedDetail = oldDetail
@@ -508,6 +648,7 @@ public final class MemoryModel {
             if Task.isCancelled {
                 toCheck = oldToCheck
                 confirmed = oldConfirmed
+                remoteSearchResults = oldRemote
                 archived = oldArchived
                 undoBanner = oldBanner
                 fetchedDetail = oldDetail
@@ -515,6 +656,7 @@ public final class MemoryModel {
             }
             toCheck = oldToCheck
             confirmed = oldConfirmed
+            remoteSearchResults = oldRemote
             archived = oldArchived
             undoBanner = oldBanner
             fetchedDetail = oldDetail
@@ -932,6 +1074,7 @@ public final class MemoryModel {
               case .server(status: 401, code: let code, message: _) = taps else {
             return false
         }
+        settings = nil
         if code == "admin_token_invalid" {
             if let address {
                 tokenStore.save(nil, for: address)
@@ -946,10 +1089,10 @@ public final class MemoryModel {
     }
 
     private func activeRecord(id: String) -> MemoryRecord? {
-        if let record = toCheck.first(where: { $0.id == id }) {
-            return record
+        guard let record = memory(id: id), record.status == .active else {
+            return nil
         }
-        return confirmed.first(where: { $0.id == id })
+        return record
     }
 
     private func storeActive(_ record: MemoryRecord) {
@@ -957,10 +1100,14 @@ public final class MemoryModel {
         confirmed.removeAll { $0.id == record.id }
         archived.removeAll { $0.id == record.id }
         if record.status == .archived {
+            remoteSearchResults.removeAll { $0.id == record.id }
             if record.isVisibleInArchive {
                 archived = Self.sortArchived(archived + [record])
             }
         } else {
+            if let remoteIndex = remoteSearchResults.firstIndex(where: { $0.id == record.id }) {
+                remoteSearchResults[remoteIndex] = record
+            }
             switch record.confidence {
             case .inferred:
                 toCheck = Self.sortActive(toCheck + [record])
@@ -971,6 +1118,20 @@ public final class MemoryModel {
         if fetchedDetail?.id == record.id {
             fetchedDetail = record
         }
+    }
+
+    private static func mergeActive(
+        _ local: [MemoryRecord],
+        _ remote: [MemoryRecord]
+    ) -> [MemoryRecord] {
+        var byId: [String: MemoryRecord] = [:]
+        for record in remote {
+            byId[record.id] = record
+        }
+        for record in local {
+            byId[record.id] = record
+        }
+        return sortActive(Array(byId.values))
     }
 
     private var storedToken: String? {

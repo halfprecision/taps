@@ -863,4 +863,189 @@ struct MemoryModelTests {
         #expect(model.inlineProblem == nil)
         #expect(model.confirmed.map(\.id) == ["m1"])
     }
+
+    @Test func fetchedDetailOlderMemoryCanBeConfirmedAndArchivedWithRollback() async {
+        let service = FakeTapsService()
+        let olderInferred = fixtureMemory(
+            id: "old-1",
+            path: "world/lena",
+            title: "Older inferred",
+            body: "Outside the first 200.",
+            confidence: .inferred,
+            updated: 50
+        )
+        service.memoryStore.setMemories([olderInferred])
+        let model = makeMemoryModel(service: service)
+        let loaded = await model.loadMemory(id: "old-1")
+        #expect(loaded?.id == "old-1")
+        #expect(model.fetchedDetail?.id == "old-1")
+
+        service.memoryStore.setItemError(.server(status: 500, code: "server_error", message: "Confirm failed."))
+        let confirmFailed = await model.confirm(id: "old-1")
+        #expect(!confirmFailed)
+        #expect(model.fetchedDetail?.confidence == .inferred)
+        #expect(model.confirmed.isEmpty)
+
+        service.memoryStore.setItemError(nil)
+        let confirmed = await model.confirm(id: "old-1")
+        #expect(confirmed)
+        #expect(model.fetchedDetail?.confidence == .confirmed)
+        #expect(model.confirmed.map(\.id) == ["old-1"])
+
+        let olderConfirmed = fixtureMemory(
+            id: "old-2",
+            path: "notes",
+            title: "Older confirmed",
+            body: "Also outside the first 200.",
+            confidence: .confirmed,
+            updated: 40
+        )
+        service.memoryStore.addMemory(olderConfirmed)
+        let loadedSecond = await model.loadMemory(id: "old-2")
+        #expect(loadedSecond?.id == "old-2")
+
+        service.memoryStore.setItemError(.server(status: 500, code: "server_error", message: "Archive failed."))
+        let archiveFailed = await model.archive(id: "old-2")
+        #expect(!archiveFailed)
+        #expect(model.fetchedDetail?.status == .active)
+        #expect(model.undoBanner == nil)
+
+        service.memoryStore.setItemError(nil)
+        let archived = await model.archive(id: "old-2")
+        #expect(archived)
+        #expect(model.fetchedDetail?.status == .archived)
+        #expect(model.undoBanner?.id == "old-2")
+    }
+
+    @Test func remoteSearchFindsOlderMemoriesIgnoresStaleAndSupportsActions() async {
+        let service = FakeTapsService()
+        var records = (0..<200).map { index in
+            fixtureMemory(
+                id: String(format: "c%03d", index),
+                path: "notes",
+                title: "Recent \(index)",
+                body: "Body \(index)",
+                confidence: .confirmed,
+                updated: TimeInterval(2000 + index)
+            )
+        }
+        let olderMatch = fixtureMemory(
+            id: "old-inferred",
+            path: "world/lena",
+            title: "Older hazelnut note",
+            body: "Lena avoids hazelnuts.",
+            confidence: .inferred,
+            updated: 100
+        )
+        let staleMatch = fixtureMemory(
+            id: "old-stale",
+            path: "profile",
+            title: "Stale match",
+            body: "Should be ignored.",
+            confidence: .confirmed,
+            updated: 90
+        )
+        records.append(olderMatch)
+        service.memoryStore.setMemories(records)
+
+        let stalePair = AsyncStream<Void>.makeStream()
+        let freshPair = AsyncStream<Void>.makeStream()
+        let staleStream = stalePair.stream
+        let freshStream = freshPair.stream
+        let staleContinuation = stalePair.continuation
+        let freshContinuation = freshPair.continuation
+
+        service.memoryStore.setListHandler { _, _, query in
+            if query == "stale" {
+                for await _ in staleStream {
+                    break
+                }
+                return [staleMatch]
+            }
+            for await _ in freshStream {
+                break
+            }
+            return [olderMatch]
+        }
+
+        let model = MemoryModel(
+            botId: "b1",
+            address: memoryTestAddress(),
+            service: service,
+            tokenStore: MemoryAdminTokenStore(),
+            searchDebounce: .zero,
+            pause: { _ in }
+        )
+        await model.load()
+        #expect(model.showsLimitNotice)
+
+        model.updateSearchQuery("stale")
+        await waitUntil { service.memoryStore.listCalls.contains { $0.query == "stale" } }
+        model.updateSearchQuery("hazelnut")
+        await waitUntil { service.memoryStore.listCalls.contains { $0.query == "hazelnut" } }
+
+        freshContinuation.yield(())
+        await waitUntil { !model.isSearchingRemote && model.filteredToCheck.map(\.id) == ["old-inferred"] }
+
+        staleContinuation.yield(())
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        #expect(model.filteredToCheck.map(\.id) == ["old-inferred"])
+        #expect(model.filteredGroups.isEmpty)
+
+        let confirmed = await model.confirm(id: "old-inferred")
+        #expect(confirmed)
+        #expect(model.filteredToCheck.isEmpty)
+        #expect(model.filteredGroups.flatMap(\.items).map(\.id) == ["old-inferred"])
+
+        model.updateSearchQuery("")
+        #expect(model.remoteSearchResults.isEmpty)
+        #expect(!model.hasSearchQuery)
+        #expect(model.confirmed.count == 201)
+
+        staleContinuation.finish()
+        freshContinuation.finish()
+    }
+
+    @Test func missingDetailAndFailedArchiveExposeErrorsInsteadOfSpinning() async {
+        let service = FakeTapsService()
+        let model = makeMemoryModel(service: service)
+
+        let missing = await model.loadMemory(id: "deleted-id")
+        #expect(missing == nil)
+        #expect(!model.isLoadingDetail)
+        #expect(model.detailProblem == "This memory changed. The list is up to date again.")
+
+        service.memoryStore.setListError(.server(status: 500, code: "server_error", message: "Archive unavailable."))
+        await model.loadArchive()
+        #expect(!model.hasLoadedArchive)
+        #expect(!model.isLoadingArchive)
+        #expect(model.archiveProblem == "Archive unavailable.")
+
+        service.memoryStore.setListError(nil)
+        await model.loadArchive()
+        #expect(model.hasLoadedArchive)
+        #expect(model.archiveProblem == nil)
+    }
+
+    @Test func learningStatusTextIsNilWhenUnknownOrLocked() async {
+        let service = FakeTapsService()
+        let model = makeMemoryModel(service: service)
+        #expect(model.learningStatusText == nil)
+
+        service.memoryStore.setSettingsError(.server(status: 401, code: "admin_token_required", message: "Token required."))
+        await model.loadSettings()
+        #expect(model.learningStatusText == nil)
+        #expect(model.loadProblem == .needsAdminToken(wrongToken: false))
+
+        service.memoryStore.setSettingsError(nil)
+        service.memoryStore.setGlobalSettings(learningPaused: false)
+        await model.loadSettings()
+        #expect(model.learningStatusText == "Learning on")
+
+        service.memoryStore.setGlobalSettings(learningPaused: true)
+        await model.loadSettings()
+        #expect(model.learningStatusText == "Learning off")
+    }
 }

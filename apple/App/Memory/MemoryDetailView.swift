@@ -23,17 +23,58 @@ struct MemoryDetailView: View {
             if let memory = model.memory(id: memoryId) {
                 detail(memory)
             } else {
-                VStack {
-                    Spacer(minLength: 0)
-                    ProgressView()
-                        .tint(Palette.textPrimary.color)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                missingView
             }
         }
         .task(id: memoryId) {
             await model.loadMemory(id: memoryId)
+        }
+    }
+
+    private var missingView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let onBack {
+                HStack(spacing: 8) {
+                    RoundButton(
+                        systemName: "chevron.left",
+                        label: "Back",
+                        fill: Palette.surfaceRaised.color,
+                        action: onBack
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Metrics.textMargin)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            }
+            VStack(spacing: 14) {
+                if model.isLoadingDetail {
+                    ProgressView()
+                        .tint(Palette.textPrimary.color)
+                } else {
+                    Text(model.detailProblem ?? "This memory changed. The list is up to date again.")
+                        .font(TypeToken.body.font)
+                        .foregroundStyle(Palette.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        Task { @MainActor in
+                            await model.loadMemory(id: memoryId)
+                        }
+                    } label: {
+                        Text("Try again")
+                            .font(TypeToken.body.font.weight(.semibold))
+                            .foregroundStyle(Palette.action.color)
+                            .frame(minHeight: 44)
+                            .padding(.horizontal, 12)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: 360)
+            .padding(.horizontal, onBack == nil ? 24 : Metrics.textMargin)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
