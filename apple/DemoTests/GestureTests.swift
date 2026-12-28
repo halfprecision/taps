@@ -211,12 +211,11 @@ struct GestureTests {
         #expect(shape.continuous)
         #expect(shape.radii.topLeading == 55)
         #expect(shape.radii.topTrailing == 0)
-        #expect(
-            ContinuousShapeSpec.openDrawerPage(
-                hasHomeIndicator: false,
-                direction: .rightToLeft
-            ).radii.topTrailing == 12
+        let mirroredCompactShape = ContinuousShapeSpec.openDrawerPage(
+            hasHomeIndicator: false,
+            direction: .rightToLeft
         )
+        #expect(mirroredCompactShape.radii.topTrailing == 12)
         #expect(GeometryTokens.rowTextStart(hasIcon: false, hasLogo: false) == 20)
         #expect(GeometryTokens.rowTextStart(hasIcon: true, hasLogo: false) == 56)
         #expect(GeometryTokens.rowTextStart(hasIcon: false, hasLogo: true) == 72)
@@ -336,14 +335,16 @@ struct GestureTests {
         #expect(ChromeVisibility.tabBarVisible(isInnerPage: false, softwareKeyboardVisible: false))
         #expect(!ChromeVisibility.tabBarVisible(isInnerPage: false, softwareKeyboardVisible: true))
         #expect(!ChromeVisibility.tabBarVisible(isInnerPage: true, softwareKeyboardVisible: false))
-        #expect(!ChromeVisibility.tabBarVisible(
+        let innerPageBarVisible: Bool = ChromeVisibility.tabBarVisible(
             isInnerPage: true,
             softwareKeyboardOccludesWindow: false
-        ))
-        #expect(!ChromeVisibility.tabBarVisible(
+        )
+        #expect(!innerPageBarVisible)
+        let innerPageKeyboardBarVisible: Bool = ChromeVisibility.tabBarVisible(
             isInnerPage: false,
             softwareKeyboardOccludesWindow: true
-        ))
+        )
+        #expect(!innerPageKeyboardBarVisible)
         var sizing = FieldSizingState()
         let shortResult = sizing.update(
             text: "short",

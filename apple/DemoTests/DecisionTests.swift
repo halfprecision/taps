@@ -138,12 +138,11 @@ struct DecisionTests {
         )
         #expect(DecisionPresentation.outcome(for: choiceApproved) == .choice(optionId: "a", label: "Keep 14 days"))
         #expect(DecisionPresentation.text(for: .choice(optionId: "a", label: "Keep 14 days")) == "You chose “Keep 14 days”")
-        #expect(
-            DecisionPresentation.text(
-                for: .choice(optionId: "a", label: "Keep 14 days"),
-                answeredElsewhere: true
-            ) == "Chose “Keep 14 days”"
+        let answeredElsewhereChoiceText: String = DecisionPresentation.text(
+            for: .choice(optionId: "a", label: "Keep 14 days"),
+            answeredElsewhere: true
         )
+        #expect(answeredElsewhereChoiceText == "Chose “Keep 14 days”")
         let presentation = DecisionPresentation(approval: makeApproval(risk: .permanent))
         #expect(presentation.serviceText == "Uses Team mail.")
         #expect(presentation.consequenceText == "This can't be undone.")
@@ -214,16 +213,14 @@ struct DecisionTests {
             options: (0..<7).map { ApprovalOption(id: "o\($0)", label: "Option \($0)", detail: "") }
         )
         #expect(DecisionPresentation.support(for: seven) != .supported)
-        #expect(
-            DecisionPresentation.support(
-                for: makeApproval(kind: .unknown, risk: .normal)
-            ) != .supported
+        let unknownKindSupport: DecisionSupport = DecisionPresentation.support(
+            for: makeApproval(kind: .unknown, risk: .normal)
         )
-        #expect(
-            DecisionPresentation.support(
-                for: makeApproval(kind: .action, risk: .unknown)
-            ) != .supported
+        #expect(unknownKindSupport != .supported)
+        let unknownRiskSupport: DecisionSupport = DecisionPresentation.support(
+            for: makeApproval(kind: .action, risk: .unknown)
         )
+        #expect(unknownRiskSupport != .supported)
         let counter = TestCounter()
         let answerCalls = TestCounter()
         let controller = DecisionController(

@@ -27,17 +27,21 @@ struct FlickTests {
         #expect(FlickLook.combinationCount == 480)
         #expect(combinations.count == 480)
         #expect(Set(combinations.map(\.texture)).count == 1)
-        #expect(FlickLook.defaults == FlickLook(
+        let expectedDefaults = FlickLook(
             color: .ink,
             mood: .open,
             ears: .out,
             detail: .bare,
             texture: .matte
-        ))
+        )
+        let defaultsMatch: Bool = FlickLook.defaults == expectedDefaults
+        #expect(defaultsMatch)
         #expect(FlickState.allCases.count == 8)
-        #expect(FlickColor.allCases.map(\.title) == [
+        let colorTitles: [String] = FlickColor.allCases.map(\.title)
+        let expectedColorTitles: [String] = [
             "Honey", "Sorbet", "Petal", "Iris", "Lagoon", "Pool", "Fern", "Ink",
-        ])
+        ]
+        #expect(colorTitles == expectedColorTitles)
         #expect(FlickMood.allCases.map(\.title) == ["Open", "Curious", "Happy", "Wink", "Rest"])
         #expect(FlickEars.allCases.map(\.title) == ["Out", "Flop", "Up"])
         #expect(FlickDetail.allCases.map(\.title) == ["Bare", "Dots", "Clips", "Dip"])
@@ -88,13 +92,15 @@ struct FlickTests {
         store.setDetail(.clips)
         store.setTexture(.plush)
         let reloaded = FlickStore(storage: DemoFlickStorage(defaults: defaults))
-        #expect(reloaded.look == FlickLook(
+        let expectedReloadedLook = FlickLook(
             color: .honey,
             mood: .happy,
             ears: .up,
             detail: .clips,
             texture: .plush
-        ))
+        )
+        let reloadedMatches: Bool = reloaded.look == expectedReloadedLook
+        #expect(reloadedMatches)
         reloaded.restoreDefaults()
         #expect(reloaded.look == .defaults)
         #expect(FlickStore(storage: DemoFlickStorage(defaults: defaults)).look == .defaults)
@@ -567,19 +573,18 @@ struct FlickTests {
         #expect(preview.displayedState == .idle)
         #expect(!preview.isOverriding)
         #expect(preview.note == nil)
-        #expect(
-            FlickPreview.buttonStates.map(\.title)
-                == [
-                    "Listening",
-                    "Thinking",
-                    "Working",
-                    "Done",
-                    "Needs you",
-                    "Offline",
-                    "Away",
-                    "Idle",
-                ]
-        )
+        let previewButtonTitles: [String] = FlickPreview.buttonStates.map(\.title)
+        let expectedPreviewButtonTitles: [String] = [
+            "Listening",
+            "Thinking",
+            "Working",
+            "Done",
+            "Needs you",
+            "Offline",
+            "Away",
+            "Idle",
+        ]
+        #expect(previewButtonTitles == expectedPreviewButtonTitles)
         preview.select(.done)
         #expect(preview.displayedState == .done)
         #expect(preview.isOverriding)

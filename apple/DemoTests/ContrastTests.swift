@@ -126,10 +126,11 @@ struct ContrastTests {
             #expect(normal.ink == increased.ink)
             #expect(normal.foreground(.quiet) != increased.foreground(.quiet))
             #expect(increased.foreground(.quiet) == increased.ink)
-            #expect(InterfaceStyle.contrastRatio(
+            let increasedLineContrast: Double = InterfaceStyle.contrastRatio(
                 increased.line,
                 increased.canvas
-            ) >= 4.5)
+            )
+            #expect(increasedLineContrast >= 4.5)
         }
     }
 

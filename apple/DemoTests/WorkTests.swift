@@ -117,7 +117,10 @@ struct WorkTests {
             approvals: [approval, resolved],
             tasks: [orphanWaiting, waitingWithQuestion, running]
         )
-        #expect(needs.map(\.title) == ["Waiting alone", "Send mail?"] || needs.map(\.title) == ["Send mail?", "Waiting alone"])
+        let needsTitles: [String] = needs.map(\.title)
+        let needsTitlesMatch: Bool = needsTitles == ["Waiting alone", "Send mail?"]
+            || needsTitles == ["Send mail?", "Waiting alone"]
+        #expect(needsTitlesMatch)
         let byApproval = needs.first { $0.approvalId == "q-1" }
         let byFallback = needs.first { $0.taskId == "t-orphan" }
         #expect(byApproval?.subtitle == "To ops@example.invalid")
@@ -147,8 +150,15 @@ struct WorkTests {
             createdAt: 10,
             updatedAt: 300
         )
-        #expect(TaskListSections.finished([stopped, finishedNew, failed, running]).map(\.id) == ["t-failed", "t-done-new", "t-stopped"])
-        #expect(TaskListSections.finished([stopped, finishedNew, failed], limit: 2).map(\.id) == ["t-failed", "t-done-new"])
+        let finishedIDs: [String] = TaskListSections.finished(
+            [stopped, finishedNew, failed, running]
+        ).map(\.id)
+        #expect(finishedIDs == ["t-failed", "t-done-new", "t-stopped"])
+        let limitedFinishedIDs: [String] = TaskListSections.finished(
+            [stopped, finishedNew, failed],
+            limit: 2
+        ).map(\.id)
+        #expect(limitedFinishedIDs == ["t-failed", "t-done-new"])
 
         var taskDraft = TaskFormDraft()
         #expect(taskDraft.validate() == .failure(.taskTitleRequired))
@@ -159,9 +169,18 @@ struct WorkTests {
         taskDraft.prompt = String(repeating: "p", count: 32_001)
         #expect(taskDraft.validate() == .failure(.promptTooLong))
         taskDraft.prompt = "  Check the shelf and report what changed.  "
-        #expect(taskDraft.validate() == .success(TaskFormPayload(title: "Check the shelf", prompt: "Check the shelf and report what changed.")))
+        let taskValidation = taskDraft.validate()
+        let expectedTaskPayload = TaskFormPayload(
+            title: "Check the shelf",
+            prompt: "Check the shelf and report what changed."
+        )
+        #expect(taskValidation == .success(expectedTaskPayload))
         let quick = TaskFormDraft.quickTask(from: "  one two three four five six seven eight  ")
-        #expect(quick == .success(TaskFormPayload(title: "one two three four five six", prompt: "one two three four five six seven eight")))
+        let expectedQuickPayload = TaskFormPayload(
+            title: "one two three four five six",
+            prompt: "one two three four five six seven eight"
+        )
+        #expect(quick == .success(expectedQuickPayload))
         #expect(TaskFormDraft.quickTask(from: "   ") == .failure(.taskPromptRequired))
         let longWord = String(repeating: "x", count: 300)
         #expect(TaskFormDraft.quickTitle(from: longWord).count == 200)
@@ -176,7 +195,15 @@ struct WorkTests {
         schedule.hour = 2
         schedule.minute = 0
         routineDraft.schedule = schedule
-        #expect(routineDraft.validate() == .success(RoutineFormPayload(title: "Nightly backup", prompt: "Check the backup.", schedule: .cron(expression: "0 2 * * *"), timeZone: "UTC", enabled: true)))
+        let routineValidation = routineDraft.validate()
+        let expectedRoutinePayload = RoutineFormPayload(
+            title: "Nightly backup",
+            prompt: "Check the backup.",
+            schedule: .cron(expression: "0 2 * * *"),
+            timeZone: "UTC",
+            enabled: true
+        )
+        #expect(routineValidation == .success(expectedRoutinePayload))
         var invalidWeek = RoutineScheduleDraft(timeZone: "UTC")
         invalidWeek.frequency = .week
         invalidWeek.weekdays = []
@@ -202,7 +229,15 @@ struct WorkTests {
         let fromRoutine = RoutineFormDraft(routine: seeded)
         #expect(fromRoutine.title == "Seeded")
         #expect(fromRoutine.enabled == false)
-        #expect(fromRoutine.validate() == .success(RoutineFormPayload(title: "Seeded", prompt: "Do it.", schedule: .interval(everyMinutes: 60), timeZone: "UTC", enabled: false)))
+        let seededValidation = fromRoutine.validate()
+        let expectedSeededPayload = RoutineFormPayload(
+            title: "Seeded",
+            prompt: "Do it.",
+            schedule: .interval(everyMinutes: 60),
+            timeZone: "UTC",
+            enabled: false
+        )
+        #expect(seededValidation == .success(expectedSeededPayload))
     }
 
     @Test func cardOrderAndUniquenessStayStable() {
@@ -220,7 +255,10 @@ struct WorkTests {
         let changed = taskItem(id: "b", title: "Second changed", createdAt: 200, updatedAt: 900, chatId: "c")
         let afterUpdate = WorkPresentation.orderedTasks([second, third, firstUpdated, changed])
         #expect(afterUpdate.map(\.id) == ["a", "b", "c"])
-        #expect(afterUpdate.first(where: { $0.id == "b" })?.title == "Second changed")
+        let updatedTask: TaskListItem? = afterUpdate.first { (task: TaskListItem) -> Bool in
+            task.id == "b"
+        }
+        #expect(updatedTask?.title == "Second changed")
 
         let activity = ActivityIndex()
         let item = taskItem(id: "a", title: "Card", status: .running, createdAt: 10, updatedAt: 20, chatId: "c-main")
@@ -302,8 +340,16 @@ struct WorkTests {
         )
         #expect(index.announcements.count == 2)
         #expect(Set(index.announcements.map(\.text)) == ["Task failed", "Taps has a question"])
-        #expect(index.announcements.contains(where: { $0.identity == "question|q-new" }))
-        #expect(index.announcements.contains(where: { $0.identity == "task-failed|t-new-failed|4000" }))
+        let hasQuestionAnnouncement: Bool = index.announcements.contains {
+            (item: ActivityAnnouncement) -> Bool in
+            item.identity == "question|q-new"
+        }
+        #expect(hasQuestionAnnouncement)
+        let hasFailedAnnouncement: Bool = index.announcements.contains {
+            (item: ActivityAnnouncement) -> Bool in
+            item.identity == "task-failed|t-new-failed|4000"
+        }
+        #expect(hasFailedAnnouncement)
         index.applyProjection(
             tasks: [baselineFailed, newFailed],
             approvals: [baselineApproval, newApproval],
@@ -324,12 +370,14 @@ struct WorkTests {
         #expect(index.announceAnswerReady(messageId: "message-1")?.text == "Answer ready")
         #expect(index.announceAnswerReady(messageId: "message-1") == nil)
         #expect(index.announceAnswerReady(messageId: "message-2")?.text == "Answer ready")
-        #expect(index.announcements.map(\.text) == [
+        let announcementTexts: [String] = index.announcements.map(\.text)
+        let expectedAnnouncementTexts: [String] = [
             "Taps is answering",
             "Taps is answering",
             "Answer ready",
             "Answer ready",
-        ])
+        ]
+        #expect(announcementTexts == expectedAnnouncementTexts)
     }
 
     @Test func liveStepAndEveryStatusMapping() async {
@@ -343,9 +391,8 @@ struct WorkTests {
             startedAt: 0
         )
         let now = Date(timeIntervalSince1970: 240)
-        #expect(
-            index.workPresentation(for: running, now: now).text == "Running for 4 min"
-        )
+        let runningText: String = index.workPresentation(for: running, now: now).text
+        #expect(runningText == "Running for 4 min")
         index.setLatestStep("Reading the log", forTaskId: "t1")
         #expect(index.workPresentation(for: running, now: now).text == "Reading the log")
         #expect(index.workPresentation(for: running, now: now).sign == .ring)
@@ -500,7 +547,10 @@ struct WorkTests {
         let createdRecord = try #require(created)
         #expect(createdRecord.item.status == .queued)
         #expect(createdRecord.item.chatId == seed.mainChat.id)
-        #expect(tasks.tasks.contains(where: { $0.id == createdRecord.id }))
+        let hasCreatedTask: Bool = tasks.tasks.contains { (task: TaskListItem) -> Bool in
+            task.id == createdRecord.id
+        }
+        #expect(hasCreatedTask)
         await service.advanceClock(by: 1.1)
         let running = try await service.getTask(id: createdRecord.id)
         #expect(running.task.item.status == .running)
@@ -527,11 +577,21 @@ struct WorkTests {
         #expect(tasks.actionProblem == "One task could not be deleted.")
         let remaining = tasks.tasks.filter { $0.status.isFinished }
         #expect(!remaining.isEmpty)
-        #expect(remaining.contains(where: { $0.id == "t-done-20" }))
+        let remainingHasDoneTask: Bool = remaining.contains { (task: TaskListItem) -> Bool in
+            task.id == "t-done-20"
+        }
+        #expect(remainingHasDoneTask)
         #expect(remaining.count < finishedBefore.count)
-        #expect(tasks.tasks.contains(where: { $0.id == "t-done-20" }))
+        let tasksHaveDoneTask: Bool = tasks.tasks.contains { (task: TaskListItem) -> Bool in
+            task.id == "t-done-20"
+        }
+        #expect(tasksHaveDoneTask)
         await tasks.load()
-        #expect(tasks.tasks.contains(where: { $0.id == "t-done-20" }))
+        let reloadedTasksHaveDoneTask: Bool = tasks.tasks.contains {
+            (task: TaskListItem) -> Bool in
+            task.id == "t-done-20"
+        }
+        #expect(reloadedTasksHaveDoneTask)
     }
 
     @Test func terminalDeleteRules() async throws {
@@ -543,7 +603,10 @@ struct WorkTests {
         let activeDeleted = await tasks.delete(id: "t-capacity")
         #expect(!activeDeleted)
         #expect(tasks.actionProblem == "Stop the task before deleting it.")
-        #expect(tasks.tasks.contains(where: { $0.id == "t-capacity" }))
+        let hasCapacityTask: Bool = tasks.tasks.contains { (task: TaskListItem) -> Bool in
+            task.id == "t-capacity"
+        }
+        #expect(hasCapacityTask)
         do {
             try await service.deleteTask(id: "t-verify")
             Issue.record("Active task delete should fail")
@@ -552,7 +615,10 @@ struct WorkTests {
         }
         let finishedDeleted = await tasks.delete(id: "t-done-01")
         #expect(finishedDeleted)
-        #expect(!tasks.tasks.contains(where: { $0.id == "t-done-01" }))
+        let hasDeletedDoneTask: Bool = tasks.tasks.contains { (task: TaskListItem) -> Bool in
+            task.id == "t-done-01"
+        }
+        #expect(!hasDeletedDoneTask)
         do {
             _ = try await service.getTask(id: "t-done-01")
             Issue.record("Deleted task should be missing")
@@ -607,13 +673,24 @@ struct WorkTests {
         #expect(completedRun.first?.summary == "The routine finished.")
         await routines.loadDetail(id: "r-nightly")
         #expect(routines.runs.first?.status == .completed)
-        #expect(routines.routines.first(where: { $0.id == "r-nightly" })?.lastRun?.status == .completed)
+        let nightlyAfterRun: Routine? = routines.routines.first { (routine: Routine) -> Bool in
+            routine.id == "r-nightly"
+        }
+        #expect(nightlyAfterRun?.lastRun?.status == .completed)
 
         let nightly = try await service.getRoutine(id: "r-nightly")
         if let next = nightly.nextRunAt {
             await service.advanceClock(to: next.addingTimeInterval(5))
             let scheduled = try await service.listRoutineRuns(id: "r-nightly", limit: 10)
-            #expect(scheduled.contains(where: { $0.trigger == .scheduled && $0.status != .completed && $0.id != "run-nightly-1" }) || scheduled.first?.trigger == .scheduled)
+            let scheduledContainsNewRun: Bool = scheduled.contains {
+                (run: RoutineRun) -> Bool in
+                run.trigger == .scheduled
+                    && run.status != .completed
+                    && run.id != "run-nightly-1"
+            }
+            let hasScheduledRun: Bool = scheduledContainsNewRun
+                || scheduled.first?.trigger == .scheduled
+            #expect(hasScheduledRun)
             let refreshed = try await service.getRoutine(id: "r-nightly")
             #expect(refreshed.nextRunAt != nil)
             if let oldNext = nightly.nextRunAt, let newNext = refreshed.nextRunAt {
@@ -640,25 +717,41 @@ struct WorkTests {
         let record = try #require(created)
         await runtime.advance(by: 4.5)
         await runtime.reconcileOnForeground()
-        #expect(runtime.activity.cards(inChatId: DemoSeed.mainChatID).contains(where: { $0.id == record.id }))
+        let hasChatCard: Bool = runtime.activity.cards(inChatId: DemoSeed.mainChatID).contains {
+            (task: TaskListItem) -> Bool in
+            task.id == record.id
+        }
+        #expect(hasChatCard)
         let searchBefore = try await runtime.service.search(
             query: "Linked card task",
             types: [.task],
             limit: 20,
             adminToken: nil
         )
-        #expect(searchBefore.results.contains(where: { $0.taskId == record.id }))
+        let hasTaskInSearchBefore: Bool = searchBefore.results.contains {
+            (result: SearchResult) -> Bool in
+            result.taskId == record.id
+        }
+        #expect(hasTaskInSearchBefore)
         let deleted = await runtime.session.tasks.delete(id: record.id)
         #expect(deleted)
         await runtime.syncProjection()
-        #expect(!runtime.activity.cards(inChatId: DemoSeed.mainChatID).contains(where: { $0.id == record.id }))
+        let hasDeletedChatCard: Bool = runtime.activity.cards(inChatId: DemoSeed.mainChatID).contains {
+            (task: TaskListItem) -> Bool in
+            task.id == record.id
+        }
+        #expect(!hasDeletedChatCard)
         let searchAfter = try await runtime.service.search(
             query: "Linked card task",
             types: [.task],
             limit: 20,
             adminToken: nil
         )
-        #expect(!searchAfter.results.contains(where: { $0.taskId == record.id }))
+        let hasTaskInSearchAfter: Bool = searchAfter.results.contains {
+            (result: SearchResult) -> Bool in
+            result.taskId == record.id
+        }
+        #expect(!hasTaskInSearchAfter)
     }
 
     @Test func unknownResultStaysOutOfDone() async throws {

@@ -23,7 +23,10 @@ struct ConnectionTests {
         )
         await connectors.load()
         #expect(connectors.connectors.count == 3)
-        let stock = try #require(connectors.connectors.first(where: { $0.id == "stock-room" }))
+        let stockOptional: Connector? = connectors.connectors.first { (connector: Connector) -> Bool in
+            connector.id == "stock-room"
+        }
+        let stock = try #require(stockOptional)
         #expect(stock.status == .error)
         #expect(stock.lastError == "Connection timed out")
         let refreshed = await connectors.refresh(stock)
@@ -35,7 +38,10 @@ struct ConnectionTests {
         let direct = try await service.refreshConnector(id: "stock-room", adminToken: nil)
         #expect(direct.status == .error)
         #expect(direct.lastError == "Connection timed out")
-        let teamMail = try #require(connectors.connectors.first(where: { $0.id == "team-mail" }))
+        let teamMailOptional: Connector? = connectors.connectors.first { (connector: Connector) -> Bool in
+            connector.id == "team-mail"
+        }
+        let teamMail = try #require(teamMailOptional)
         #expect(connectors.canEdit(teamMail))
         let connected = try await service.refreshConnector(id: "team-mail", adminToken: nil)
         #expect(connected.status == .connected)
@@ -50,7 +56,10 @@ struct ConnectionTests {
             tokenStore: MemoryAdminTokenStore()
         )
         await connectors.load()
-        let config = try #require(connectors.connectors.first(where: { $0.id == "home-notes" }))
+        let configOptional: Connector? = connectors.connectors.first { (connector: Connector) -> Bool in
+            connector.id == "home-notes"
+        }
+        let config = try #require(configOptional)
         #expect(config.source == .config)
         #expect(!connectors.canEdit(config))
         let deniedRename = await connectors.update(
@@ -75,34 +84,33 @@ struct ConnectionTests {
             Issue.record("Config delete should fail")
         } catch is TapsClientError {
         }
-        #expect(
-            DemoConnections.approvalChangeNeedsConfirmation(
-                from: .changes,
-                to: .never
-            )
+        let changesNeedsConfirmation: Bool = DemoConnections.approvalChangeNeedsConfirmation(
+            from: .changes,
+            to: .never
         )
-        #expect(
-            DemoConnections.approvalChangeNeedsConfirmation(
-                from: .always,
-                to: .never
-            )
+        #expect(changesNeedsConfirmation)
+        let alwaysNeedsConfirmation: Bool = DemoConnections.approvalChangeNeedsConfirmation(
+            from: .always,
+            to: .never
         )
-        #expect(
-            !DemoConnections.approvalChangeNeedsConfirmation(
-                from: .never,
-                to: .always
-            )
+        #expect(alwaysNeedsConfirmation)
+        let neverToAlwaysNeedsConfirmation: Bool = DemoConnections.approvalChangeNeedsConfirmation(
+            from: .never,
+            to: .always
         )
-        #expect(
-            !DemoConnections.approvalChangeNeedsConfirmation(
-                from: .changes,
-                to: .always
-            )
+        #expect(!neverToAlwaysNeedsConfirmation)
+        let changesToAlwaysNeedsConfirmation: Bool = DemoConnections.approvalChangeNeedsConfirmation(
+            from: .changes,
+            to: .always
         )
+        #expect(!changesToAlwaysNeedsConfirmation)
         let changed = await connectors.setApproval(id: config.id, mode: .never)
         #expect(changed?.approval == .never)
         #expect(connectors.problem == nil)
-        let team = try #require(connectors.connectors.first(where: { $0.id == "team-mail" }))
+        let teamOptional: Connector? = connectors.connectors.first { (connector: Connector) -> Bool in
+            connector.id == "team-mail"
+        }
+        let team = try #require(teamOptional)
         let updated = await connectors.update(
             team,
             ConnectorPatch(approval: .never)
@@ -240,7 +248,10 @@ struct ConnectionTests {
             tokenStore: MemoryAdminTokenStore()
         )
         await connectors.load()
-        let team = try #require(connectors.connectors.first(where: { $0.id == "team-mail" }))
+        let teamOptional: Connector? = connectors.connectors.first { (connector: Connector) -> Bool in
+            connector.id == "team-mail"
+        }
+        let team = try #require(teamOptional)
         let original = team.headers?.first(where: { $0.name == "Authorization" })?.preview
         #expect(original == "••••a1b2")
         let replaced = await connectors.update(
@@ -257,7 +268,11 @@ struct ConnectionTests {
             update,
             ConnectorPatch(headers: .merge(["Authorization": "ab"]))
         )
-        #expect(short?.headers?.first(where: { $0.name == "Authorization" })?.preview == "••••")
+        let shortPreview: String? = short?.headers?.first {
+            (header: ConnectorKeyPreview) -> Bool in
+            header.name == "Authorization"
+        }?.preview
+        #expect(shortPreview == "••••")
         let removed = await connectors.update(
             update,
             ConnectorPatch(headers: .merge(["Authorization": nil]))
@@ -276,8 +291,16 @@ struct ConnectionTests {
         let files = DemoSamples.files()
         #expect(photos.count == 2)
         #expect(files.count == 1)
-        #expect(photos.allSatisfy { $0.kind == .photo && $0.draft.mimeType == "image/png" })
-        #expect(photos.allSatisfy { $0.draft.data.starts(with: [0x89, 0x50, 0x4E, 0x47]) })
+        let allPhotosArePNG: Bool = photos.allSatisfy {
+            (sample: DemoSampleAttachment) -> Bool in
+            sample.kind == .photo && sample.draft.mimeType == "image/png"
+        }
+        #expect(allPhotosArePNG)
+        let allPhotosHavePNGHeader: Bool = photos.allSatisfy {
+            (sample: DemoSampleAttachment) -> Bool in
+            sample.draft.data.starts(with: [0x89, 0x50, 0x4E, 0x47])
+        }
+        #expect(allPhotosHavePNGHeader)
         #expect(photos[0].draft.data != photos[1].draft.data)
         #expect(files[0].kind == .file)
         #expect(files[0].draft.filename == "backup.txt")
@@ -419,9 +442,18 @@ struct ConnectionTests {
         #expect(photo.available.isEmpty)
         #expect(photo.notPossible.map(\.id) == ["photo-shelf"])
 
-        let stock = try #require(connectors.first(where: { $0.id == "stock-room" }))
-        let team = try #require(connectors.first(where: { $0.id == "team-mail" }))
-        let config = try #require(connectors.first(where: { $0.id == "home-notes" }))
+        let stockOptional: Connector? = connectors.first { (connector: Connector) -> Bool in
+            connector.id == "stock-room"
+        }
+        let stock = try #require(stockOptional)
+        let teamOptional: Connector? = connectors.first { (connector: Connector) -> Bool in
+            connector.id == "team-mail"
+        }
+        let team = try #require(teamOptional)
+        let configOptional: Connector? = connectors.first { (connector: Connector) -> Bool in
+            connector.id == "home-notes"
+        }
+        let config = try #require(configOptional)
         #expect(ConnectorRules.isAttention(stock))
         #expect(!ConnectorRules.isAttention(team))
         #expect(ConnectorRules.statusText(for: stock) == "Connection timed out")
@@ -459,7 +491,15 @@ struct ConnectionTests {
         #expect(runtime.appearance == .dark)
         #expect(runtime.workspace.appearanceChoice == .dark)
         let offers = runtime.workspace.connectorOffers()
-        #expect(offers.contains(where: { $0.available && $0.address != nil }))
-        #expect(offers.contains(where: { !$0.available && $0.preset == nil }))
+        let hasAvailableOfferWithAddress: Bool = offers.contains {
+            (offer: ConnectorOffer) -> Bool in
+            offer.available && offer.address != nil
+        }
+        #expect(hasAvailableOfferWithAddress)
+        let hasUnavailableOfferWithoutPreset: Bool = offers.contains {
+            (offer: ConnectorOffer) -> Bool in
+            !offer.available && offer.preset == nil
+        }
+        #expect(hasUnavailableOfferWithoutPreset)
     }
 }

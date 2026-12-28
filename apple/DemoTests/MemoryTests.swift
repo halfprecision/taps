@@ -37,7 +37,7 @@ struct MemoryTests {
     }
 
     @Test func groupsPathsAndExpiryMatchRules() {
-        #expect(DemoMemoryGroup.allCases == [
+        let expectedGroups: [DemoMemoryGroup] = [
             .rules,
             .profile,
             .world,
@@ -45,8 +45,11 @@ struct MemoryTests {
             .notes,
             .finishedProjects,
             .other,
-        ])
-        #expect(DemoMemoryGroup.allCases.map(\.title) == [
+        ]
+        let groupsMatch: Bool = DemoMemoryGroup.allCases == expectedGroups
+        #expect(groupsMatch)
+        let groupTitles: [String] = DemoMemoryGroup.allCases.map(\.title)
+        let expectedGroupTitles: [String] = [
             "Rules",
             "About you",
             "People, places and things",
@@ -54,7 +57,8 @@ struct MemoryTests {
             "Notes",
             "Finished projects",
             "Other",
-        ])
+        ]
+        #expect(groupTitles == expectedGroupTitles)
         #expect(DemoMemoryGroup.editableCases == [.profile, .rules, .world, .workstreams, .notes])
         #expect(DemoMemoryGroup.from(path: "rules") == .rules)
         #expect(DemoMemoryGroup.from(path: "profile") == .profile)
@@ -88,7 +92,10 @@ struct MemoryTests {
         let trailing = String(repeating: "a", count: 63) + "-tail"
         #expect(DemoMemoryPath.slug(from: trailing) == String(repeating: "a", count: 63))
         #expect(DemoMemoryPath.defaultTitle(from: "  one two three four five six seven  ") == "one two three four five six")
-        #expect(DemoMemoryPath.defaultTitle(from: "line one\nline two\tline three line four line five line six line seven") == "line one line two line three")
+        let longDefaultTitle: String = DemoMemoryPath.defaultTitle(
+            from: "line one\nline two\tline three line four line five line six line seven"
+        )
+        #expect(longDefaultTitle == "line one line two line three")
         #expect(DemoMemoryPath.defaultTitle(from: "   ") == "")
         #expect(DemoMemoryPath.defaultTitle(from: String(repeating: "x", count: 250) + " rest").count == 200)
 
@@ -202,7 +209,11 @@ struct MemoryTests {
         #expect(saved.path == "profile")
         #expect(saved.confidence == .confirmed)
         #expect(saved.provenance.origin == .user)
-        #expect(store.confirmed.contains(where: { $0.id == saved.id }))
+        let hasSavedConfirmed: Bool = store.confirmed.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == saved.id
+        }
+        #expect(hasSavedConfirmed)
         #expect(store.activeForm == nil)
         store.beginNewMemory()
         store.activeForm?.title = "Coffee order"
@@ -269,7 +280,11 @@ struct MemoryTests {
         #expect(store.undoBanner?.actionLabel == "Restore as kept")
         #expect(store.undoBanner?.wasInferred == true)
         #expect(store.toCheck.isEmpty)
-        #expect(store.archived.contains(where: { $0.id == DemoSeed.retentionMemoryID }))
+        let hasArchivedLearned: Bool = store.archived.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID
+        }
+        #expect(hasArchivedLearned)
 
         store.setUndoFocused(true)
         nowBox.value = seed.now.addingTimeInterval(11)
@@ -288,14 +303,24 @@ struct MemoryTests {
             store.undoBanner == nil
         }
         #expect(store.undoBanner == nil)
-        #expect(store.archived.contains(where: { $0.id == DemoSeed.retentionMemoryID }))
+        let hasArchivedAfterTimeout: Bool = store.archived.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID
+        }
+        #expect(hasArchivedAfterTimeout)
 
         let restored = await store.restore(id: DemoSeed.retentionMemoryID)
         #expect(restored)
-        #expect(store.confirmed.contains(where: {
-            $0.id == DemoSeed.retentionMemoryID && $0.confidence == .confirmed
-        }))
-        #expect(!store.archived.contains(where: { $0.id == DemoSeed.retentionMemoryID }))
+        let hasRestoredConfirmed: Bool = store.confirmed.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID && item.confidence == .confirmed
+        }
+        #expect(hasRestoredConfirmed)
+        let hasRestoredArchived: Bool = store.archived.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID
+        }
+        #expect(!hasRestoredArchived)
 
         let archivedKept = await store.archive(id: "mem-project")
         #expect(archivedKept)
@@ -304,7 +329,11 @@ struct MemoryTests {
         let undone = await store.undoArchive()
         #expect(undone)
         #expect(store.undoBanner == nil)
-        #expect(store.confirmed.contains(where: { $0.id == "mem-project" }))
+        let hasProjectConfirmed: Bool = store.confirmed.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == "mem-project"
+        }
+        #expect(hasProjectConfirmed)
         let restoredServerItem = try? await service.memoryGet(id: "mem-project")
         #expect(restoredServerItem?.status == .active)
     }
@@ -397,7 +426,11 @@ struct MemoryTests {
         await lockedRuntime.memoryStore.useSampleAccess()
         #expect(lockedRuntime.memoryStore.loadProblem == nil)
         #expect(lockedRuntime.memoryStore.hasLoaded)
-        #expect(lockedRuntime.memoryStore.toCheck.contains(where: { $0.id == DemoSeed.retentionMemoryID }))
+        let hasLockedCheckMemory: Bool = lockedRuntime.memoryStore.toCheck.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID
+        }
+        #expect(hasLockedCheckMemory)
         #expect(lockedRuntime.memoryStore.memory(id: DemoSeed.retentionMemoryID)?.provenance.sourceQuote != nil)
         let unlockedSearch = try await lockedRuntime.service.search(
             query: "daily",
@@ -405,7 +438,11 @@ struct MemoryTests {
             limit: 20,
             adminToken: nil
         )
-        #expect(unlockedSearch.results.contains(where: { $0.memoryId == DemoSeed.retentionMemoryID }))
+        let hasUnlockedSearchMemory: Bool = unlockedSearch.results.contains {
+            (result: SearchResult) -> Bool in
+            result.memoryId == DemoSeed.retentionMemoryID
+        }
+        #expect(hasUnlockedSearchMemory)
 
         let seed = DemoSeed.make(scenario: .standard, now: TestSupport.defaultNow, calendar: TestSupport.utcCalendar)
         let clock = DemoClock(mode: .manual(startingAt: seed.now))
@@ -455,7 +492,11 @@ struct MemoryTests {
         await archiveStore.loadArchive()
         #expect(archiveStore.hasLoadedArchive)
         #expect(archiveStore.archived.map(\.id) == ["a2", "a5", "a6", "a1"])
-        #expect(!archiveStore.archived.contains(where: { $0.id == "a3" || $0.id == "a4" }))
+        let hasHiddenArchived: Bool = archiveStore.archived.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == "a3" || item.id == "a4"
+        }
+        #expect(!hasHiddenArchived)
 
         let longSeed = DemoSeed.make(scenario: .longText, now: TestSupport.defaultNow, calendar: TestSupport.utcCalendar)
         #expect(longSeed.memories.count == 205)
@@ -476,7 +517,11 @@ struct MemoryTests {
         await TestSupport.waitUntil {
             !longStore.isSearchingRemote && longStore.filteredGroups.flatMap(\.items).contains(where: { $0.id == "m-note-000" })
         }
-        #expect(longStore.filteredGroups.flatMap(\.items).contains(where: { $0.id == "m-note-000" }))
+        let hasOlderNote: Bool = longStore.filteredGroups.flatMap(\.items).contains {
+            (item: MemoryItem) -> Bool in
+            item.id == "m-note-000"
+        }
+        #expect(hasOlderNote)
         #expect(longStore.hasNoSearchResults == false)
         longStore.updateSearchQuery("")
         #expect(longStore.remoteSearchResults.isEmpty)
@@ -543,6 +588,7 @@ struct MemoryTests {
         let file = try #require(exported)
         #expect(file.filename == "taps-memories.json")
         #expect(file.contentTypeIdentifier == "public.json")
-        #expect(String(data: file.data, encoding: .utf8)?.contains("Keep daily copies for 14 days.") == true)
+        let exportedText: String? = String(data: file.data, encoding: .utf8)
+        #expect(exportedText?.contains("Keep daily copies for 14 days.") == true)
     }
 }

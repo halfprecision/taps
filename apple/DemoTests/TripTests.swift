@@ -29,9 +29,11 @@ struct TripTests {
         #expect(runtime.router.selectedTab == .chat)
         #expect(runtime.router.chatPlace == .main)
         #expect(session.mainChat.loadState == .loaded)
-        let yesterdayAnswer = try #require(session.mainChat.transcript.messages.first(where: {
-            $0.id == "m-answer-backup"
-        }))
+        let yesterdayAnswerOptional: Message? = session.mainChat.transcript.messages.first {
+            (message: Message) -> Bool in
+            message.id == "m-answer-backup"
+        }
+        let yesterdayAnswer = try #require(yesterdayAnswerOptional)
         #expect(yesterdayAnswer.role == .assistant)
         #expect(yesterdayAnswer.status == .complete)
         #expect(yesterdayAnswer.text == "All four volumes finished at 02:14. The photo volume grew by 38 GB.")
@@ -77,7 +79,8 @@ struct TripTests {
         let initial = reversed.sample(at: 0.1)
         #expect(initial.position == caught.position)
         #expect(initial.velocity == caught.velocity)
-        #expect(initial.position >= 0 && initial.position <= drawerWidth)
+        #expect(initial.position >= 0)
+        #expect(initial.position <= drawerWidth)
         #expect(LayoutCheck.pageCornerRadius(hasHomeIndicator: true) == 55)
         #expect(session.mainChat.draftText == longDraft)
         let chatAnchorKey = runtime.router.anchorKey(tab: .chat, place: .main)
@@ -85,12 +88,18 @@ struct TripTests {
 
         // 4. Review all facts and approve. Approved. Not done yet. becomes Done.
         await session.approvals.load()
-        let mail = try #require(session.approvals.pending.first(where: { $0.id == DemoSeed.mailApprovalID }))
-        #expect(mail.facts.map(\.value) == [
+        let mailOptional: Approval? = session.approvals.pending.first {
+            (approval: Approval) -> Bool in
+            approval.id == DemoSeed.mailApprovalID
+        }
+        let mail = try #require(mailOptional)
+        let factValues: [String] = mail.facts.map(\.value)
+        let expectedFactValues: [String] = [
             "ops@example.invalid",
             "Nightly backup report",
             "All four volumes finished at 02:14. The photo volume grew by 38 GB.",
-        ])
+        ]
+        #expect(factValues == expectedFactValues)
         let controller = runtime.decisions
         runtime.router.presentSheet(.question(approvalId: mail.id))
         #expect(runtime.router.topSheet == .question(approvalId: mail.id))
@@ -137,11 +146,12 @@ struct TripTests {
             Issue.record("Quick task draft was rejected")
             return
         }
-        let newTask = try #require(await session.tasks.create(
+        let createdTask: TaskRecord? = await session.tasks.create(
             title: quickDraft.title,
             prompt: quickDraft.prompt,
             chatId: session.mainChat.chat?.id
-        ))
+        )
+        let newTask = try #require(createdTask)
         #expect(newTask.item.status == .queued)
         await runtime.advance(by: 4.5)
         await runtime.reconcileOnForeground()
@@ -207,15 +217,21 @@ struct TripTests {
         runtime.router.open(.memory)
         #expect(runtime.router.topSheet == .memory)
         await runtime.workspace.memory.load()
-        #expect(runtime.memoryStore.toCheck.contains(where: { $0.id == DemoSeed.retentionMemoryID }))
+        let hasRetentionToCheck: Bool = runtime.memoryStore.toCheck.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID
+        }
+        #expect(hasRetentionToCheck)
         let notRight = await runtime.memoryStore.archive(id: DemoSeed.retentionMemoryID)
         #expect(notRight)
         #expect(runtime.memoryStore.undoBanner?.actionLabel == "Restore as kept")
         let restored = await runtime.memoryStore.undoArchive()
         #expect(restored)
-        #expect(runtime.memoryStore.confirmed.contains(where: {
-            $0.id == DemoSeed.retentionMemoryID && $0.confidence == .confirmed
-        }))
+        let hasRetentionConfirmed: Bool = runtime.memoryStore.confirmed.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID && item.confidence == .confirmed
+        }
+        #expect(hasRetentionConfirmed)
         #expect(runtime.memoryStore.undoBanner == nil)
         let restoredMemory = try await runtime.service.memoryGet(id: DemoSeed.retentionMemoryID)
         #expect(restoredMemory.confidence == .confirmed)
@@ -270,14 +286,16 @@ struct TripTests {
             )
             #expect(parsed.scenario == scenario)
         }
-        #expect(DemoOptions.parse(
+        let darkArgumentOptions: DemoOptions = DemoOptions.parse(
             arguments: ["-appearance", "dark"],
             storedAppearance: .light
-        ).appearance == .dark)
-        #expect(DemoOptions.parse(
+        )
+        #expect(darkArgumentOptions.appearance == .dark)
+        let missingValueOptions: DemoOptions = DemoOptions.parse(
             arguments: ["-appearance"],
             storedAppearance: .light
-        ).appearance == .light)
+        )
+        #expect(missingValueOptions.appearance == .light)
         defaults.removePersistentDomain(forName: suite)
     }
 
@@ -316,8 +334,16 @@ struct TripTests {
         await runtime.connectors.load()
         #expect(runtime.connectors.listing != nil)
         #expect(runtime.connectors.connectors.count == 3)
-        #expect(runtime.seed.connectorOffers.contains(where: { $0.available }))
-        #expect(runtime.seed.connectorOffers.contains(where: { !$0.available }))
+        let hasAvailableOffer: Bool = runtime.seed.connectorOffers.contains {
+            (offer: DemoConnectorOffer) -> Bool in
+            offer.available
+        }
+        #expect(hasAvailableOffer)
+        let hasUnavailableOffer: Bool = runtime.seed.connectorOffers.contains {
+            (offer: DemoConnectorOffer) -> Bool in
+            !offer.available
+        }
+        #expect(hasUnavailableOffer)
         let catalog = ConnectorRules.organize(
             connectors: runtime.connectors.connectors,
             offers: runtime.workspace.connectorOffers(),
@@ -362,7 +388,11 @@ struct TripTests {
         await startTask.value
         await runtime.syncProjection()
         #expect(runtime.session.mainChat.loadState == .loaded)
-        #expect(runtime.session.mainChat.transcript.messages.contains(where: { $0.id == "m-answer-backup" }))
+        let hasBackupAnswer: Bool = runtime.session.mainChat.transcript.messages.contains {
+            (message: Message) -> Bool in
+            message.id == "m-answer-backup"
+        }
+        #expect(hasBackupAnswer)
         runtime.session.mainChat.draftText = "Check last night's backup"
         runtime.session.mainChat.send()
         await TestSupport.waitUntil {
@@ -375,7 +405,11 @@ struct TripTests {
                 $0.role == .assistant && $0.status == .streaming
             })
         }
-        let partial = try #require(runtime.session.mainChat.transcript.messages.last(where: { $0.role == .assistant }))
+        let partialOptional: Message? = runtime.session.mainChat.transcript.messages.last {
+            (message: Message) -> Bool in
+            message.role == .assistant
+        }
+        let partial = try #require(partialOptional)
         #expect(partial.status == .streaming)
         #expect(partial.text.isEmpty)
         #expect(ThinkingPresentation.text(step: nil, elapsed: 7.5) == "Thinking · 7 s")
@@ -388,7 +422,11 @@ struct TripTests {
             }
             return !last.text.isEmpty
         }
-        let streamed = try #require(runtime.session.mainChat.transcript.messages.last(where: { $0.role == .assistant }))
+        let streamedOptional: Message? = runtime.session.mainChat.transcript.messages.last {
+            (message: Message) -> Bool in
+            message.role == .assistant
+        }
+        let streamed = try #require(streamedOptional)
         #expect(!streamed.text.isEmpty)
         #expect(DemoStories.backupText.hasPrefix(streamed.text))
 
@@ -410,8 +448,12 @@ struct TripTests {
         await service.advanceClock(by: 2)
         try await service.cancelTurn(id: turnBefore)
         let beforePage = try await service.messages(chatId: seed.mainChat.id, limit: 5, before: nil)
-        #expect(beforePage.messages.last(where: { $0.role == .assistant })?.status == .aborted)
-        #expect(beforePage.messages.last(where: { $0.role == .assistant })?.text.isEmpty == true)
+        let beforeAssistant: Message? = beforePage.messages.last {
+            (message: Message) -> Bool in
+            message.role == .assistant
+        }
+        #expect(beforeAssistant?.status == .aborted)
+        #expect(beforeAssistant?.text.isEmpty == true)
 
         let afterStream = try await service.sendMessage(
             chatId: seed.mainChat.id,
@@ -426,14 +468,22 @@ struct TripTests {
         }
         await service.advanceClock(by: 8.2)
         let afterPage = try await service.messages(chatId: seed.mainChat.id, limit: 5, before: nil)
-        let partialAfter = try #require(afterPage.messages.last(where: { $0.role == .assistant }))
+        let partialAfterOptional: Message? = afterPage.messages.last {
+            (message: Message) -> Bool in
+            message.role == .assistant
+        }
+        let partialAfter = try #require(partialAfterOptional)
         #expect(partialAfter.status == .streaming)
         #expect(!partialAfter.text.isEmpty)
         #expect(DemoStories.backupText.hasPrefix(partialAfter.text))
         #expect(turnAfter != turnBefore)
         try await service.cancelTurn(id: turnAfter)
         let stoppedPage = try await service.messages(chatId: seed.mainChat.id, limit: 5, before: nil)
-        let stoppedAssistant = try #require(stoppedPage.messages.last(where: { $0.role == .assistant }))
+        let stoppedAssistantOptional: Message? = stoppedPage.messages.last {
+            (message: Message) -> Bool in
+            message.role == .assistant
+        }
+        let stoppedAssistant = try #require(stoppedAssistantOptional)
         #expect(stoppedAssistant.status == .aborted)
         #expect(stoppedAssistant.text == partialAfter.text)
     }
@@ -526,9 +576,11 @@ struct TripTests {
         #expect(keptPage.item.version == 5)
 
         await runtime.session.approvals.load()
-        let mail = try #require(runtime.session.approvals.pending.first(where: {
-            $0.id == DemoSeed.mailApprovalID
-        }))
+        let mailOptional: Approval? = runtime.session.approvals.pending.first {
+            (approval: Approval) -> Bool in
+            approval.id == DemoSeed.mailApprovalID
+        }
+        let mail = try #require(mailOptional)
         let controller = runtime.decisions
         let task = Task { @MainActor in
             await controller.submit(mail, approve: true)
@@ -566,9 +618,11 @@ struct TripTests {
         )
         await runtime.start()
         await runtime.session.approvals.load()
-        let mail = try #require(runtime.session.approvals.pending.first(where: {
-            $0.id == DemoSeed.mailApprovalID
-        }))
+        let mailOptional: Approval? = runtime.session.approvals.pending.first {
+            (approval: Approval) -> Bool in
+            approval.id == DemoSeed.mailApprovalID
+        }
+        let mail = try #require(mailOptional)
         #expect(mail.createdAt == mail.expiresAt.addingTimeInterval(-24 * 60 * 60))
         #expect(abs(mail.expiresAt.timeIntervalSince(TestSupport.defaultNow) - 3) < 0.001)
         await runtime.advance(by: 3.2)
@@ -582,7 +636,11 @@ struct TripTests {
         let submit = await controller.submit(expiredApproval, approve: true)
         #expect(submit == .expired)
         await runtime.session.approvals.load()
-        #expect(!runtime.session.approvals.pending.contains(where: { $0.id == mail.id }))
+        let hasExpiredPendingApproval: Bool = runtime.session.approvals.pending.contains {
+            (approval: Approval) -> Bool in
+            approval.id == mail.id
+        }
+        #expect(!hasExpiredPendingApproval)
         await runtime.session.tasks.load()
         #expect(runtime.session.tasks.task(id: DemoSeed.reportTaskID)?.status == .canceled)
         let canceledTask = try await runtime.service.getTask(id: DemoSeed.reportTaskID)
@@ -635,7 +693,10 @@ struct TripTests {
             status: .pending,
             limit: 20
         )
-        #expect(!pending.contains(where: { $0.id == DemoSeed.mailApprovalID }))
+        let hasPendingMailApproval: Bool = pending.contains { (approval: Approval) -> Bool in
+            approval.id == DemoSeed.mailApprovalID
+        }
+        #expect(!hasPendingMailApproval)
         let search = try await runtime.service.search(
             query: "Report sent",
             types: [.task],
@@ -702,14 +763,22 @@ struct TripTests {
         #expect(runtime.memoryStore.loadProblem == nil)
         #expect(!runtime.memoryStore.needsSampleAccess)
         #expect(runtime.memoryStore.hasLoaded)
-        #expect(runtime.memoryStore.toCheck.contains(where: { $0.id == DemoSeed.retentionMemoryID }))
+        let hasVisibleCheckMemory: Bool = runtime.memoryStore.toCheck.contains {
+            (item: MemoryItem) -> Bool in
+            item.id == DemoSeed.retentionMemoryID
+        }
+        #expect(hasVisibleCheckMemory)
         let visible = try await runtime.service.search(
             query: "daily",
             types: [.memory],
             limit: 20,
             adminToken: nil
         )
-        #expect(visible.results.contains(where: { $0.memoryId == DemoSeed.retentionMemoryID }))
+        let hasVisibleSearchMemory: Bool = visible.results.contains {
+            (result: SearchResult) -> Bool in
+            result.memoryId == DemoSeed.retentionMemoryID
+        }
+        #expect(hasVisibleSearchMemory)
     }
 
     @Test func scenarioLongTextHasLongTitlesRTLDraftChoicesFactsAndMemories() async throws {
@@ -723,9 +792,11 @@ struct TripTests {
         #expect(runtime.session.mainChat.draftText.split(separator: "\n").count == 40)
         let sideTitle = try #require(runtime.session.sideChats.first?.title)
         #expect(sideTitle.count > 40)
-        #expect(runtime.session.mainChat.transcript.messages.contains(where: {
-            $0.text.contains("يرجى التحقق")
-        }))
+        let hasArabicMessage: Bool = runtime.session.mainChat.transcript.messages.contains {
+            (message: Message) -> Bool in
+            message.text.contains("يرجى التحقق")
+        }
+        #expect(hasArabicMessage)
         #expect(runtime.seed.memories.count == 205)
         #expect(DemoSamples.oversizedFile().data.count > AttachmentDraft.maxBytes)
         runtime.session.mainChat.draftText = DemoStories.chooseRetentionPrompt
@@ -740,8 +811,16 @@ struct TripTests {
             status: .pending,
             limit: 20
         )
-        let retention = try #require(afterRetention.first(where: { $0.kind == .choice }))
-        #expect(runtime.session.approvals.pending.contains(where: { $0.id == retention.id }))
+        let retentionOptional: Approval? = afterRetention.first {
+            (approval: Approval) -> Bool in
+            approval.kind == .choice
+        }
+        let retention = try #require(retentionOptional)
+        let hasRetentionPending: Bool = runtime.session.approvals.pending.contains {
+            (approval: Approval) -> Bool in
+            approval.id == retention.id
+        }
+        #expect(hasRetentionPending)
         #expect(retention.options.count == 6)
         #expect(retention.recommendedOptionId == DemoStories.retentionRecommendedID)
         #expect(retention.selectedOptionId == nil)
@@ -756,10 +835,17 @@ struct TripTests {
             status: .pending,
             limit: 20
         )
-        let report = try #require(afterReport.first(where: { $0.kind == .action && $0.factsCut }))
+        let reportOptional: Approval? = afterReport.first { (approval: Approval) -> Bool in
+            approval.kind == .action && approval.factsCut
+        }
+        let report = try #require(reportOptional)
         let fullFacts = try await runtime.service.fullFacts(id: report.id)
         #expect(fullFacts.count == 3)
-        let body = try #require(fullFacts.first(where: { $0.label == "Body" })?.value)
+        let bodyFactOptional: ApprovalFact? = fullFacts.first { (fact: ApprovalFact) -> Bool in
+            fact.label == "Body"
+        }
+        let bodyValueOptional: String? = bodyFactOptional?.value
+        let body = try #require(bodyValueOptional)
         #expect(body.count > 100)
         #expect(body.contains("Überblick"))
         #expect(body.contains("تفاصيل"))
@@ -769,7 +855,10 @@ struct TripTests {
             limit: 20,
             adminToken: nil
         )
-        #expect(older.results.contains(where: { $0.memoryId == "m-note-000" }))
+        let hasOlderNote: Bool = older.results.contains { (result: SearchResult) -> Bool in
+            result.memoryId == "m-note-000"
+        }
+        #expect(hasOlderNote)
     }
 
     @Test func resetWhilePendingLeavesNoStaleMutations() async throws {
@@ -800,7 +889,10 @@ struct TripTests {
         }
         await runtime.advance(by: 0.21)
         let oldTasksBefore = try await oldService.listTasks(botId: DemoSeed.botID, status: nil, limit: 200)
-        #expect(oldTasksBefore.contains(where: { $0.id == "t-new-1" }))
+        let hasOldNewTask: Bool = oldTasksBefore.contains { (task: TaskListItem) -> Bool in
+            task.id == "t-new-1"
+        }
+        #expect(hasOldNewTask)
 
         await runtime.reset(to: .standard)
         #expect(runtime.generation == oldGeneration + 1)
@@ -823,9 +915,15 @@ struct TripTests {
         #expect(runtime.feedbackCount == 0)
         #expect(runtime.session.mainChat.draftText.isEmpty)
         let newMessages = runtime.session.mainChat.transcript.messages
-        #expect(!newMessages.contains(where: { $0.text == "Compare storage while resetting" }))
+        let hasResetDraftMessage: Bool = newMessages.contains { (message: Message) -> Bool in
+            message.text == "Compare storage while resetting"
+        }
+        #expect(!hasResetDraftMessage)
         let newTasksBefore = try await runtime.service.listTasks(botId: DemoSeed.botID, status: nil, limit: 200)
-        #expect(!newTasksBefore.contains(where: { $0.id == "t-new-1" }))
+        let hasResetTask: Bool = newTasksBefore.contains { (task: TaskListItem) -> Bool in
+            task.id == "t-new-1"
+        }
+        #expect(!hasResetTask)
         #expect(runtime.appearance == .dark)
         await oldClock.advance(to: TestSupport.defaultNow.addingTimeInterval(20))
         for _ in 0..<30 {
@@ -835,9 +933,11 @@ struct TripTests {
         let newTasksAfter = try await runtime.service.listTasks(botId: DemoSeed.botID, status: nil, limit: 200)
         #expect(newTasksAfter.map(\.id).sorted() == newTasksBefore.map(\.id).sorted())
         #expect(runtime.session.mainChat.transcript.messages.count == newMessages.count)
-        #expect(!runtime.session.mainChat.transcript.messages.contains(where: {
-            $0.text == "Compare storage while resetting"
-        }))
+        let hasResetMessageAfterSync: Bool = runtime.session.mainChat.transcript.messages.contains {
+            (message: Message) -> Bool in
+            message.text == "Compare storage while resetting"
+        }
+        #expect(!hasResetMessageAfterSync)
         #expect(runtime.generation == oldGeneration + 1)
     }
 

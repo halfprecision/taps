@@ -93,12 +93,13 @@ struct StreamTests {
                 break
             }
         }
-        #expect(events.contains { event in
+        let containsTurnCompleted: Bool = events.contains { (event: TurnEvent) -> Bool in
             if case .turnCompleted(let id) = event {
                 return id == turnId
             }
             return false
-        })
+        }
+        #expect(containsTurnCompleted)
         let page = try await service.messages(chatId: seed.mainChat.id, limit: 5, before: nil)
         guard let assistant = page.messages.last(where: { $0.role == .assistant }) else {
             Issue.record("Missing assistant message")
@@ -250,7 +251,10 @@ struct StreamTests {
         }
         #expect(model.transcript.messages.isEmpty)
         let page = try await service.messages(chatId: seed.mainChat.id, limit: 5, before: nil)
-        #expect(page.messages.contains { $0.text == "Keep this draft" } == false)
+        let pageHasDraftMessage: Bool = page.messages.contains { (message: Message) -> Bool in
+            message.text == "Keep this draft"
+        }
+        #expect(pageHasDraftMessage == false)
     }
 
     @Test func timelineMergesAndFollowsWithinThreshold() {

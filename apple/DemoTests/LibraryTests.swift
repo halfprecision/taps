@@ -25,7 +25,10 @@ struct LibraryTests {
         let createdRecord = try #require(created)
         #expect(createdRecord.item.version == 1)
         #expect(createdRecord.item.contentType == .markdown)
-        #expect(library.items.contains(where: { $0.id == createdRecord.id }))
+        let hasCreatedPage: Bool = library.items.contains { (item: PageListItem) -> Bool in
+            item.id == createdRecord.id
+        }
+        #expect(hasCreatedPage)
         await library.loadDetail(id: createdRecord.id)
         let editor = PageEditor(pageLibrary: library)
         let record = try #require(library.detail)
@@ -146,7 +149,10 @@ struct LibraryTests {
         #expect(before.count == 3)
         let deleted = await library.delete(id: "p-handover")
         #expect(deleted)
-        #expect(!library.items.contains(where: { $0.id == "p-handover" }))
+        let hasHandover: Bool = library.items.contains { (item: PageListItem) -> Bool in
+            item.id == "p-handover"
+        }
+        #expect(!hasHandover)
         do {
             _ = try await service.getPage(id: "p-handover")
             Issue.record("Deleted page should be missing")
@@ -169,7 +175,10 @@ struct LibraryTests {
         } catch is TapsClientError {
         }
         let remaining = try await service.listPages(botId: seed.bot.id, chatId: nil, query: nil, limit: nil)
-        #expect(!remaining.contains(where: { $0.id == "p-handover" }))
+        let remainingHasHandover: Bool = remaining.contains { (item: PageListItem) -> Bool in
+            item.id == "p-handover"
+        }
+        #expect(!remainingHasHandover)
     }
 
     @Test func sourceJumpAfterOlderFetchAndReturn() async throws {
@@ -183,12 +192,17 @@ struct LibraryTests {
         )
         await runtime.start()
         #expect(runtime.session.mainChat.transcript.messages.count == 50)
-        #expect(!runtime.session.mainChat.transcript.messages.contains(where: {
-            $0.id == DemoSeed.sourceMessageID
-        }))
+        let hasSourceBeforeOlder: Bool = runtime.session.mainChat.transcript.messages.contains {
+            (message: Message) -> Bool in
+            message.id == DemoSeed.sourceMessageID
+        }
+        #expect(!hasSourceBeforeOlder)
         await runtime.session.mainChat.loadOlder()
         let all = runtime.session.mainChat.transcript.messages
-        let source = try #require(all.first(where: { $0.id == DemoSeed.sourceMessageID }))
+        let sourceMessage: Message? = all.first { (message: Message) -> Bool in
+            message.id == DemoSeed.sourceMessageID
+        }
+        let source = try #require(sourceMessage)
         #expect(source.text == "Keep daily copies for 14 days.")
         #expect(all.count > 55)
         #expect(runtime.session.mainChat.transcript.nextBefore == nil)
@@ -246,10 +260,22 @@ struct LibraryTests {
             }
         }
         #expect(ranks == ranks.sorted())
-        #expect(response.results.contains(where: { $0.type == .chat && $0.chatId == DemoSeed.storageChatID }))
-        #expect(response.results.contains(where: { $0.type == .task && $0.taskId != nil }))
-        #expect(response.results.contains(where: { $0.type == .page && $0.pageId == "p-storage" }))
-        #expect(response.results.contains(where: { $0.type == .memory && $0.memoryId == "mem-project" }))
+        let hasStorageChat: Bool = response.results.contains { (result: SearchResult) -> Bool in
+            result.type == .chat && result.chatId == DemoSeed.storageChatID
+        }
+        #expect(hasStorageChat)
+        let hasTaskResult: Bool = response.results.contains { (result: SearchResult) -> Bool in
+            result.type == .task && result.taskId != nil
+        }
+        #expect(hasTaskResult)
+        let hasStoragePage: Bool = response.results.contains { (result: SearchResult) -> Bool in
+            result.type == .page && result.pageId == "p-storage"
+        }
+        #expect(hasStoragePage)
+        let hasProjectMemory: Bool = response.results.contains { (result: SearchResult) -> Bool in
+            result.type == .memory && result.memoryId == "mem-project"
+        }
+        #expect(hasProjectMemory)
         let pagesOnly = try await service.search(
             query: "storage",
             types: [.page],
@@ -257,7 +283,11 @@ struct LibraryTests {
             adminToken: nil
         )
         #expect(!pagesOnly.results.isEmpty)
-        #expect(pagesOnly.results.allSatisfy { $0.type == .page })
+        let pagesOnlyHasPages: Bool = pagesOnly.results.allSatisfy {
+            (result: SearchResult) -> Bool in
+            result.type == .page
+        }
+        #expect(pagesOnlyHasPages)
         let limited = try await service.search(
             query: "storage",
             types: nil,
@@ -307,7 +337,11 @@ struct LibraryTests {
             limit: nil,
             adminToken: nil
         )
-        #expect(!afterDelete.results.contains(where: { $0.pageId == "p-storage" }))
+        let hasDeletedStoragePage: Bool = afterDelete.results.contains {
+            (result: SearchResult) -> Bool in
+            result.pageId == "p-storage"
+        }
+        #expect(!hasDeletedStoragePage)
         _ = seed
     }
 
@@ -348,8 +382,17 @@ struct LibraryTests {
         #expect(search.query == "photo")
         if case .loaded(let results) = search.phase {
             #expect(!results.isEmpty)
-            #expect(!results.contains(where: { $0.type == .chat && $0.title == "Storage renewal" }))
-            #expect(results.contains(where: { $0.snippet.contains("photo") || $0.title.contains("photo") || $0.snippet.lowercased().contains("photo") }))
+            let hasStaleStorageChat: Bool = results.contains {
+                (result: SearchResult) -> Bool in
+                result.type == .chat && result.title == "Storage renewal"
+            }
+            #expect(!hasStaleStorageChat)
+            let hasPhotoResult: Bool = results.contains { (result: SearchResult) -> Bool in
+                result.snippet.contains("photo")
+                    || result.title.contains("photo")
+                    || result.snippet.lowercased().contains("photo")
+            }
+            #expect(hasPhotoResult)
         } else {
             Issue.record("Expected loaded photo results")
         }
@@ -423,17 +466,36 @@ struct LibraryTests {
         #expect(groups[0].pages.map(\.id) == ["today"])
         #expect(groups[1].pages.map(\.id) == ["week"])
         #expect(groups[2].pages.map(\.id) == ["old"])
-        #expect(PageListSections.editedText(for: now, now: now, calendar: calendar, locale: locale) == "Edited today")
-        #expect(PageListSections.editedText(for: yesterday, now: now, calendar: calendar, locale: locale) == "Edited yesterday")
-        #expect(
-            PageListSections.editedText(for: earlier, now: now, calendar: calendar, locale: locale)
-                .hasPrefix("Edited on ")
+        let editedTodayText: String = PageListSections.editedText(
+            for: now,
+            now: now,
+            calendar: calendar,
+            locale: locale
         )
+        #expect(editedTodayText == "Edited today")
+        let editedYesterdayText: String = PageListSections.editedText(
+            for: yesterday,
+            now: now,
+            calendar: calendar,
+            locale: locale
+        )
+        #expect(editedYesterdayText == "Edited yesterday")
+        let editedEarlierText: String = PageListSections.editedText(
+            for: earlier,
+            now: now,
+            calendar: calendar,
+            locale: locale
+        )
+        let editedEarlierHasPrefix: Bool = editedEarlierText.hasPrefix("Edited on ")
+        #expect(editedEarlierHasPrefix)
         #expect(!PageListSections.timeText(for: now, now: now, calendar: calendar, locale: locale).isEmpty)
-        #expect(
-            PageListSections.timeText(for: yesterday, now: now, calendar: calendar, locale: locale)
-                == "Yesterday"
+        let yesterdayTimeText: String = PageListSections.timeText(
+            for: yesterday,
+            now: now,
+            calendar: calendar,
+            locale: locale
         )
+        #expect(yesterdayTimeText == "Yesterday")
     }
 
     @Test func searchSectionsUseRequestedOrderAndTitles() {
@@ -478,9 +540,11 @@ struct LibraryTests {
         router.finishSheetDismissal()
         #expect(router.selectedTab == .chat)
         #expect(router.chatPlace == .main)
-        #expect(
-            router.pendingMessageJump
-                == PendingMessageJump(chatId: "c-main", messageId: "m-old")
+        let pendingJump: PendingMessageJump? = router.pendingMessageJump
+        let expectedJump = PendingMessageJump(
+            chatId: "c-main",
+            messageId: "m-old"
         )
+        #expect(pendingJump == expectedJump)
     }
 }
