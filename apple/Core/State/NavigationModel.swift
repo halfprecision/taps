@@ -38,6 +38,8 @@ public final class NavigationModel {
     public var openTaskId: String?
     public var openPageId: String?
     public var isAddingConnector: Bool = false
+    public var isShowingMemory: Bool = false
+    public var openMemoryId: String?
     public var showingAllRoutines: Bool = false
     public var openRoutineId: String?
     public var taskReturnRoutineId: String?
@@ -118,6 +120,18 @@ public final class NavigationModel {
         }
     }
 
+    public func openMemory(id: String? = nil) {
+        leave { [weak self] in
+            self?.openMemoryNow(id: id)
+        }
+    }
+
+    public func closeMemory() {
+        leave { [weak self] in
+            self?.closeMemoryNow()
+        }
+    }
+
     public func confirmLeave() {
         let action = pendingLeave
         pendingLeave = nil
@@ -178,6 +192,8 @@ public final class NavigationModel {
         overlay = nil
         openTaskId = nil
         openPageId = nil
+        isShowingMemory = false
+        openMemoryId = nil
         targetMessageId = nil
         isAddingConnector = false
         clearRoutineNavigation()
@@ -196,6 +212,8 @@ public final class NavigationModel {
     private func selectNow(_ section: AppSection) {
         let changed = self.section != section
         isAddingConnector = false
+        isShowingMemory = false
+        openMemoryId = nil
         isSidebarOpen = false
         openTaskId = nil
         openPageId = nil
@@ -224,6 +242,8 @@ public final class NavigationModel {
     private func openMainChatNow(messageId: String?) {
         cancelTabLabel()
         isAddingConnector = false
+        isShowingMemory = false
+        openMemoryId = nil
         section = .chat
         chatPlace = .main
         isSidebarOpen = false
@@ -237,6 +257,8 @@ public final class NavigationModel {
     private func openSideChatNow(id: String, messageId: String?) {
         cancelTabLabel()
         isAddingConnector = false
+        isShowingMemory = false
+        openMemoryId = nil
         section = .chat
         chatPlace = .side(id)
         isSidebarOpen = false
@@ -250,6 +272,8 @@ public final class NavigationModel {
     private func openDraftNow() {
         cancelTabLabel()
         isAddingConnector = false
+        isShowingMemory = false
+        openMemoryId = nil
         section = .chat
         chatPlace = .draft
         isSidebarOpen = false
@@ -264,6 +288,8 @@ public final class NavigationModel {
         cancelTabLabel()
         isAddingConnector = false
         clearRoutineNavigation()
+        isShowingMemory = false
+        openMemoryId = nil
         section = .pages
         isSidebarOpen = false
         overlay = nil
@@ -279,6 +305,8 @@ public final class NavigationModel {
         section = .tasks
         openTaskId = id
         openPageId = nil
+        isShowingMemory = false
+        openMemoryId = nil
         targetMessageId = nil
         isSidebarOpen = false
         overlay = nil
@@ -287,6 +315,25 @@ public final class NavigationModel {
     private func closePageNow() {
         cancelTabLabel()
         openPageId = nil
+    }
+
+    private func openMemoryNow(id: String?) {
+        cancelTabLabel()
+        isAddingConnector = false
+        clearRoutineNavigation()
+        overlay = nil
+        isSidebarOpen = false
+        openTaskId = nil
+        openPageId = nil
+        targetMessageId = nil
+        isShowingMemory = true
+        openMemoryId = id
+    }
+
+    private func closeMemoryNow() {
+        cancelTabLabel()
+        isShowingMemory = false
+        openMemoryId = nil
     }
 
     private func clearRoutineNavigation() {

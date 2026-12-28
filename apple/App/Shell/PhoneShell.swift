@@ -161,10 +161,17 @@ struct PhoneShell: View {
                 if navigation.overlay == .settings && device == .pad {
                     SettingsCardOverlay(app: app)
                 }
+                if navigation.isShowingMemory && device == .pad {
+                    MemoryCardOverlay(app: app, session: session)
+                }
             }
             .modifier(sidebarPanModifier(width: panelWidth))
-            .sheet(isPresented: settingsSheetBinding) {
-                PhoneSettingsSheet(app: app)
+            .sheet(isPresented: phoneSheetBinding) {
+                if app.navigation.isShowingMemory {
+                    MemoryPhoneSheet(app: app, session: session)
+                } else {
+                    PhoneSettingsSheet(app: app)
+                }
             }
         }
     }
@@ -299,13 +306,19 @@ struct PhoneShell: View {
     }
     #endif
 
-    private var settingsSheetBinding: Binding<Bool> {
+    private var phoneSheetBinding: Binding<Bool> {
         Binding(
             get: {
-                device == .phone && app.navigation.overlay == .settings
+                device == .phone
+                    && (app.navigation.overlay == .settings || app.navigation.isShowingMemory)
             },
             set: { isPresented in
-                if !isPresented, app.navigation.overlay == .settings {
+                guard !isPresented else {
+                    return
+                }
+                if app.navigation.isShowingMemory {
+                    app.navigation.closeMemory()
+                } else if app.navigation.overlay == .settings {
                     app.navigation.closeOverlay()
                 }
             }

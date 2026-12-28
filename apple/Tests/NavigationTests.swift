@@ -519,4 +519,108 @@ struct NavigationModelTests {
         #expect(navigation.tabScrubProgress == nil)
         #expect(navigation.activeTabProgress == 0)
     }
+
+    @Test func memoryNavigationOpenCloseAndClearsOnOtherNavigation() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.openTaskId = "t1"
+        navigation.openPageId = "p1"
+        navigation.targetMessageId = "msg"
+        navigation.isAddingConnector = true
+        navigation.showingAllRoutines = true
+        navigation.openRoutineId = "r1"
+        navigation.taskSheetMode = .new
+        navigation.isSidebarOpen = true
+        navigation.openSettings()
+
+        navigation.openMemory()
+        #expect(navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+        #expect(navigation.overlay == nil)
+        #expect(!navigation.isSidebarOpen)
+        #expect(navigation.openTaskId == nil)
+        #expect(navigation.openPageId == nil)
+        #expect(navigation.targetMessageId == nil)
+        #expect(!navigation.isAddingConnector)
+        #expect(!navigation.showingAllRoutines)
+        #expect(navigation.openRoutineId == nil)
+        #expect(navigation.taskSheetMode == nil)
+
+        navigation.openMemory(id: "m1")
+        #expect(navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == "m1")
+        navigation.closeMemory()
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+
+        navigation.openMemory(id: "m1")
+        navigation.select(.tasks)
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+        #expect(navigation.section == .tasks)
+
+        navigation.openMemory(id: "m1")
+        navigation.openMainChat()
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+
+        navigation.openMemory(id: "m1")
+        navigation.openSideChat(id: "side-1")
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+
+        navigation.openMemory(id: "m1")
+        navigation.openDraft()
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+
+        navigation.openMemory(id: "m1")
+        navigation.openPage(id: "p1")
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+
+        navigation.openMemory(id: "m1")
+        navigation.openTask(id: "t1")
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+
+        navigation.openMemory(id: "m1")
+        navigation.reset()
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+    }
+
+    @Test func memoryNavigationRespectsTheLeaveGuard() {
+        let navigation = NavigationModel(pause: { _ in })
+        navigation.openMemory()
+        #expect(navigation.isShowingMemory)
+        navigation.hasUnsavedEdits = { true }
+
+        navigation.closeMemory()
+        #expect(navigation.isShowingMemory)
+        #expect(navigation.isConfirmingLeave)
+        navigation.cancelLeave()
+        #expect(navigation.isShowingMemory)
+        #expect(!navigation.isConfirmingLeave)
+
+        navigation.openMemory(id: "m1")
+        #expect(navigation.isConfirmingLeave)
+        #expect(navigation.openMemoryId == nil)
+        navigation.confirmLeave()
+        #expect(navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == "m1")
+        #expect(!navigation.isConfirmingLeave)
+
+        navigation.select(.chat)
+        #expect(navigation.isShowingMemory)
+        #expect(navigation.isConfirmingLeave)
+        navigation.confirmLeave()
+        #expect(!navigation.isShowingMemory)
+        #expect(navigation.openMemoryId == nil)
+        #expect(navigation.section == .chat)
+    }
+
+    @Test func appSectionStillHasFourCases() {
+        #expect(AppSection.allCases.count == 4)
+        #expect(AppSection.allCases == [.chat, .tasks, .pages, .connectors])
+    }
 }

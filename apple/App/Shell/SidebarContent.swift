@@ -13,8 +13,6 @@ struct SidebarContent: View {
     let topPadding: CGFloat
     let onNavigate: () -> Void
 
-    @State private var selectedMemory: SearchResult?
-
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -29,7 +27,8 @@ struct SidebarContent: View {
                     } else {
                         if showsSections {
                             ForEach(AppSection.allCases) { section in
-                                let selected = app.navigation.section == section
+                                let selected = !app.navigation.isShowingMemory
+                                    && app.navigation.section == section
                                 rowButton(
                                     title: section.title,
                                     symbol: sectionSymbolName(for: section, selected: selected),
@@ -41,12 +40,23 @@ struct SidebarContent: View {
                                     onNavigate()
                                 }
                             }
+                            rowButton(
+                                title: "Memory",
+                                symbol: app.navigation.isShowingMemory ? "brain.fill" : "brain",
+                                selected: app.navigation.isShowingMemory,
+                                showsDot: false,
+                                shortcut: showsShortcuts ? "5" : nil
+                            ) {
+                                app.navigation.openMemory()
+                                onNavigate()
+                            }
                         } else if showsMainRows {
                             rowButton(
                                 title: "Main chat",
                                 symbol: "bubble.left",
                                 selected: app.navigation.section == .chat
-                                    && app.navigation.chatPlace == .main,
+                                    && app.navigation.chatPlace == .main
+                                    && !app.navigation.isShowingMemory,
                                 large: isPhoneLayout
                             ) {
                                 app.navigation.openMainChat()
@@ -64,6 +74,16 @@ struct SidebarContent: View {
                                     onNavigate()
                                 }
                             }
+                            rowButton(
+                                title: "Memory",
+                                symbol: "brain",
+                                selected: app.navigation.isShowingMemory,
+                                showsDot: false,
+                                large: isPhoneLayout
+                            ) {
+                                app.navigation.openMemory()
+                                onNavigate()
+                            }
                         }
                         recentSection
                     }
@@ -76,9 +96,6 @@ struct SidebarContent: View {
         .padding(.top, topPadding)
         .padding(.bottom, 16)
         .frame(maxHeight: .infinity, alignment: .top)
-        .sheet(item: $selectedMemory) { memory in
-            MemoryPreviewSheet(memory: memory, app: app)
-        }
     }
 
     private var isSearching: Bool {
@@ -134,18 +151,13 @@ struct SidebarContent: View {
     }
 
     private func handleResult(_ result: SearchResult) {
-        let mainChatId = session.assistant.mainChat.id
         if result.type == .memory {
-            SearchNavigation.dispatch(
-                result: result,
-                navigation: app.navigation,
-                mainChatId: mainChatId,
-                onShowMemory: { memory in
-                    selectedMemory = memory
-                }
-            )
+            app.navigation.openMemory(id: result.memoryId ?? result.id)
+            session.search.clear()
+            onNavigate()
             return
         }
+        let mainChatId = session.assistant.mainChat.id
         SearchNavigation.dispatch(
             result: result,
             navigation: app.navigation,

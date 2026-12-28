@@ -59,6 +59,41 @@ public protocol TapsService: AssistantService {
     func deleteRoutine(id: String) async throws
     func runRoutine(id: String) async throws -> TaskRecord
     func listRoutineRuns(id: String, limit: Int?) async throws -> [RoutineRun]
+    func listMemories(
+        botId: String?,
+        scope: String?,
+        status: MemoryStatus?,
+        confidence: MemoryConfidence?,
+        path: String?,
+        query: String?,
+        includeExpired: Bool?,
+        limit: Int?,
+        adminToken: String?
+    ) async throws -> [MemoryRecord]
+    func getMemory(id: String, botId: String?, adminToken: String?) async throws -> MemoryRecord
+    func createMemory(_ memory: MemoryCreate, adminToken: String?) async throws -> MemoryRecord
+    func updateMemory(
+        id: String,
+        botId: String?,
+        _ patch: MemoryPatch,
+        adminToken: String?
+    ) async throws -> MemoryRecord
+    func confirmMemory(id: String, botId: String?, adminToken: String?) async throws -> MemoryRecord
+    func archiveMemory(id: String, botId: String?, adminToken: String?) async throws -> MemoryRecord
+    func restoreMemory(id: String, botId: String?, adminToken: String?) async throws -> MemoryRecord
+    func deleteMemory(id: String, botId: String?, adminToken: String?) async throws
+    func memorySettings(botId: String?, adminToken: String?) async throws -> MemorySettings
+    func updateMemorySettings(
+        botId: String?,
+        _ patch: MemorySettingsPatch,
+        adminToken: String?
+    ) async throws -> MemorySettings
+    func exportMemories(
+        botId: String?,
+        includeArchived: Bool,
+        includeShared: Bool,
+        adminToken: String?
+    ) async throws -> Data
 }
 
 public extension TapsService {

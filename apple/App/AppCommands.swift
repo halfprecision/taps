@@ -33,6 +33,11 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("4", modifiers: .command)
             .disabled(!app.isReady)
+            Button("Memory") {
+                app.navigation.openMemory()
+            }
+            .keyboardShortcut("5", modifiers: .command)
+            .disabled(!app.isReady)
             Divider()
             Button("Search") {
                 app.navigation.openSearch()

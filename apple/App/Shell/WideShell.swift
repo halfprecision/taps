@@ -14,6 +14,7 @@ struct WideShell: View {
     @State private var attachTarget: ChatModel?
     @State private var isFileImporterPresented = false
     @State private var isDropTargeted = false
+    @State private var memoryRoute: MemoryRoute = .list
 
     private var isMac: Bool {
         device == .mac
@@ -55,7 +56,12 @@ struct WideShell: View {
                 GeometryReader { proxy in
                     let twoColumns = proxy.size.width >= 700
                     VStack(spacing: 0) {
-                        WideHeader(app: app, session: session)
+                        WideHeader(
+                            app: app,
+                            session: session,
+                            twoColumns: twoColumns,
+                            memoryRoute: $memoryRoute
+                        )
                         content(twoColumns: twoColumns)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -140,91 +146,101 @@ struct WideShell: View {
 
     @ViewBuilder
     private func content(twoColumns: Bool) -> some View {
-        switch app.navigation.section {
-        case .chat:
-            if let model = session.chatModel(for: app.navigation.chatPlace) {
-                Group {
-                    ChatScreen(
-                        model: model,
-                        maxColumnWidth: maxColumnWidth,
-                        targetMessageId: app.navigation.targetMessageId,
-                        onTargetMessageShown: {
-                            app.navigation.targetMessageId = nil
-                        }
-                    )
-                    .id(ObjectIdentifier(model))
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        ChatComposer(
-                            session: session,
+        if app.navigation.isShowingMemory {
+            MemoryWideScreen(
+                app: app,
+                session: session,
+                twoColumns: twoColumns,
+                isMac: isMac,
+                route: $memoryRoute
+            )
+        } else {
+            switch app.navigation.section {
+            case .chat:
+                if let model = session.chatModel(for: app.navigation.chatPlace) {
+                    Group {
+                        ChatScreen(
                             model: model,
-                            onAddPicture: addPictureAction(for: model),
-                            onPlusFrame: { newFrame in
-                                plusFrame = newFrame
-                            },
-                            isAttachOpen: isAttachOpen,
-                            isPasteEnabled: app.navigation.overlay == nil
-                                && session.pendingDecision == nil
+                            maxColumnWidth: maxColumnWidth,
+                            targetMessageId: app.navigation.targetMessageId,
+                            onTargetMessageShown: {
+                                app.navigation.targetMessageId = nil
+                            }
                         )
-                        .frame(maxWidth: maxColumnWidth)
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 12)
+                        .id(ObjectIdentifier(model))
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            ChatComposer(
+                                session: session,
+                                model: model,
+                                onAddPicture: addPictureAction(for: model),
+                                onPlusFrame: { newFrame in
+                                    plusFrame = newFrame
+                                },
+                                isAttachOpen: isAttachOpen,
+                                isPasteEnabled: app.navigation.overlay == nil
+                                    && session.pendingDecision == nil
+                            )
+                            .frame(maxWidth: maxColumnWidth)
+                            .frame(maxWidth: .infinity)
+                            .padding(.bottom, 12)
+                        }
                     }
-                }
-                #if os(macOS)
-                .dropDestination(for: MacDroppedItem.self) { items, _ in
-                    handleDroppedItems(items, into: model)
-                } isTargeted: { targeted in
-                    withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
-                        isDropTargeted = targeted
+                    #if os(macOS)
+                    .dropDestination(for: MacDroppedItem.self) { items, _ in
+                        handleDroppedItems(items, into: model)
+                    } isTargeted: { targeted in
+                        withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                            isDropTargeted = targeted
+                        }
                     }
+                    .overlay {
+                        if isDropTargeted {
+                            MacDropTargetOverlay()
+                                .transition(.opacity)
+                        }
+                    }
+                    #endif
                 }
-                .overlay {
-                    if isDropTargeted {
-                        MacDropTargetOverlay()
+            case .tasks:
+                let barItems = approvalBarItems(
+                    session: session,
+                    openTaskId: app.navigation.openTaskId
+                )
+                TasksScreen(
+                    app: app,
+                    session: session,
+                    maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
+                    twoColumns: twoColumns
+                )
+                .safeAreaInset(edge: .bottom, spacing: 8) {
+                    if !barItems.isEmpty {
+                        ApprovalBar(approvals: barItems, session: session)
+                            .padding(.horizontal, Metrics.controlMargin)
+                            .frame(maxWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth)
+                            .frame(maxWidth: .infinity)
+                            .padding(.bottom, 12)
                             .transition(.opacity)
                     }
                 }
-                #endif
-            }
-        case .tasks:
-            let barItems = approvalBarItems(
-                session: session,
-                openTaskId: app.navigation.openTaskId
-            )
-            TasksScreen(
-                app: app,
-                session: session,
-                maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
-                twoColumns: twoColumns
-            )
-            .safeAreaInset(edge: .bottom, spacing: 8) {
-                if !barItems.isEmpty {
-                    ApprovalBar(approvals: barItems, session: session)
-                        .padding(.horizontal, Metrics.controlMargin)
-                        .frame(maxWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth)
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 12)
-                        .transition(.opacity)
-                }
-            }
-            .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: barItems.map(\.id))
-        case .pages:
-            PagesScreen(
-                app: app,
-                session: session,
-                maxColumnWidth: maxColumnWidth
-            )
-        case .connectors:
-            ConnectorsScreen(
-                searchText: $connectorSearch,
-                maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
-                twoColumns: twoColumns,
-                showsSearchField: true,
-                isAddingConnector: Binding(
-                    get: { app.navigation.isAddingConnector },
-                    set: { app.navigation.isAddingConnector = $0 }
+                .animation(Motion.sheet.animation(reduceMotion: reduceMotion), value: barItems.map(\.id))
+            case .pages:
+                PagesScreen(
+                    app: app,
+                    session: session,
+                    maxColumnWidth: maxColumnWidth
                 )
-            )
+            case .connectors:
+                ConnectorsScreen(
+                    searchText: $connectorSearch,
+                    maxColumnWidth: twoColumns ? Metrics.columnWidthTwo : maxColumnWidth,
+                    twoColumns: twoColumns,
+                    showsSearchField: true,
+                    isAddingConnector: Binding(
+                        get: { app.navigation.isAddingConnector },
+                        set: { app.navigation.isAddingConnector = $0 }
+                    )
+                )
+            }
         }
     }
 
@@ -248,13 +264,17 @@ struct WideShell: View {
 private struct WideHeader: View {
     let app: AppModel
     let session: SessionModel
+    let twoColumns: Bool
+    @Binding var memoryRoute: MemoryRoute
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let tasks = tasksHeaderState(navigation: app.navigation, session: session)
         Group {
-            if PageHeader.isShown(
+            if app.navigation.isShowingMemory {
+                memoryHeader
+            } else if PageHeader.isShown(
                 navigation: app.navigation,
                 editor: session.pageEditor
             ) {
@@ -300,6 +320,54 @@ private struct WideHeader: View {
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private var memoryHeader: some View {
+        let showsBack = !twoColumns && memoryRoute != .list
+        return ShellHeader(title: "Memory") {
+            HStack(spacing: 8) {
+                sidebarButton
+                if showsBack {
+                    RoundButton(
+                        systemName: "chevron.left",
+                        label: "Back",
+                        fill: Palette.surface.color,
+                        action: memoryBackTapped
+                    )
+                }
+            }
+        } trailing: {
+            if session.memory.activeForm == nil {
+                RoundButton(
+                    systemName: "plus",
+                    label: "New memory",
+                    fill: Palette.surface.color,
+                    action: {
+                        withAnimation(Motion.sheet.animation(reduceMotion: reduceMotion)) {
+                            session.memory.beginNewMemory()
+                        }
+                    }
+                )
+            } else {
+                Color.clear
+                    .frame(width: Metrics.roundButton, height: Metrics.roundButton)
+            }
+        }
+    }
+
+    private func memoryBackTapped() {
+        if memoryRoute == .archive {
+            memoryRoute = .options
+            return
+        }
+        if case .memory(let id) = memoryRoute {
+            if app.navigation.openMemoryId == id {
+                app.navigation.openMemoryId = nil
+            }
+        } else if app.navigation.openMemoryId != nil {
+            app.navigation.openMemoryId = nil
+        }
+        memoryRoute = .list
     }
 
     private var showsAddConnector: Bool {

@@ -214,6 +214,9 @@ public final class AppModel {
                 if session.routines.hasLoaded {
                     await session.routines.load()
                 }
+                if session.memory.hasLoaded || navigation.isShowingMemory {
+                    await session.memory.refresh()
+                }
             }
         case .unavailable:
             await retry()
@@ -336,7 +339,9 @@ public final class AppModel {
                     return nil
                 }
                 return self.adminTokenStore.token(for: address)
-            }
+            },
+            address: serverAddress,
+            tokenStore: adminTokenStore
         )
         newSession.onChatCreated = { [weak self] chat in
             guard let self else {
@@ -350,7 +355,9 @@ public final class AppModel {
         }
         session = newSession
         navigation.hasUnsavedEdits = { [weak newSession] in
-            newSession?.pageEditor.hasChanges ?? false
+            let pageChanges = newSession?.pageEditor.hasChanges ?? false
+            let memoryChanges = newSession?.memory.hasUnsavedChanges ?? false
+            return pageChanges || memoryChanges
         }
         navigation.reset()
     }

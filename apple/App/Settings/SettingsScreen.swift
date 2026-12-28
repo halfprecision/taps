@@ -1,6 +1,9 @@
 import Foundation
 import TapsCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 enum SettingsPresentation {
     case sheet
@@ -47,6 +50,9 @@ struct SettingsScreen: View {
         .preferredColorScheme(.dark)
         .task(id: app.session?.assistant.bot.id) {
             await model.load()
+        }
+        .task(id: app.session?.assistant.bot.id) {
+            await app.session?.memory.loadSettings()
         }
         .task(id: app.providerManager.map { ObjectIdentifier($0) }) {
             await app.providerManager?.load()
@@ -134,11 +140,17 @@ struct SettingsScreen: View {
                 .buttonStyle(.plain)
             }
         }
-        if app.session != nil {
+        if let session = app.session {
             VStack(alignment: .leading, spacing: 8) {
                 groupTitle("Taps")
                 CardGroup {
                     tapsGroup
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                groupTitle("Memory")
+                CardGroup {
+                    memoryRow(session: session)
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -182,6 +194,45 @@ struct SettingsScreen: View {
                 .font(TypeToken.secondary.font)
                 .foregroundStyle(Palette.textHint.color)
         }
+    }
+
+    private func memoryRow(session: SessionModel) -> some View {
+        Button {
+            openMemoryFromSettings()
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Memory")
+                        .font(TypeToken.body.font)
+                        .foregroundStyle(Palette.textPrimary.color)
+                    if let status = session.memory.learningStatusText {
+                        Text(status)
+                            .font(TypeToken.secondary.font)
+                            .foregroundStyle(Palette.textSecondary.color)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.textHint.color)
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openMemoryFromSettings() {
+        app.navigation.openMemory()
+        #if os(macOS)
+        if presentation == .macScene {
+            NSApp.windows.first(where: {
+                $0.canBecomeMain
+                    && !($0.identifier?.rawValue.contains("Settings") ?? false)
+            })?.makeKeyAndOrderFront(nil)
+        }
+        #endif
     }
 
     private var webSearchRow: some View {
