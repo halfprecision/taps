@@ -22,7 +22,8 @@ jobs:
   build:
     name: Build and test (${{ matrix.platform }})
     runs-on: macos-26
-    timeout-minutes: 30
+    # Leaves room for the optional screenshots, so they cannot time out the build.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -60,3 +61,63 @@ jobs:
             exit 1
           fi
           echo "$version"
+      - name: Take demo screenshots
+        if: matrix.platform == 'iOS Simulator'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/TapsDemo.app"
+          if [ ! -d "$app" ]; then
+            echo "::error::TapsDemo.app was not found at $app"
+            exit 1
+          fi
+          if ! udid=$(xcrun simctl list devices available -j | python3 -c 'import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          runtimes = []
+          for name in devices:
+              marker, _, version = name.rpartition(".SimRuntime.iOS-")
+              if marker:
+                  number = [int(part) for part in version.split("-")]
+                  if number[0] >= 26:
+                      runtimes.append((number, name))
+          for _, name in sorted(runtimes, reverse=True):
+              for device in devices[name]:
+                  if device.get("isAvailable", True) and device.get("name", "").startswith("iPhone"):
+                      print(device["udid"])
+                      raise SystemExit(0)
+          raise SystemExit(1)'); then
+            echo "::error::No available iPhone simulator with iOS 26 or later found"
+            exit 1
+          fi
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          xcrun simctl status_bar "$udid" override --time 9:41
+          mkdir -p "$RUNNER_TEMP/screenshots"
+          # The first launch on a fresh simulator is slow.
+          xcrun simctl launch "$udid" com.halfprecision.taps.demo
+          sleep 15
+          for appearance in light dark; do
+            for screen in chat tasks pages settings; do
+              xcrun simctl launch --terminate-running-process "$udid" com.halfprecision.taps.demo -appearance "$appearance" -scenario standard -screen "$screen"
+              sleep 6
+              xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/screenshots/$screen-$appearance.png"
+            done
+          done
+      - name: Shut down the simulator
+        if: always() && matrix.platform == 'iOS Simulator'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if [ -n "${SIMULATOR_UDID:-}" ]; then
+            xcrun simctl shutdown "$SIMULATOR_UDID"
+          fi
+      - name: Upload demo screenshots
+        if: always() && matrix.platform == 'iOS Simulator'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-screenshots
+          path: ${{ runner.temp }}/screenshots/*.png
+          if-no-files-found: warn
+          retention-days: 14

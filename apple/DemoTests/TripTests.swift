@@ -299,6 +299,70 @@ struct TripTests {
         defaults.removePersistentDomain(forName: suite)
     }
 
+    @Test func screenArgumentParsesAllScreensAndDefaultsToChat() {
+        #expect(DemoScreen.allCases == [.chat, .tasks, .pages, .settings])
+        #expect(DemoOptions(appearance: .dark, scenario: .empty).screen == .chat)
+        for screen in DemoScreen.allCases {
+            let shortSpace = DemoOptions.parse(
+                arguments: ["-screen", screen.rawValue],
+                storedAppearance: .light
+            )
+            #expect(shortSpace.screen == screen)
+            let longSpace = DemoOptions.parse(
+                arguments: ["--screen", screen.rawValue],
+                storedAppearance: .light
+            )
+            #expect(longSpace.screen == screen)
+            let shortEquals = DemoOptions.parse(
+                arguments: ["-screen=\(screen.rawValue)"],
+                storedAppearance: .light
+            )
+            #expect(shortEquals.screen == screen)
+            let longEquals = DemoOptions.parse(
+                arguments: ["--screen=\(screen.rawValue)"],
+                storedAppearance: .light
+            )
+            #expect(longEquals.screen == screen)
+        }
+        let unknownShort = DemoOptions.parse(
+            arguments: ["-screen", "unknown"],
+            storedAppearance: .light
+        )
+        #expect(unknownShort.screen == .chat)
+        let unknownEquals = DemoOptions.parse(
+            arguments: ["--screen=unknown"],
+            storedAppearance: .light
+        )
+        #expect(unknownEquals.screen == .chat)
+        let missingShort = DemoOptions.parse(
+            arguments: ["-screen"],
+            storedAppearance: .light
+        )
+        #expect(missingShort.screen == .chat)
+        let missingLong = DemoOptions.parse(
+            arguments: ["--screen"],
+            storedAppearance: .light
+        )
+        #expect(missingLong.screen == .chat)
+        let noArgument = DemoOptions.parse(
+            arguments: [],
+            storedAppearance: .light
+        )
+        #expect(noArgument.screen == .chat)
+    }
+
+    @Test func startingKeepsTheRequestedFirstScreen() async {
+        let options = DemoOptions(appearance: .system, scenario: .standard)
+        let tasks = DemoRuntime(options: options)
+        tasks.router.selectTab(.tasks)
+        await tasks.start()
+        #expect(tasks.router.selectedTab == .tasks)
+        let settings = DemoRuntime(options: options)
+        settings.router.presentSheet(.settings)
+        await settings.start()
+        #expect(settings.router.sheetStack == [.settings])
+    }
+
     @Test func scenarioEmptyKeepsRoutineEntryAndConnectorCatalog() async throws {
         let runtime = DemoRuntime(
             options: DemoOptions(appearance: .system, scenario: .empty),

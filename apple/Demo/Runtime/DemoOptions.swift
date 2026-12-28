@@ -1,11 +1,16 @@
 import Foundation
 
+enum DemoScreen: String, CaseIterable, Equatable, Sendable {
+    case chat, tasks, pages, settings
+}
+
 struct DemoOptions: Equatable, Sendable {
     static let suiteName = "com.halfprecision.taps.demo"
     static let appearanceKey = "demo.appearance"
 
     var appearance: AppearanceChoice
     var scenario: DemoScenario
+    var screen: DemoScreen = .chat
 
     static var demoDefaults: UserDefaults {
         UserDefaults(suiteName: suiteName) ?? .standard
@@ -32,6 +37,7 @@ struct DemoOptions: Equatable, Sendable {
     ) -> DemoOptions {
         var appearance = storedAppearance
         var scenario = DemoScenario.standard
+        var screen = DemoScreen.chat
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
@@ -63,10 +69,24 @@ struct DemoOptions: Equatable, Sendable {
                 if let parsed = DemoScenario(rawValue: value.lowercased()) {
                     scenario = parsed
                 }
+            } else if argument == "-screen" || argument == "--screen" {
+                if index + 1 < arguments.count {
+                    let value = arguments[index + 1]
+                    if let parsed = DemoScreen(rawValue: value.lowercased()) {
+                        screen = parsed
+                    }
+                    index += 2
+                    continue
+                }
+            } else if argument.hasPrefix("-screen=") || argument.hasPrefix("--screen=") {
+                let value = String(argument.split(separator: "=", maxSplits: 1).last ?? "")
+                if let parsed = DemoScreen(rawValue: value.lowercased()) {
+                    screen = parsed
+                }
             }
             index += 1
         }
-        return DemoOptions(appearance: appearance, scenario: scenario)
+        return DemoOptions(appearance: appearance, scenario: scenario, screen: screen)
     }
 
     static func load(

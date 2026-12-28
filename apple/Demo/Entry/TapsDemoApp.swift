@@ -10,7 +10,18 @@ struct TapsDemoApp: App {
             arguments: CommandLine.arguments,
             defaults: DemoOptions.demoDefaults
         )
-        _runtime = State(initialValue: DemoRuntime(options: options))
+        let runtime = DemoRuntime(options: options)
+        switch options.screen {
+        case .chat:
+            break
+        case .tasks:
+            runtime.router.selectTab(.tasks)
+        case .pages:
+            runtime.router.selectTab(.pages)
+        case .settings:
+            runtime.router.presentSheet(.settings)
+        }
+        _runtime = State(initialValue: runtime)
     }
 
     private var preferredScheme: ColorScheme? {
