@@ -697,7 +697,8 @@ describe("task stream lifecycle", () => {
       taskEvents: events,
     });
     const app: App = {
-      fetch: (request, server) => router.handle(request, server),
+      fetch: async (request, server) =>
+        (await router.handle(request, server)) ?? new Response(null, { status: 204 }),
       shutdown: async () => {
         await Promise.all([turns.shutdown(), tasks.shutdown()]);
       },

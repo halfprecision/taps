@@ -39,6 +39,7 @@ import type { TaskEventFilter, TaskEvents, TaskStreamEvent } from "../tasks/even
 import type { TaskRunner } from "../tasks/runner.ts";
 import { RoutineScheduler } from "../routines/scheduler.ts";
 import type { TurnRunner } from "../turns/runner.ts";
+import type { SandboxManager } from "../sandbox/manager.ts";
 import { WebService } from "../web/service.ts";
 import { handleAttachmentCollection, handleAttachmentItem } from "./attachments.ts";
 import {
@@ -78,6 +79,13 @@ import {
   type ProviderRouteDeps,
 } from "./providers.ts";
 import { createEventStream, createTurnStream, type EventStream } from "./sse.ts";
+import {
+  createSandboxTakeover,
+  deleteSandboxTakeover,
+  getSandboxStatus,
+  proxySandboxTakeover,
+  type SandboxRouteDeps,
+} from "./sandbox.ts";
 import { getWebSettings, updateWebSettings, type WebRouteDeps } from "./web.ts";
 import {
   expectObject,
@@ -109,6 +117,7 @@ export interface RouterDeps {
   readonly adminToken?: string | undefined;
   readonly readonly?: boolean | undefined;
   readonly web?: WebService | undefined;
+  readonly sandbox?: SandboxManager | undefined;
 }
 
 const BOT_FIELDS = ["name", "instructions", "provider", "model"] as const;
@@ -180,6 +189,7 @@ export class Router {
   private readonly memoryRoutes: MemoryRoutes;
   private readonly searchRoutes: SearchRoutes;
   private readonly web: WebService;
+  private readonly sandbox: SandboxManager | undefined;
   private readonly adminToken: string | undefined;
   private readonly readonlyMode: boolean;
   private readonly providerCheckLimiter = new ProviderCheckLimiter();
@@ -197,6 +207,7 @@ export class Router {
     this.attachments = deps.attachments;
     this.approvals = deps.approvals;
     this.web = deps.web ?? new WebService();
+    this.sandbox = deps.sandbox;
     this.adminToken = deps.adminToken;
     this.readonlyMode = deps.readonly === true;
     this.pages = new PageRoutes(deps.db);
@@ -220,8 +231,8 @@ export class Router {
     });
   }
 
-  async handle(request: Request, server?: Server<undefined>): Promise<Response> {
-    let response: Response;
+  async handle(request: Request, server?: Server<undefined>): Promise<Response | undefined> {
+    let response: Response | undefined;
     try {
       response = await this.route(request, server);
     } catch (error) {
@@ -232,11 +243,15 @@ export class Router {
         response = errorResponse(new ApiError(500, "internal_error", "Internal server error."));
       }
     }
+    if (response === undefined) return undefined;
     if (isBackupRouteUrl(request.url)) response.headers.set("Cache-Control", "no-store");
     return response;
   }
 
-  private async route(request: Request, server?: Server<undefined>): Promise<Response> {
+  private async route(
+    request: Request,
+    server?: Server<undefined>,
+  ): Promise<Response | undefined> {
     const url = new URL(request.url);
     const segments = url.pathname.split("/").filter((segment) => segment.length > 0);
     const [, resource, id, sub] = segments;
@@ -244,6 +259,10 @@ export class Router {
 
     if (resource === "memory") {
       return this.memoryRoutes.handle(request, url, segments, method);
+    }
+
+    if (resource === "sandbox") {
+      return this.sandboxRoute(request, url, segments, method, server);
     }
 
     if (segments.length === 2) {
@@ -466,6 +485,45 @@ export class Router {
       return this.pages.getRevision(id, segments[4]);
     }
 
+    throw notFound();
+  }
+
+  private sandboxRouteDeps(): SandboxRouteDeps {
+    if (this.sandbox === undefined) throw notFound();
+    return { sandbox: this.sandbox, adminToken: this.adminToken };
+  }
+
+  private sandboxRoute(
+    request: Request,
+    _url: URL,
+    segments: readonly string[],
+    method: string,
+    server?: Server<undefined>,
+  ): Response | undefined | Promise<Response | undefined> {
+    const deps = this.sandboxRouteDeps();
+    const action = segments[2];
+    if (action === "status" && segments.length === 3) {
+      if (method !== "GET") throw methodNotAllowed(["GET"]);
+      return getSandboxStatus(request, deps);
+    }
+    if (action === "takeover" && segments.length === 3) {
+      if (method !== "POST") throw methodNotAllowed(["POST"]);
+      return createSandboxTakeover(request, deps);
+    }
+    if (action === "takeover" && segments.length === 4 && segments[3] !== undefined) {
+      if (method !== "DELETE") throw methodNotAllowed(["DELETE"]);
+      return deleteSandboxTakeover(request, segments[3], deps);
+    }
+    if (
+      action === "takeover" &&
+      segments.length >= 5 &&
+      segments[3] !== undefined &&
+      segments[4] === "novnc"
+    ) {
+      if (method !== "GET" && method !== "HEAD") throw methodNotAllowed(["GET", "HEAD"]);
+      const subpath = segments.slice(5).join("/");
+      return proxySandboxTakeover(request, segments[3], subpath, deps, server);
+    }
     throw notFound();
   }
 

@@ -26,6 +26,7 @@ function main(): void {
     providers: new ProviderRegistry(createDrivers(config)),
     attachments,
     web: config.web,
+    sandbox: config.sandbox,
     providerManagement: {
       adminToken: config.adminToken,
       readonly: config.configReadonly === true,
